@@ -44,6 +44,19 @@ async function loadOrders(businessId: string, from: string, to: string): Promise
     catch (e) { if (missing(e as { code?: string })) return q(cols); throw e; }
 }
 
+/** meta_ad_insights has no id column (its key is business, ad, day), so it pages in its own order, not fetchAll's. */
+async function loadInsights(businessId: string, from: string, to: string): Promise<InsightRow[]> {
+    const out: InsightRow[] = [];
+    for (let f = 0; ; f += 1000) {
+        const { data, error } = await supabase.from("meta_ad_insights").select("*").eq("business_id", businessId).gte("date", from).lte("date", to)
+            .order("date").order("ad_id").range(f, f + 999);
+        if (error) throw error;
+        out.push(...((data || []) as InsightRow[]));
+        if (!data || data.length < 1000) break;
+    }
+    return out;
+}
+
 export async function loadEngineData(businessId: string, from: string, to: string): Promise<EngineData> {
     let missingMigration = false;
     const [prods, links, rawOrders] = await Promise.all([
@@ -95,14 +108,15 @@ export async function loadEngineData(businessId: string, from: string, to: strin
     let source: DataSource = "none";
     try {
         const [ins, objs] = await Promise.all([
-            fetchAll<InsightRow>((f, t) => supabase.from("meta_ad_insights").select("*").eq("business_id", businessId).gte("date", from).lte("date", to).range(f, t) as unknown as PromiseLike<{ data: InsightRow[] | null; error: unknown }>),
+            loadInsights(businessId, from, to),
             fetchAll<AdObject>((f, t) => supabase.from("meta_ad_objects").select("id, level, name, parent_id, status, effective_status, objective, daily_budget, lifetime_budget, created_time").eq("business_id", businessId).range(f, t)),
         ]);
         insights = ins.map(r => ({ ...r, spend: Number(r.spend), purchases: Number(r.purchases), purchase_value: Number(r.purchase_value), frequency: Number(r.frequency) }));
         objects = objs.map(o => ({ ...o, daily_budget: o.daily_budget === null ? null : Number(o.daily_budget), lifetime_budget: o.lifetime_budget === null ? null : Number(o.lifetime_budget) }));
         if (insights.length) source = "meta";
     } catch (e) {
-        if (missing(e as { code?: string })) missingMigration = true; else throw e;
+        const err = e as { code?: string; message?: string };
+        if (err.code === "42P01" || err.code === "PGRST205") missingMigration = true; else throw e;
     }
     if (!insights.length) {
         const rows = await fetchAll<{ id: string; channel: string; ad_name: string; date_from: string; date_to: string; spend: number; impressions: number; reach: number; clicks: number; results: number; upload: { vat_rate: number } | { vat_rate: number }[] | null }>((f, t) =>

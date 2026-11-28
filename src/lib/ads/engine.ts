@@ -281,7 +281,7 @@ const emptyFunnel = (): Funnel => ({ spend: 0, impressions: 0, reach: 0, clicks:
 /** Messages campaigns are judged on conversations, sales campaigns on purchases. */
 export function sourceOfAd(r: Pick<InsightRow, "objective" | "campaign_name" | "messages" | "purchases">): Source {
     const o = String(r.objective || "").toUpperCase();
-    if (o.includes("MESSAGES") || /message|messag|رسايل|رسائل|واتس|whats/i.test(r.campaign_name || "")) return "messages";
+    if (o.includes("MESSAGES") || /message|messag|\bmsg\b|رسايل|رسائل|واتس|whats/i.test(r.campaign_name || "")) return "messages";
     return "website";
 }
 
@@ -630,10 +630,10 @@ export function runEngine(input: EngineInput): EngineResult {
         if (!spend || !live) continue;
         const name = p.name;
         const gainKnown = ec.delivered + ec.transit + ec.waiting >= 3;
-        if (gainKnown && (ec.gainPerDelivered <= 0 || ec.breakEvenCpo <= 0)) {
+        if (ec.gainPerDelivered <= 0 || ec.breakEvenCpo <= 0) {
             add({ key: `kill_product:product:${p.id}`, level: "product", targetId: p.id, targetName: name, productId: p.id, action: "kill_product", priority: 1, confidence: 0.95,
                 title: `${name}: بيخسر حتى من غير إعلانات`,
-                detail: `الأوردر المتسلم بيكسب ${money(ec.gainPerDelivered)} بس، ومع المرتجع ${pctTxt((1 - ec.deliver) * 100, 0)} كل أوردر بيخسر قبل ما تصرف على الإعلان. ارفع السعر، أو قلّل التكلفة، أو وقّف إعلانات المنتج.`,
+                detail: `الأوردر المتسلم بيكسب ${money(ec.gainPerDelivered)} بس، ومع المرتجع ${pctTxt((1 - ec.deliver) * 100, 0)} كل أوردر بيخسر قبل ما تصرف على الإعلان. ارفع السعر، أو قلّل التكلفة، أو وقّف إعلانات المنتج.${gainKnown ? "" : " (ده من السعر والتكلفة المتسجلين على المنتج لأن أوردراته قليلة: اتأكد إنهم صح.)"}`,
                 value: null, impact: -profitForecast / periodDays });
         } else if (pProfitable !== null && pProfitable < 0.1 && spend >= 3 * ec.breakEvenCpo && cpo !== null) {
             const needed = cpo / (1 - s.safety);
