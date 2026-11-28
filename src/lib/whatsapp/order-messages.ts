@@ -3,7 +3,7 @@ import { plainEnglish } from "@/lib/orders/arabic-names";
 import { translateToArabic } from "@/lib/translate-ar";
 import { accountOf, admin, graph, sendError, uploadImage, waNumber } from "@/lib/whatsapp/server";
 import { cachedCollageId } from "@/lib/whatsapp/media-cache";
-import { imageLink, renderTemplate, templateDef } from "@/lib/whatsapp/templates";
+import { brandOf, imageLink, renderTemplate, templateDef, templateFor } from "@/lib/whatsapp/templates";
 import { whatsappSettingsOf, type OrderEvent } from "@/lib/whatsapp/settings";
 import { BUILTIN_PARAMS, type FieldKey, type MessageCase } from "@/lib/whatsapp/template-fields";
 
@@ -82,6 +82,7 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
     if (!o) return { ok: false, error: "الأوردر مش موجود." };
     const { data: biz } = await admin.from("businesses").select("name, theme_config").eq("id", businessId).maybeSingle();
     const settings = whatsappSettingsOf(biz?.theme_config);
+    const brand = brandOf(storeName || biz?.name, biz?.theme_config);
     if (!o.customer_info?.phone) return { ok: false, error: "مفيش رقم للعميل." };
 
     // Every detail a template can carry (lib/whatsapp/template-fields.ts).
@@ -110,7 +111,8 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
     const tries: { name: string; params: string[]; image?: string | null; body: string | null; buttons: string[] }[] = [];
     for (const name of names2) {
         const saved = settings.templates[name];
-        const def = templateDef(name);
+        const raw = templateDef(name);
+        const def = raw ? templateFor(raw, brand) : undefined;
         const params = saved?.params || BUILTIN_PARAMS[name];
         if (!params) continue; // a template whose details the system does not know
         const wantsImage = saved ? saved.image : !!def?.imageHeader;
@@ -154,7 +156,7 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
         const row = {
             business_id: businessId, phone_number_id: account.phone_number_id, wa_message_id: res.body?.messages?.[0]?.id || null,
             direction: "out", customer_phone: local, customer_wa_id: res.body?.contacts?.[0]?.wa_id || to,
-            type: "template", template_name: t.name, body: t.body ?? renderTemplate(t.name, t.params), status: "pending",
+            type: "template", template_name: t.name, body: t.body ?? renderTemplate(t.name, t.params, brand), status: "pending",
             payload: { params: t.params, buttons: t.buttons, header_image: t.image || null, header_images: all && collageId ? images.slice(0, 4) : undefined, event: theCase },
             sent_by: sentBy, order_id: o.id, sent_at: new Date().toISOString(),
         };

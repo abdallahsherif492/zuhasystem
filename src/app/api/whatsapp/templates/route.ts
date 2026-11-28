@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { accountOf, admin, graph, memberOf } from "@/lib/whatsapp/server";
-import { TEMPLATES, imageLink, templatePayload } from "@/lib/whatsapp/templates";
+import { TEMPLATES, brandOf, imageLink, isZuha, templateFor, templatePayload } from "@/lib/whatsapp/templates";
 import { toMetaBody, type SavedTemplate } from "@/lib/whatsapp/template-fields";
 import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
 import { GRAPH, WHATSAPP_APP_ID } from "@/lib/whatsapp/config";
@@ -118,16 +118,35 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: true, saved: kept.templates, case_templates: kept.case_templates, templates: await statuses(account.waba_id, account.token) });
     }
 
-    const have = new Set((await statuses(account.waba_id, account.token)).map(t => t.name));
+    // Each business's own name, site and picture in the texts (Layla Home is not Zuha Store).
+    const { data: biz } = await admin.from("businesses").select("name, theme_config").eq("id", businessId).maybeSingle();
+    const brand = brandOf(biz?.name, biz?.theme_config);
+    const existing = await statuses(account.waba_id, account.token);
+    const byName = new Map(existing.map(t => [t.name, t]));
     const results: { name: string; ok: boolean; error?: string }[] = [];
-    for (const t of TEMPLATES) {
-        if (have.has(t.name)) continue;
+    for (const raw of TEMPLATES) {
+        const t = templateFor(raw, brand);
+        const there = byName.get(t.name);
+        // Already at Meta: left alone, unless it carries another business's name (submitted
+        // before the texts followed the business) and Meta lets it be edited (not while in review).
+        if (there) {
+            const bodyNow = ((there.components || []) as { type: string; text?: string }[]).find(c => c.type === "BODY")?.text || "";
+            const wrong = !isZuha(brand) && (/Zuha Store|zuhastore\.com/i.test(JSON.stringify(there.components || [])));
+            if (!wrong) continue;
+            if (!["APPROVED", "REJECTED", "PAUSED"].includes(there.status)) { results.push({ name: t.name, ok: false, error: `فيه اسم زُهى، وMeta لسه بتراجعه: اضغط تاني بعد ما يتوافق عليه وهيتصلّح (${bodyNow ? "النص" : "الصورة"}).` }); continue; }
+            let handle: string | undefined;
+            if (t.imageHeader) handle = (await sampleImageHandle(businessId, account.token, t.fixedImage ? imageLink(t.fixedImage) : undefined, account.app_id || undefined)) || undefined;
+            const { components } = templatePayload(raw, handle, brand);
+            const res = await graph(`${there.id}`, account.token, { method: "POST", body: JSON.stringify({ components }) });
+            results.push({ name: t.name, ok: res.ok, error: res.ok ? undefined : res.body?.error?.error_user_msg || res.body?.error?.message });
+            continue;
+        }
         let handle: string | undefined;
         if (t.imageHeader) {
             handle = (await sampleImageHandle(businessId, account.token, t.fixedImage ? imageLink(t.fixedImage) : undefined, account.app_id || undefined)) || undefined;
             if (!handle) { results.push({ name: t.name, ok: false, error: "مفيش صورة منتج لسه (بتتجاب مع أول أوردر من المتجر)" }); continue; }
         }
-        const res = await graph(`${account.waba_id}/message_templates`, account.token, { method: "POST", body: JSON.stringify(templatePayload(t, handle)) });
+        const res = await graph(`${account.waba_id}/message_templates`, account.token, { method: "POST", body: JSON.stringify(templatePayload(raw, handle, brand)) });
         results.push({ name: t.name, ok: res.ok, error: res.ok ? undefined : res.body?.error?.error_user_msg || res.body?.error?.message });
     }
     return NextResponse.json({ results, templates: await statuses(account.waba_id, account.token) });

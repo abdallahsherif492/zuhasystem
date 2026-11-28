@@ -17,6 +17,35 @@ export interface TemplateDef {
     urlButtons?: { text: string; url: string }[];
 }
 
+/**
+ * Whose name a template carries. The texts are written for Zuha ("Zuha
+ * Store", its site, its picture); another business (Layla Home, on its own
+ * WhatsApp account) gets its own name, its own site or no link, and the
+ * product's picture instead of Zuha's.
+ */
+export interface Brand { name: string; site: string | null }
+const ZUHA_NAME = "Zuha Store";
+const ZUHA_SITE = "https://www.zuhastore.com";
+export const isZuha = (b: Brand | null | undefined) => !b || /zuha|زُهى|زهى/i.test(b.name);
+export const brandOf = (name: string | null | undefined, themeConfig?: { store_url?: string; whatsapp?: { site?: string } } | null): Brand => {
+    const n = name || ZUHA_NAME;
+    const site = themeConfig?.whatsapp?.site || themeConfig?.store_url || null;
+    return { name: n, site: isZuha({ name: n, site: null }) ? site || ZUHA_SITE : site };
+};
+const brandText = (text: string, b: Brand) => (isZuha(b) ? text : text.split(ZUHA_NAME).join(b.name));
+/** The template as this business submits and sends it. */
+export function templateFor(t: TemplateDef, b?: Brand | null): TemplateDef {
+    if (!b || isZuha(b)) return t;
+    return {
+        ...t,
+        body: brandText(t.body, b),
+        example: t.example.map(x => brandText(x, b)),
+        urlButtons: t.urlButtons?.flatMap(u => (u.url.startsWith(ZUHA_SITE) ? (b.site ? [{ ...u, url: b.site }] : []) : [u])),
+        // Zuha's own picture is Zuha's: another business shows the product.
+        fixedImage: t.fixedImage && /zuha/i.test(t.fixedImage) ? undefined : t.fixedImage,
+    };
+}
+
 /** Where the site's own pictures are served (public/whatsapp/…). */
 export const SITE_URL = "https://www.e-commerx.com";
 export const imageLink = (path: string) => (/^https?:\/\//.test(path) ? path : `${SITE_URL}${path}`);
@@ -169,13 +198,15 @@ export const templateDef = (name: string | null | undefined) => TEMPLATES.find(t
     (name === "order_confirmation" ? { ...TEMPLATES.find(t => t.name === "order_confirm")!, name, buttons: ["تأكيد"] } : undefined);
 
 /** The text the customer reads: the template with its values filled in. */
-export function renderTemplate(name: string, params: string[]): string | null {
-    const t = templateDef(name);
+export function renderTemplate(name: string, params: string[], brand?: Brand | null): string | null {
+    const d = templateDef(name);
+    const t = d ? templateFor(d, brand) : null;
     return t ? t.body.replace(/\{\{(\d+)\}\}/g, (_, n) => params[Number(n) - 1] ?? "") : null;
 }
 
 /** The body Meta's API expects for creating a template; a photo header needs an uploaded sample. */
-export function templatePayload(t: TemplateDef, headerHandle?: string) {
+export function templatePayload(def: TemplateDef, headerHandle?: string, brand?: Brand | null) {
+    const t = templateFor(def, brand);
     const components: Record<string, unknown>[] = [];
     if (t.imageHeader && headerHandle) components.push({ type: "HEADER", format: "IMAGE", example: { header_handle: [headerHandle] } });
     components.push({ type: "BODY", text: t.body, example: { body_text: [t.example] } });
