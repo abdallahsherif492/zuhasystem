@@ -52,7 +52,7 @@ export default function WhatsAppSettingsPage() {
     const [choices, setChoices] = useState<{ waba_id: string; phone_number_id: string; display_phone: string; name: string }[] | null>(null);
     // A business on its own Meta app (Layla Home): its app id, secret and token, kept on the server.
     const [way, setWay] = useState<"shared" | "own">("shared");
-    const [own, setOwn] = useState({ app_id: "", app_secret: "", token: "", pin: "" });
+    const [own, setOwn] = useState({ app_id: "", app_secret: "", token: "", waba_id: "", pin: "" });
     const [needPin, setNeedPin] = useState(false);
     const connect = async (pick?: { waba_id: string; phone_number_id: string }) => {
         if (!businessId) return;
@@ -69,7 +69,7 @@ export default function WhatsAppSettingsPage() {
         if (body.needPin) setNeedPin(true);
         if (!res.ok) { toast.error(body.error || "الربط ما كملش."); return; }
         setChoices(null);
-        setOwn({ app_id: "", app_secret: "", token: "", pin: "" });
+        setOwn({ app_id: "", app_secret: "", token: "", waba_id: "", pin: "" });
         toast.success(`اتربط ${body.display_phone || "الرقم"} بالسيستم.`);
         load();
     };
@@ -115,6 +115,7 @@ export default function WhatsAppSettingsPage() {
                                 <div className="space-y-1.5"><Label htmlFor="wa-app">App ID</Label><Input id="wa-app" dir="ltr" inputMode="numeric" value={own.app_id} onChange={e => setOwn(o => ({ ...o, app_id: e.target.value }))} /></div>
                                 <div className="space-y-1.5"><Label htmlFor="wa-secret">App Secret</Label><Input id="wa-secret" dir="ltr" type="password" autoComplete="off" value={own.app_secret} onChange={e => setOwn(o => ({ ...o, app_secret: e.target.value }))} /></div>
                                 <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="wa-token">توكن الـ System User (whatsapp_business_messaging و whatsapp_business_management)</Label><Input id="wa-token" dir="ltr" type="password" autoComplete="off" value={own.token} onChange={e => setOwn(o => ({ ...o, token: e.target.value }))} /></div>
+                                <div className="space-y-1.5"><Label htmlFor="wa-waba">WhatsApp Account ID (من WhatsApp Manager)</Label><Input id="wa-waba" dir="ltr" inputMode="numeric" value={own.waba_id} onChange={e => setOwn(o => ({ ...o, waba_id: e.target.value }))} /></div>
                                 {needPin && <div className="space-y-1.5"><Label htmlFor="wa-pin">رقم سري للتحقق بخطوتين (6 أرقام، احفظه)</Label><Input id="wa-pin" dir="ltr" inputMode="numeric" maxLength={6} value={own.pin} onChange={e => setOwn(o => ({ ...o, pin: e.target.value }))} /></div>}
                             </div>
                         </div>

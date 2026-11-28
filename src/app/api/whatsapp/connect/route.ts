@@ -79,7 +79,7 @@ async function freeNumbers(token: string, wabas: string[], businessId: string): 
  * Meta, and are kept server-side with the number (20261206). A number not yet
  * registered on the Cloud API is registered with the 6-digit PIN given.
  */
-async function connectOwn(body: { business_id: string; token?: string; app_id?: string; app_secret?: string; phone_number_id?: string; pin?: string }, email: string) {
+async function connectOwn(body: { business_id: string; token?: string; app_id?: string; app_secret?: string; waba_id?: string; phone_number_id?: string; pin?: string }, email: string) {
     const token = String(body.token || "").trim(), appId = String(body.app_id || "").replace(/\D/g, ""), appSecret = String(body.app_secret || "").trim();
     if (token.length < 50 || !appId || appSecret.length < 20) return NextResponse.json({ error: "اكتب الـ App ID والـ App Secret والتوكن." }, { status: 400 });
     const dbg = await fetch(`${GRAPH}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${appId}|${encodeURIComponent(appSecret)}`).then(r => r.json()).catch(() => null) as
@@ -90,8 +90,17 @@ async function connectOwn(body: { business_id: string; token?: string; app_id?: 
     const scopes = dbg.data.scopes || [];
     if (!scopes.includes("whatsapp_business_messaging") || !scopes.includes("whatsapp_business_management"))
         return NextResponse.json({ error: "التوكن محتاج صلاحيتين: whatsapp_business_messaging و whatsapp_business_management." }, { status: 400 });
-    const wabas = [...new Set((dbg.data.granular_scopes || []).filter(x => x.scope.startsWith("whatsapp_business")).flatMap(x => x.target_ids || []))];
+    // A System User's token often lists no accounts (target_ids empty): the account id typed on the page is used then.
+    const typed = String(body.waba_id || "").replace(/\D/g, "");
+    const wabas = [...new Set([...(dbg.data.granular_scopes || []).filter(x => x.scope.startsWith("whatsapp_business")).flatMap(x => x.target_ids || []), ...(typed ? [typed] : [])])];
+    if (!wabas.length) return NextResponse.json({ needWaba: true, error: "ميتا مقالتش التوكن واصل لأنهي حساب واتساب: اكتب WhatsApp Account ID (من WhatsApp Manager)." }, { status: 400 });
     const free = await freeNumbers(token, wabas, body.business_id);
+    if (!free.length) {
+        // What Meta said, for Settings → integration logs (never the token).
+        const peek = await Promise.all(wabas.map(async w => ({ waba: w, numbers: (await graph(`${w}/phone_numbers?fields=id,display_phone_number,platform_type,status`, token)).body })));
+        await admin.from("integration_logs").insert({ business_id: body.business_id, integration_name: "WhatsApp", status: "error", message: "Own-app connect found no free number",
+            details: { scopes, granular: dbg.data.granular_scopes, peek } }).then(() => undefined, () => undefined);
+    }
     const pick = body.phone_number_id ? free.find(f => f.phone_number_id === body.phone_number_id) : free.length === 1 ? free[0] : undefined;
     if (!pick) {
         if (free.length > 1) return NextResponse.json({ choose: free }, { status: 409 });
