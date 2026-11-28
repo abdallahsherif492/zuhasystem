@@ -47,16 +47,19 @@ export default function WhatsAppSettingsPage() {
         return () => { gone = true; };
     }, [businessId, reload]);
 
-    const connect = async () => {
+    const [choices, setChoices] = useState<{ waba_id: string; phone_number_id: string; display_phone: string; name: string }[] | null>(null);
+    const connect = async (pick?: { waba_id: string; phone_number_id: string }) => {
         if (!businessId) return;
         setConnecting(true);
         const res = await fetch("/api/whatsapp/connect", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ business_id: businessId, mode: "token" }),
+            body: JSON.stringify({ business_id: businessId, mode: "token", ...(pick || {}) }),
         });
         const body = await res.json().catch(() => ({}));
         setConnecting(false);
+        if (res.status === 409 && Array.isArray(body.choose)) { setChoices(body.choose); return; }
         if (!res.ok) { toast.error(body.error || "الربط ما كملش."); return; }
+        setChoices(null);
         toast.success(`اتربط ${body.display_phone || "الرقم"} بالسيستم.`);
         load();
     };
@@ -83,11 +86,23 @@ export default function WhatsAppSettingsPage() {
                 <section className="space-y-4 rounded-2xl border bg-card p-5">
                     <h2 className="text-lg font-bold">قبل ما تربط</h2>
                     <ol className="list-decimal space-y-2 ps-5 text-[15px] leading-relaxed">
-                        <li>الرقم يكون اتشال من تطبيق الواتساب على الموبايل، واتضاف في WhatsApp Manager على بيزنس XZino_Store.</li>
+                        <li>الرقم يكون اتشال من تطبيق الواتساب على الموبايل، واتضاف في WhatsApp Manager على بيزنس XZino_Store (ولو رقم لبيزنس تاني زي ليلى: في حساب واتساب خاص بيه هناك، والـ System User واخد صلاحية عليه).</li>
                         <li>التوكن الدائم متحط في Netlify باسم <span dir="ltr" className="font-mono">WHATSAPP_TOKEN</span>، والـ App Secret باسم <span dir="ltr" className="font-mono">WHATSAPP_APP_SECRET</span>.</li>
                     </ol>
                     <p className="text-sm text-muted-foreground">السيستم هيلاقي الرقم من التوكن ويربطه، ورسايل العملاء تبدأ توصل هنا.</p>
-                    <Button onClick={connect} disabled={!manager || connecting} className="h-12 w-full gap-2 bg-emerald-600 text-base font-bold text-white hover:bg-emerald-700 sm:w-auto sm:px-8">
+                    {choices && (
+                        <div className="space-y-2">
+                            <p className="text-sm font-medium">فيه أكتر من رقم مش متربط: اختار رقم البيزنس ده</p>
+                            <div className="flex flex-wrap gap-2">
+                                {choices.map(c => (
+                                    <Button key={c.phone_number_id} variant="outline" disabled={connecting} onClick={() => connect(c)}>
+                                        <span dir="ltr">{c.display_phone}</span>{c.name ? ` · ${c.name}` : ""}
+                                    </Button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                    <Button onClick={() => connect()} disabled={!manager || connecting} className="h-12 w-full gap-2 bg-emerald-600 text-base font-bold text-white hover:bg-emerald-700 sm:w-auto sm:px-8">
                         {connecting ? <Loader2 className="h-5 w-5 animate-spin" /> : <MessageCircle className="h-5 w-5" />}
                         اربط رقم الواتساب
                     </Button>

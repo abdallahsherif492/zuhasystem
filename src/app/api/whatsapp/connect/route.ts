@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
-import { GRAPH, WHATSAPP_APP_ID, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_WABA_ID } from "@/lib/whatsapp/config";
+import { GRAPH, WHATSAPP_APP_ID, WHATSAPP_WABA_ID } from "@/lib/whatsapp/config";
 
 /**
  * Settings → WhatsApp. GET: which number this business has connected.
@@ -84,6 +84,30 @@ export async function POST(request: Request) {
     // 2. Which account and number, if the page did not hear them.
     let wabaId = body.waba_id || "";
     let phoneId = body.phone_number_id || "";
+    // One token, several businesses (Zuha, Layla...): each picks a number no
+    // other business has, among every account the token reaches. With more
+    // than one free, the page asks which.
+    if (fromEnv && !wabaId) {
+        const dbg = await fetch(`${GRAPH}/debug_token?input_token=${token}&access_token=${WHATSAPP_APP_ID}|${encodeURIComponent(secret)}`).then(r => r.json()).catch(() => null) as
+            { data?: { granular_scopes?: { scope: string; target_ids?: string[] }[] } } | null;
+        const wabas = [...new Set([...(dbg?.data?.granular_scopes || []).filter(x => x.scope.startsWith("whatsapp_business")).flatMap(x => x.target_ids || []), WHATSAPP_WABA_ID])];
+        const { data: taken } = await admin.from("whatsapp_accounts").select("phone_number_id, business_id");
+        const takenByOthers = new Set((taken || []).filter(t => t.business_id !== body.business_id).map(t => t.phone_number_id));
+        const free: { waba_id: string; phone_number_id: string; display_phone: string; name: string; status: string }[] = [];
+        for (const w of wabas) {
+            const nums = await graph(`${w}/phone_numbers?fields=id,display_phone_number,verified_name,platform_type,status`, token);
+            for (const n of (nums.body?.data || []) as { id: string; display_phone_number?: string; verified_name?: string; platform_type?: string; status?: string }[]) {
+                if (takenByOthers.has(n.id) || (n.platform_type && n.platform_type !== "CLOUD_API")) continue;
+                free.push({ waba_id: w, phone_number_id: n.id, display_phone: n.display_phone_number || n.id, name: n.verified_name || "", status: n.status || "" });
+            }
+        }
+        const pick = phoneId ? free.find(f => f.phone_number_id === phoneId) : free.length === 1 ? free[0] : undefined;
+        if (!pick) {
+            if (free.length > 1) return NextResponse.json({ choose: free }, { status: 409 });
+            return NextResponse.json({ error: "مفيش رقم جديد على الـ API: ضيف الرقم في WhatsApp Manager الأول، وادي الـ System User صلاحية على حسابه." }, { status: 404 });
+        }
+        wabaId = pick.waba_id; phoneId = pick.phone_number_id;
+    }
     if (!wabaId || !phoneId) {
         const dbg = await fetch(`${GRAPH}/debug_token?input_token=${token}&access_token=${WHATSAPP_APP_ID}|${encodeURIComponent(secret)}`).then(r => r.json()).catch(() => null) as
             { data?: { granular_scopes?: { scope: string; target_ids?: string[] }[] } } | null;
@@ -97,9 +121,7 @@ export async function POST(request: Request) {
             if (pick) { wabaId = w; phoneId = pick.id; break; }
         }
     }
-    // A system user's token does not always list its accounts; the number
-    // set up for this system is known.
-    if (fromEnv && (!wabaId || !phoneId)) { wabaId = WHATSAPP_WABA_ID; phoneId = WHATSAPP_PHONE_NUMBER_ID; }
+
     if (!wabaId || !phoneId) return NextResponse.json({ error: "Meta ما رجعتش رقم الواتساب. جرّب تاني." }, { status: 502 });
 
     // The token must reach the number, or nothing will send.
