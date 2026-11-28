@@ -24,15 +24,17 @@ export async function memberOf(businessId: string): Promise<{ email: string } | 
     return { email: user.email.toLowerCase() };
 }
 
-export interface WaAccount { business_id: string; phone_number_id: string; waba_id: string; token: string }
+export interface WaAccount { business_id: string; phone_number_id: string; waba_id: string; token: string; app_id: string | null }
 
 /** The business's connected number and the token to send with. */
 export async function accountOf(businessId: string): Promise<WaAccount | null> {
+    // app_id (20261206) only for a business on its own Meta app; read apart so an older table still works.
     const { data } = await admin.from("whatsapp_accounts").select("business_id, phone_number_id, waba_id, access_token")
         .eq("business_id", businessId).order("connected_at", { ascending: false }).limit(1).maybeSingle();
     if (!data) return null;
     const token = data.access_token === "env" ? process.env.WHATSAPP_TOKEN || "" : data.access_token;
-    return token ? { business_id: data.business_id, phone_number_id: data.phone_number_id, waba_id: data.waba_id, token } : null;
+    const own = data.access_token === "env" ? null : await admin.from("whatsapp_accounts").select("app_id").eq("phone_number_id", data.phone_number_id).maybeSingle().then(r => r.data?.app_id || null, () => null);
+    return token ? { business_id: data.business_id, phone_number_id: data.phone_number_id, waba_id: data.waba_id, token, app_id: own } : null;
 }
 
 /** 01xxxxxxxxx -> 201xxxxxxxxx, the form WhatsApp addresses a number by. */
@@ -64,7 +66,7 @@ export function sendError(body: { error?: { code?: number; message?: string; err
     if (e.code === 130429) return "وصلنا للحد المسموح من Meta دلوقتي. كمّل بعد شوية.";
     if (e.code === 131048) return "Meta وقفت الإرسال مؤقتاً عشان جودة الرقم. استنى شوية قبل ما تكمّل.";
     if (/api access blocked/i.test(e.message || "") || e.code === 200 || e.code === 10) return "Meta موقفة إرسال السيستم دلوقتي (API access blocked): صاحب حساب الفيسبوك بتاع الـ app محتاج يأكد هويته على فيسبوك. الرسايل الأوتوماتيك هتتبعت لوحدها بعد ما يتحل.";
-    if (e.code === 190) return "توكن الواتساب مش شغال. راجع WHATSAPP_TOKEN في Netlify.";
+    if (e.code === 190) return "توكن الواتساب مش شغال: اعمل توكن جديد للـ System User واربط الرقم تاني من إعدادات الواتساب.";
     return `الرسالة ما اتبعتتش: ${e.error_data?.details || e.message || "خطأ من Meta"}`;
 }
 

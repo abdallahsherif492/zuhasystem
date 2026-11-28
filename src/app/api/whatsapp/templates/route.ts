@@ -20,7 +20,7 @@ async function statuses(wabaId: string, token: string) {
 }
 
 /** A product photo uploaded to Meta as the sample a photo-header template needs. */
-async function sampleImageHandle(businessId: string, token: string, fixed?: string): Promise<string | null> {
+async function sampleImageHandle(businessId: string, token: string, fixed?: string, appId: string = WHATSAPP_APP_ID): Promise<string | null> {
     const { data } = fixed ? { data: [{ image_url: fixed }] } : await admin.from("products").select("image_url").eq("business_id", businessId).not("image_url", "is", null).limit(1);
     const url = data?.[0]?.image_url as string | undefined;
     if (!url) return null;
@@ -28,7 +28,7 @@ async function sampleImageHandle(businessId: string, token: string, fixed?: stri
     if (!img?.ok) return null;
     const bytes = Buffer.from(await img.arrayBuffer());
     const type = img.headers.get("content-type")?.split(";")[0] || "image/jpeg";
-    const start = await fetch(`${GRAPH}/${WHATSAPP_APP_ID}/uploads?file_name=sample&file_length=${bytes.length}&file_type=${encodeURIComponent(type)}&access_token=${token}`, { method: "POST" })
+    const start = await fetch(`${GRAPH}/${appId}/uploads?file_name=sample&file_length=${bytes.length}&file_type=${encodeURIComponent(type)}&access_token=${token}`, { method: "POST" })
         .then(r => r.json()).catch(() => null) as { id?: string } | null;
     if (!start?.id) return null;
     const done = await fetch(`${GRAPH}/${start.id}`, { method: "POST", headers: { Authorization: `OAuth ${token}`, file_offset: "0" }, body: bytes })
@@ -103,7 +103,7 @@ export async function POST(request: Request) {
         const category = d.category === "MARKETING" ? "MARKETING" : "UTILITY";
         const components: Record<string, unknown>[] = [];
         if (d.image) {
-            const handle = await sampleImageHandle(businessId, account.token);
+            const handle = await sampleImageHandle(businessId, account.token, undefined, account.app_id || undefined);
             if (!handle) return NextResponse.json({ error: "مفيش صورة منتج نبعتها لـ Meta كمثال." }, { status: 400 });
             components.push({ type: "HEADER", format: "IMAGE", example: { header_handle: [handle] } });
         }
@@ -124,7 +124,7 @@ export async function POST(request: Request) {
         if (have.has(t.name)) continue;
         let handle: string | undefined;
         if (t.imageHeader) {
-            handle = (await sampleImageHandle(businessId, account.token, t.fixedImage ? imageLink(t.fixedImage) : undefined)) || undefined;
+            handle = (await sampleImageHandle(businessId, account.token, t.fixedImage ? imageLink(t.fixedImage) : undefined, account.app_id || undefined)) || undefined;
             if (!handle) { results.push({ name: t.name, ok: false, error: "مفيش صورة منتج لسه (بتتجاب مع أول أوردر من المتجر)" }); continue; }
         }
         const res = await graph(`${account.waba_id}/message_templates`, account.token, { method: "POST", body: JSON.stringify(templatePayload(t, handle)) });

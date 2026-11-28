@@ -48,14 +48,86 @@ export async function GET(request: Request) {
     const who = await managerOf(businessId);
     if ("error" in who) return NextResponse.json({ error: who.error }, { status: who.status });
     const { data, error } = await admin.from("whatsapp_accounts")
-        .select("waba_id, phone_number_id, display_phone, verified_name, mode, token_expires_at, connected_by, connected_at, setup_result")
+        .select("waba_id, phone_number_id, display_phone, verified_name, mode, token_expires_at, connected_by, connected_at, setup_result, access_token")
         .eq("business_id", businessId).order("connected_at", { ascending: false });
     if (error) return NextResponse.json({ error: /whatsapp_accounts/.test(error.message) ? "migration" : error.message }, { status: 500 });
-    return NextResponse.json({ accounts: data || [], secretSet: !!process.env.WHATSAPP_APP_SECRET, tokenSet: !!process.env.WHATSAPP_TOKEN });
+    // The token itself never leaves the server: only whether it is Netlify's or the business's own.
+    const accounts = (data || []).map(({ access_token, ...a }) => ({ ...a, own_app: access_token !== "env" && a.mode === "api" }));
+    return NextResponse.json({ accounts, secretSet: !!process.env.WHATSAPP_APP_SECRET, tokenSet: !!process.env.WHATSAPP_TOKEN });
+}
+
+type Free = { waba_id: string; phone_number_id: string; display_phone: string; name: string; status: string };
+
+/** The Cloud API numbers a token reaches that no other business has. */
+async function freeNumbers(token: string, wabas: string[], businessId: string): Promise<Free[]> {
+    const { data: taken } = await admin.from("whatsapp_accounts").select("phone_number_id, business_id");
+    const takenByOthers = new Set((taken || []).filter(t => t.business_id !== businessId).map(t => t.phone_number_id));
+    const free: Free[] = [];
+    for (const w of wabas) {
+        const nums = await graph(`${w}/phone_numbers?fields=id,display_phone_number,verified_name,platform_type,status`, token);
+        for (const n of (nums.body?.data || []) as { id: string; display_phone_number?: string; verified_name?: string; platform_type?: string; status?: string }[]) {
+            if (takenByOthers.has(n.id) || (n.platform_type && n.platform_type !== "CLOUD_API" && n.platform_type !== "NOT_APPLICABLE")) continue;
+            free.push({ waba_id: w, phone_number_id: n.id, display_phone: n.display_phone_number || n.id, name: n.verified_name || "", status: n.status || "" });
+        }
+    }
+    return free;
+}
+
+/**
+ * A business on its own Meta app (its own portfolio, WhatsApp account, System
+ * User): the token, app id and app secret come from the page, are checked with
+ * Meta, and are kept server-side with the number (20261206). A number not yet
+ * registered on the Cloud API is registered with the 6-digit PIN given.
+ */
+async function connectOwn(body: { business_id: string; token?: string; app_id?: string; app_secret?: string; phone_number_id?: string; pin?: string }, email: string) {
+    const token = String(body.token || "").trim(), appId = String(body.app_id || "").replace(/\D/g, ""), appSecret = String(body.app_secret || "").trim();
+    if (token.length < 50 || !appId || appSecret.length < 20) return NextResponse.json({ error: "اكتب الـ App ID والـ App Secret والتوكن." }, { status: 400 });
+    const dbg = await fetch(`${GRAPH}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${appId}|${encodeURIComponent(appSecret)}`).then(r => r.json()).catch(() => null) as
+        { data?: { is_valid?: boolean; app_id?: string; scopes?: string[]; granular_scopes?: { scope: string; target_ids?: string[] }[] }; error?: { message?: string } } | null;
+    if (!dbg?.data) return NextResponse.json({ error: `Meta رفضت الـ App ID أو الـ Secret: ${dbg?.error?.message || ""}`.trim() }, { status: 400 });
+    if (!dbg.data.is_valid) return NextResponse.json({ error: "التوكن مش صالح (انتهى أو اتلغى)." }, { status: 400 });
+    if (String(dbg.data.app_id) !== appId) return NextResponse.json({ error: "التوكن معمول لـ App تاني غير الـ App ID ده." }, { status: 400 });
+    const scopes = dbg.data.scopes || [];
+    if (!scopes.includes("whatsapp_business_messaging") || !scopes.includes("whatsapp_business_management"))
+        return NextResponse.json({ error: "التوكن محتاج صلاحيتين: whatsapp_business_messaging و whatsapp_business_management." }, { status: 400 });
+    const wabas = [...new Set((dbg.data.granular_scopes || []).filter(x => x.scope.startsWith("whatsapp_business")).flatMap(x => x.target_ids || []))];
+    const free = await freeNumbers(token, wabas, body.business_id);
+    const pick = body.phone_number_id ? free.find(f => f.phone_number_id === body.phone_number_id) : free.length === 1 ? free[0] : undefined;
+    if (!pick) {
+        if (free.length > 1) return NextResponse.json({ choose: free }, { status: 409 });
+        return NextResponse.json({ error: "التوكن مش واصل لأي رقم: ادي الـ System User صلاحية على حساب الواتساب، وتأكد إن الرقم متضاف فيه." }, { status: 404 });
+    }
+
+    const setup: Record<string, unknown> = {};
+    // A number added in WhatsApp Manager but not on the Cloud API yet.
+    if (pick.status && pick.status !== "CONNECTED") {
+        const pin = String(body.pin || "").replace(/\D/g, "");
+        if (pin.length !== 6) return NextResponse.json({ needPin: true, error: "الرقم لسه مش متسجل على الـ API: اكتب رقم سري من 6 أرقام (هيبقى التحقق بخطوتين للرقم، احفظه)." }, { status: 400 });
+        const reg = await graph(`${pick.phone_number_id}/register`, token, { method: "POST", body: JSON.stringify({ messaging_product: "whatsapp", pin }) });
+        setup.register = reg.body;
+        if (!reg.ok) return NextResponse.json({ error: `Meta رفضت تسجيل الرقم: ${reg.body?.error?.error_user_msg || reg.body?.error?.message || ""}`.trim() }, { status: 502 });
+    }
+    setup.subscribe = (await graph(`${pick.waba_id}/subscribed_apps`, token, { method: "POST" })).body;
+    const num = (await graph(`${pick.phone_number_id}?fields=display_phone_number,verified_name,platform_type,status`, token)).body as { display_phone_number?: string; verified_name?: string };
+    setup.number = num;
+    const row = {
+        business_id: body.business_id, waba_id: pick.waba_id, phone_number_id: pick.phone_number_id,
+        display_phone: num?.display_phone_number || pick.display_phone, verified_name: num?.verified_name || pick.name || null,
+        access_token: token, app_id: appId, app_secret: appSecret, token_expires_at: null, mode: "api", setup_result: setup,
+        connected_by: email, connected_at: new Date().toISOString(),
+    };
+    const { error } = await admin.from("whatsapp_accounts").upsert(row, { onConflict: "phone_number_id" });
+    if (error) return NextResponse.json({ error: /app_id|app_secret/.test(error.message) ? "شغّل supabase/migrations/20261206_whatsapp_own_app.sql الأول." : error.message }, { status: 500 });
+    return NextResponse.json({ ok: true, display_phone: row.display_phone, verified_name: row.verified_name, setup });
 }
 
 export async function POST(request: Request) {
-    const body = await request.json().catch(() => null) as { business_id?: string; code?: string; waba_id?: string; phone_number_id?: string; mode?: string } | null;
+    const body = await request.json().catch(() => null) as { business_id?: string; code?: string; waba_id?: string; phone_number_id?: string; mode?: string; token?: string; app_id?: string; app_secret?: string; pin?: string } | null;
+    if (body?.business_id && body.mode === "own") {
+        const who = await managerOf(body.business_id);
+        if ("error" in who) return NextResponse.json({ error: who.error }, { status: who.status });
+        return connectOwn({ ...body, business_id: body.business_id }, who.email);
+    }
     if (!body?.business_id || (!body.code && body.mode !== "token")) return NextResponse.json({ error: "بيانات ناقصة." }, { status: 400 });
     const who = await managerOf(body.business_id);
     if ("error" in who) return NextResponse.json({ error: who.error }, { status: who.status });
@@ -91,16 +163,7 @@ export async function POST(request: Request) {
         const dbg = await fetch(`${GRAPH}/debug_token?input_token=${token}&access_token=${WHATSAPP_APP_ID}|${encodeURIComponent(secret)}`).then(r => r.json()).catch(() => null) as
             { data?: { granular_scopes?: { scope: string; target_ids?: string[] }[] } } | null;
         const wabas = [...new Set([...(dbg?.data?.granular_scopes || []).filter(x => x.scope.startsWith("whatsapp_business")).flatMap(x => x.target_ids || []), WHATSAPP_WABA_ID])];
-        const { data: taken } = await admin.from("whatsapp_accounts").select("phone_number_id, business_id");
-        const takenByOthers = new Set((taken || []).filter(t => t.business_id !== body.business_id).map(t => t.phone_number_id));
-        const free: { waba_id: string; phone_number_id: string; display_phone: string; name: string; status: string }[] = [];
-        for (const w of wabas) {
-            const nums = await graph(`${w}/phone_numbers?fields=id,display_phone_number,verified_name,platform_type,status`, token);
-            for (const n of (nums.body?.data || []) as { id: string; display_phone_number?: string; verified_name?: string; platform_type?: string; status?: string }[]) {
-                if (takenByOthers.has(n.id) || (n.platform_type && n.platform_type !== "CLOUD_API")) continue;
-                free.push({ waba_id: w, phone_number_id: n.id, display_phone: n.display_phone_number || n.id, name: n.verified_name || "", status: n.status || "" });
-            }
-        }
+        const free = await freeNumbers(token, wabas, body.business_id);
         const pick = phoneId ? free.find(f => f.phone_number_id === phoneId) : free.length === 1 ? free[0] : undefined;
         if (!pick) {
             if (free.length > 1) return NextResponse.json({ choose: free }, { status: 409 });

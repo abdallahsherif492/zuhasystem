@@ -23,12 +23,25 @@ export async function GET(request: Request) {
     return new Response("forbidden", { status: 403 });
 }
 
-function signedByMeta(raw: string, header: string | null): boolean {
-    const secret = process.env.WHATSAPP_APP_SECRET;
-    if (!secret || !header?.startsWith("sha256=")) return false;
-    const expected = createHmac("sha256", secret).update(raw).digest("hex");
+/** The secrets of every app that may call: Zuha's (Netlify) and any business on its own app (20261206). Kept a few minutes. */
+let secretsCache: { at: number; list: string[] } | null = null;
+async function appSecrets(): Promise<string[]> {
+    if (secretsCache && Date.now() - secretsCache.at < 5 * 60_000) return secretsCache.list;
+    const own = await admin.from("whatsapp_accounts").select("app_secret").not("app_secret", "is", null)
+        .then(r => (r.data || []).map(x => x.app_secret as string), () => [] as string[]);
+    const list = [...new Set([process.env.WHATSAPP_APP_SECRET || "", ...own].filter(Boolean))];
+    secretsCache = { at: Date.now(), list };
+    return list;
+}
+
+async function signedByMeta(raw: string, header: string | null): Promise<boolean> {
+    if (!header?.startsWith("sha256=")) return false;
     const got = header.slice(7);
-    return got.length === expected.length && timingSafeEqual(Buffer.from(got), Buffer.from(expected));
+    for (const secret of await appSecrets()) {
+        const expected = createHmac("sha256", secret).update(raw).digest("hex");
+        if (got.length === expected.length && timingSafeEqual(Buffer.from(got), Buffer.from(expected))) return true;
+    }
+    return false;
 }
 
 /** 201xxxxxxxxx -> 01xxxxxxxxx, the way the system stores Egyptian mobiles. */
@@ -72,8 +85,9 @@ async function trace(status: "success" | "error" | "info", message: string, deta
 
 export async function POST(request: Request) {
     const raw = await request.text();
-    if (!signedByMeta(raw, request.headers.get("x-hub-signature-256"))) {
-        await trace("error", "Webhook signature did not match WHATSAPP_APP_SECRET", {
+    if (!(await signedByMeta(raw, request.headers.get("x-hub-signature-256")))) {
+        secretsCache = null; // a business just connected: read the secrets again next time
+        await trace("error", "Webhook signature did not match any app secret", {
             secret_set: !!process.env.WHATSAPP_APP_SECRET, signature_sent: !!request.headers.get("x-hub-signature-256"), bytes: raw.length,
         });
         return new Response("bad signature", { status: 401 });
