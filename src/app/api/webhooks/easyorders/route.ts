@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { logIntegrationActivity } from '@/lib/logs/integration-logger';
 import { readDeliveryRate } from '@/lib/easyorders-delivery-rate';
+import { attributionOf } from '@/lib/ads/attribution';
 import { bundleSkuIndex, expandBundle, loadBundles, type Bundle } from '@/lib/bundles';
 
 // Dictionary for Governorate mapping (Arabic to English)
@@ -409,9 +410,7 @@ export async function POST(request: Request) {
         }
 
         // 5. Create Order
-        const { data: newOrder, error: orderError } = await supabase
-            .from('orders')
-            .insert({
+        const orderRow = {
                 business_id: businessId,
                 customer_id: customerId,
                 customer_info: customerInfo,
@@ -432,15 +431,22 @@ export async function POST(request: Request) {
                 total_cost: calculatedTotalCost,
                 easyorders_id: easyOrderId,
                 payment_status: 'Not Paid',
-                paid_amount: 0
-            })
-            .select('id')
-            .single();
+                paid_amount: 0,
+                // Which ad brought it (utm tags and the visit), for the ads engine (20261204).
+                attribution: attributionOf(payload),
+        };
+        let { data: newOrder, error: orderError } = await supabase.from('orders').insert(orderRow).select('id').single();
+        if (orderError && /attribution/.test(orderError.message)) {
+            // 20261204 not run yet: the order without where it came from, never lost.
+            const { attribution: _skip, ...withoutAttribution } = orderRow;
+            void _skip;
+            ({ data: newOrder, error: orderError } = await supabase.from('orders').insert(withoutAttribution).select('id').single());
+        }
 
-        if (orderError) {
+        if (orderError || !newOrder) {
             console.error("Order Insert Error:", orderError);
-            await log("error", `order ${easyOrderId} could not be saved: ${orderError.message}`);
-            return NextResponse.json({ success: false, error: 'Failed to create order in database', details: orderError.message }, { status: 200 });
+            await log("error", `order ${easyOrderId} could not be saved: ${orderError?.message}`);
+            return NextResponse.json({ success: false, error: 'Failed to create order in database', details: orderError?.message }, { status: 200 });
         }
 
         // 6. Create Order Items
