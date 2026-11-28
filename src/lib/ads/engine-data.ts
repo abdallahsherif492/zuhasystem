@@ -1,7 +1,7 @@
 import { supabase, fetchAll } from "@/lib/supabase";
 import { adKey, makeAdProductMatcher } from "@/lib/ads/ad-report";
 import {
-    runEngine, settingsOf, type AdObject, type EngineOrder, type EngineProduct, type EngineResult, type EngineSettings, type EntityStats, type InsightRow, type Todo,
+    runEngine, settingsOf, type AdObject, type BudgetChange, type EngineOrder, type EngineProduct, type EngineResult, type EngineSettings, type EntityStats, type InsightRow, type Todo,
 } from "@/lib/ads/engine";
 
 /**
@@ -153,6 +153,23 @@ export interface TodoRow {
     id: string; key: string; run_id: string | null; product_id: string | null; level: string | null; target_id: string | null; target_name: string | null;
     action: string; title: string; detail: string | null; value: number | null; priority: number; confidence: number | null; impact: number | null;
     status: "open" | "done" | "dismissed"; still_recommended: boolean; created_at: string; updated_at: string; done_by: string | null; done_at: string | null; note: string | null;
+    /** What «وافق ونفّذ» changed on Meta (20261205). */
+    applied?: { from: number | null; to: number | null; at: string; by: string; on_meta: boolean; moved?: number; to_id?: string; to_from?: number | null; to_to?: number | null } | null;
+}
+
+const BUDGET_TODOS = ["scale", "reduce", "shift", "pause", "revert"];
+/** Budget changes made from to-dos, for the engine to follow up. */
+export function changesOf(todos: TodoRow[]): BudgetChange[] {
+    const out: BudgetChange[] = [];
+    for (const t of todos) {
+        if (t.status !== "done" || !t.target_id || !BUDGET_TODOS.includes(t.action)) continue;
+        const at = t.applied?.at || t.done_at;
+        if (!at) continue;
+        out.push({ targetId: t.target_id, action: t.action, at, from: t.applied?.from ?? null, to: t.applied?.to ?? t.value });
+        // A shift also raised the other one.
+        if (t.action === "shift" && t.applied?.to_id) out.push({ targetId: t.applied.to_id, action: "scale", at, from: t.applied.to_from ?? null, to: t.applied.to_to ?? null });
+    }
+    return out;
 }
 
 /** An entity as kept with the run (no day-by-day map). */
@@ -166,6 +183,7 @@ export interface RunSummary {
     products: EngineResult["products"];
     entities: SavedEntity[];
     todoCount: number;
+    followUps?: EngineResult["followUps"];
 }
 
 export interface RunRow { id: string; ran_by: string | null; ran_at: string; period_from: string; period_to: string; settings: Partial<EngineSettings> | null; summary: RunSummary | null }
@@ -185,14 +203,15 @@ export async function loadTodos(businessId: string) {
     const { data, error } = await supabase.from("ads_todos").select("*").eq("business_id", businessId)
         .or(`status.eq.open,updated_at.gte.${new Date(Date.now() - 30 * 86_400_000).toISOString()}`)
         .order("priority").order("impact", { ascending: false, nullsFirst: false }).limit(500);
-    return { todos: (data || []) as TodoRow[], missing: missing(error) };
+    // Stock is no longer the engine's business: to-dos about it from older runs are left out.
+    return { todos: ((data || []) as TodoRow[]).filter(t => t.action !== "stock"), missing: missing(error) };
 }
 
 /** When each target's budget was last changed by a done to-do (target id → time): the engine leaves it alone for the cooldown. */
 export function budgetChanges(todos: TodoRow[]) {
     const m = new Map<string, string>();
     for (const t of todos) {
-        if (t.status !== "done" || !t.done_at || !t.target_id || !["scale", "reduce", "shift", "pause"].includes(t.action)) continue;
+        if (t.status !== "done" || !t.done_at || !t.target_id || !BUDGET_TODOS.includes(t.action)) continue;
         if (!m.has(t.target_id) || m.get(t.target_id)! < t.done_at) m.set(t.target_id, t.done_at);
     }
     return m;
@@ -206,11 +225,12 @@ export async function runAndSave(businessId: string, from: string, to: string, s
     ]);
     const result = runEngine({
         from, to, insights: data.insights, objects: data.objects, orders: data.orders, products: data.products,
-        productOfAd: data.productOfAd, settings: s, lastBudgetChange: budgetChanges(existing),
+        productOfAd: data.productOfAd, settings: s, lastBudgetChange: budgetChanges(existing), changes: changesOf(existing),
     });
     const summary: RunSummary = {
         source: data.source, totals: result.totals, tiedShare: result.tiedShare, unlinkedSpend: result.unlinkedSpend, accountCpm: result.accountCpm,
         prior: result.prior, products: result.products, entities: result.entities.filter(e => e.total.spend > 0).slice(0, 600).map(compactEntity), todoCount: result.todos.length,
+        followUps: result.followUps,
     };
     const by = user?.email?.toLowerCase() || null;
     const { data: run, error } = await supabase.from("ads_engine_runs")
@@ -236,6 +256,7 @@ async function saveTodos(businessId: string, runId: string, todos: Todo[], exist
     const jobs: PromiseLike<unknown>[] = [];
     for (let i = 0; i < inserts.length; i += 200) jobs.push(supabase.from("ads_todos").insert(inserts.slice(i, i + 200)).then(r => { if (r.error) throw r.error; }));
     for (const t of updates) jobs.push(supabase.from("ads_todos").update(fields(t)).eq("id", open.get(t.key)!.id));
+    jobs.push(supabase.from("ads_todos").update({ status: "dismissed", note: "المخزون اتشال من التحليل", updated_at: now }).eq("business_id", businessId).eq("status", "open").eq("action", "stock"));
     if (stale.length) jobs.push(supabase.from("ads_todos").update({ still_recommended: false, updated_at: now }).in("id", stale));
     await Promise.all(jobs);
 }
@@ -246,4 +267,10 @@ export async function closeTodo(id: string, status: "done" | "dismissed" | "open
     return supabase.from("ads_todos").update({
         status, note: note || null, done_by: open ? null : user?.email?.toLowerCase() || null, done_at: open ? null : new Date().toISOString(), updated_at: new Date().toISOString(),
     }).eq("id", id);
+}
+
+/** «وافق ونفّذ»: the server changes it on Meta and marks the to-do done. */
+export async function applyTodo(businessId: string, todoId: string): Promise<{ ok?: boolean; note?: string; error?: string }> {
+    return fetch("/api/meta-ads/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ business_id: businessId, todo_id: todoId }) })
+        .then(r => r.json()).catch(() => ({ error: "النت فصل، جرّب تاني." }));
 }

@@ -21,7 +21,7 @@ const when = (v: string | null | undefined) => (v ? new Date(v).toLocaleString("
  * fetch where older store orders came from (their utm tags) from EasyOrders.
  * Everything runs only when pressed.
  */
-export function MetaConnection({ businessId, from, to, onSynced }: { businessId: string; from: string; to: string; onSynced: () => void }) {
+export function MetaConnection({ businessId, from, to, onSynced, onStatus }: { businessId: string; from: string; to: string; onSynced: () => void; onStatus?: (s: MetaStatus) => void }) {
     const [status, setStatus] = useState<MetaStatus | null>(null);
     const [form, setForm] = useState({ id: "", token: "" });
     const [busy, setBusy] = useState<null | "connect" | "sync" | "backfill" | "disconnect">(null);
@@ -30,7 +30,8 @@ export function MetaConnection({ businessId, from, to, onSynced }: { businessId:
     const load = useCallback(async () => {
         const r = await fetch(`/api/meta-ads?business_id=${businessId}`).then(x => x.json()).catch(() => null);
         setStatus(r || { connected: false });
-    }, [businessId]);
+        onStatus?.(r || { connected: false });
+    }, [businessId, onStatus]);
     useEffect(() => { load(); }, [load]);
 
     const connect = async () => {

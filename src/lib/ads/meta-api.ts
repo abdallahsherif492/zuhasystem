@@ -38,6 +38,22 @@ export async function graphGet(path: string, token: string, params: Record<strin
     return { ok: true, data: out };
 }
 
+/** A POST on the Graph API (changing a budget or a status). */
+export async function graphPost(path: string, token: string, params: Record<string, string>): Promise<{ ok: boolean; body: Json; error?: string; code?: number }> {
+    const res = await fetch(`${GRAPH}/${path}`, { method: "POST", body: new URLSearchParams({ ...params, access_token: token }), signal: AbortSignal.timeout(25000) }).catch(() => null);
+    if (!res) return { ok: false, body: {}, error: "ميتا مردتش." };
+    const body = await res.json().catch(() => ({})) as Json & { error?: { message?: string; code?: number; error_subcode?: number } };
+    if (!res.ok || body.error) return { ok: false, body, code: body.error?.code, error: writeError(body.error) };
+    return { ok: true, body };
+}
+
+/** Changing things needs more than reading. */
+function writeError(e: { message?: string; code?: number } | undefined) {
+    if (e && (e.code === 200 || e.code === 10 || e.code === 3 || /permission/i.test(e.message || "")))
+        return "التوكن بيقرا بس. عشان السيستم ينفّذ: اعمل توكن جديد فيه ads_management، وادي الـ System User صلاحية «Manage campaigns» على الحساب الإعلاني، واربط تاني.";
+    return explain(e);
+}
+
 export function explain(e: { message?: string; code?: number } | undefined): string {
     if (!e) return "ميتا مارجعتش رد.";
     if (e.code === 190) return "التوكن انتهى أو اتلغى: اعمل توكن جديد واربط تاني.";

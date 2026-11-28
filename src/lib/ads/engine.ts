@@ -334,6 +334,20 @@ export interface EngineInput {
     settings: EngineSettings;
     /** When each target's budget was last changed by a done to-do (key → ISO time). */
     lastBudgetChange?: Map<string, string>;
+    /** Budget changes made from to-dos (done by hand or applied on Meta), for following them up. */
+    changes?: BudgetChange[];
+}
+
+export interface BudgetChange { targetId: string; action: string; at: string; from: number | null; to: number | null }
+
+/** How a budget change has gone since: orders and their cost the days before it and the days after. */
+export interface FollowUp {
+    targetId: string; level: Level; name: string; productId: string | null; action: string; at: string; from: number | null; to: number | null;
+    daysBefore: number; daysAfter: number;
+    spendPerDayBefore: number | null; spendPerDayAfter: number | null;
+    ordersPerDayBefore: number | null; ordersPerDayAfter: number | null;
+    cpoBefore: number | null; cpoAfter: number | null; breakEvenCpo: number | null;
+    status: "early" | "good" | "worse" | "losing";
 }
 
 export interface Todo {
@@ -355,6 +369,7 @@ export interface EngineResult {
     unlinkedSpend: number;
     /** Share of store orders in the period tied to an exact ad by their utm tag. */
     tiedShare: number | null;
+    followUps: FollowUp[];
 }
 
 const ACTIVE = (s: string | null | undefined) => !s || /ACTIVE|IN_PROCESS|WITH_ISSUES/i.test(s);
@@ -481,8 +496,9 @@ export function runEngine(input: EngineInput): EngineResult {
                 if (!list.length) continue;
                 const tied = sum(list, e => exact.get(`${level}:${e.id}`)?.orders || 0);
                 const residual = Math.max(0, ec.bySource[src] - tied);
-                const untracked = list.filter(e => !(exact.get(`${level}:${e.id}`)?.orders));
-                const pool = sum(untracked, e => e.total.results) > 0 ? untracked : list;
+                // While only some orders carry their ad's id, the untagged rest is shared among all
+                // the product's ads by Meta's results (tagged ones too: they bring untagged orders as well).
+                const pool = list;
                 const poolResults = sum(pool, e => e.total.results);
                 const factor = poolResults > 0 ? residual / poolResults : null;
                 if (level === "ad") cal[src] = poolResults > 0 ? ec.bySource[src] / Math.max(1e-9, sum(list, e => e.total.results)) : null;
@@ -595,6 +611,8 @@ export function runEngine(input: EngineInput): EngineResult {
     // ------------------------------------------------------------------ decisions
     const todos: Todo[] = [];
     const add = (t: Todo) => { if (!todos.some(x => x.key === t.key)) todos.push(t); };
+    /** Changed in the last two days per the follow-ups: judged there, not here. */
+    const justChanged = (id: string) => (input.changes || []).some(c => c.targetId === id && Date.now() - Date.parse(c.at) < 2 * 86_400_000);
     const cooled = (id: string) => {
         const at = input.lastBudgetChange?.get(id);
         return !at || Date.now() - Date.parse(at) > s.budgetCooldownHours * 3_600_000;
@@ -662,22 +680,10 @@ export function runEngine(input: EngineInput): EngineResult {
                 detail: `كل مرتجع بيخسّر ${money(ec.lossPerReturn)}. اطلب ديبوزت من العملاء اللي استلامهم ضعيف، اتأكد من العنوان والمقاس قبل الشحن، وشوف لو الصور بتوعد بحاجة مختلفة عن المنتج.`,
                 value: null, impact: (ec.returned / Math.max(1, ec.delivered + ec.returned)) * ec.lossPerReturn * ec.orders / periodDays });
         }
-        if (ec.stock !== null && ec.stock <= 0) {
-            add({ key: `stock:product:${p.id}`, level: "product", targetId: p.id, targetName: name, productId: p.id, action: "stock", priority: 1, confidence: 0.95,
-                title: `${name}: المخزون خلص والإعلانات لسه شغالة`,
-                detail: `كل جنيه دلوقتي بيجيب أوردرات مش هتتشحن. وقّف إعلاناته أو اطلب كمية (حوالي ${Math.max(1, Math.ceil(ec.unitsPerDay * 30))} قطعة لشهر).`,
-                value: Math.ceil(ec.unitsPerDay * 30), impact: null });
-        } else if (ec.stockDays !== null && ec.stockDays < s.stockDaysAlert && ec.unitsPerDay >= 0.3) {
-            add({ key: `stock:product:${p.id}`, level: "product", targetId: p.id, targetName: name, productId: p.id, action: "stock", priority: ec.stockDays < 3 ? 1 : 2, confidence: 0.9,
-                title: `${name}: المخزون يخلص خلال ${Math.max(0, Math.round(ec.stockDays))} يوم`,
-                detail: `فاضل ${ec.stock} قطعة وبتبيع حوالي ${ec.unitsPerDay.toFixed(1)} في اليوم. اطلب كمية دلوقتي (حوالي ${Math.ceil(ec.unitsPerDay * 30)} لشهر)، وماتكبّرش الإعلانات لحد ما توصل.`,
-                value: Math.ceil(ec.unitsPerDay * 30), impact: null });
-        }
     }
 
     // Budget holders (ad sets with their own budget, or CBO campaigns).
     const holders = [...ent.values()].filter(e => (e.level === "adset" || e.level === "campaign") && e.budgetOwner?.id === e.id && e.productId && ACTIVE(e.status));
-    const stockShort = (pid: string) => { const ec = econ.get(pid)!; return ec.stockDays !== null && ec.stockDays < s.stockDaysAlert; };
     for (const e of holders) {
         const ec = econ.get(e.productId!)!;
         if (e.verdict === "learning" || e.verdict === "no-data" || e.cpo === null || e.breakEvenCpo === null) continue;
@@ -693,8 +699,7 @@ export function runEngine(input: EngineInput): EngineResult {
         const exactNote = e.exactOrders ? ` (${Math.round(e.exactOrders)} أوردر متربطين بيه بالظبط، تأكيدهم ${pctTxt((e.confirm ?? 0) * 100, 0)} وتسليمهم ${pctTxt((e.deliver ?? 0) * 100, 0)})` : "";
         const overOpt = opt !== null && budget !== null && budget > opt * 1.3;
         if (e.verdict === "winner" && !overOpt) {
-            if (stockShort(e.productId!)) continue;
-            if (!cooled(e.id) || (e.recentFrequency ?? 0) >= s.fatigueFrequency) continue;
+            if (!cooled(e.id) || justChanged(e.id) || (e.recentFrequency ?? 0) >= s.fatigueFrequency) continue;
             const strong = (e.pBelowTarget ?? 0) >= 0.95 && e.cpo < 0.6 * target;
             const step = strong ? s.bigScaleStep : s.scaleStep;
             let next = budget ? round(budget * (1 + step)) : null;
@@ -809,6 +814,39 @@ export function runEngine(input: EngineInput): EngineResult {
             value: null, impact: null });
     }
 
+    // Following up budget changes: the days before against the days since, on the same entity.
+    const followUps: FollowUp[] = [];
+    for (const c of (input.changes || []).filter(c => Date.now() - Date.parse(c.at) < 21 * 86_400_000)) {
+        const e = ent.get(`adset:${c.targetId}`) || ent.get(`campaign:${c.targetId}`);
+        if (!e) continue;
+        const day = dayOf(c.at);
+        const perResult = e.total.results > 0 ? (e.orders - e.exactOrders) / e.total.results : 0;
+        const before = [...e.daily.entries()].filter(([d]) => d < day && d >= addDays(day, -7));
+        const after = [...e.daily.entries()].filter(([d]) => d > day);
+        const agg = (xs: typeof before) => ({ spend: sum(xs, ([, d]) => d.spend), orders: sum(xs, ([, d]) => d.exact + d.results * perResult), days: xs.length });
+        const b = agg(before), a = agg(after);
+        const cpoAfter = div(a.spend, a.orders), cpoBefore = div(b.spend, b.orders);
+        const be = e.breakEvenCpo;
+        let status: FollowUp["status"] = "early";
+        if (a.days >= 2 && be) status = (cpoAfter === null && a.spend > be) || (cpoAfter !== null && cpoAfter > be) ? "losing" : cpoBefore !== null && cpoAfter !== null && cpoAfter > cpoBefore * 1.3 ? "worse" : "good";
+        const f: FollowUp = {
+            targetId: c.targetId, level: e.level, name: e.name, productId: e.productId, action: c.action, at: c.at, from: c.from, to: c.to,
+            daysBefore: b.days, daysAfter: a.days,
+            spendPerDayBefore: b.days ? b.spend / b.days : null, spendPerDayAfter: a.days ? a.spend / a.days : null,
+            ordersPerDayBefore: b.days ? b.orders / b.days : null, ordersPerDayAfter: a.days ? a.orders / a.days : null,
+            cpoBefore, cpoAfter, breakEvenCpo: be, status,
+        };
+        followUps.push(f);
+        // A raise that made orders cost more than they earn: back to where it was.
+        if ((c.action === "scale" || c.action === "shift") && status === "losing" && ACTIVE(e.status)) {
+            const back = c.from ?? (e.dailyBudget ? round(e.dailyBudget / (1 + s.scaleStep)) : null);
+            add({ key: `revert:${e.level}:${e.id}`, level: e.level, targetId: e.id, targetName: e.name, productId: e.productId, action: "revert", priority: 1, confidence: Math.min(0.9, 0.5 + a.days / 10),
+                title: `رجّع ميزانية ${e.level === "campaign" ? "الكامبين" : "الـ Ad set"} ${placeOf(e)}${back ? ` لـ ${back} ج` : ""}`,
+                detail: `بعد الزيادة يوم ${day}: الأوردر بقى بـ ${cpoAfter === null ? "—" : money(cpoAfter)} (قبلها ${cpoBefore === null ? "—" : money(cpoBefore)}) وأقصى حد ${money(be ?? 0)}، على ${a.days} يوم. الزيادة جابت أوردرات أغلى من اللي تستاهله.`,
+                value: back, impact: null });
+        }
+    }
+
     // Spend the engine can't put on a product is judged on nothing.
     const allSpend = sum(rows, r => (Number(r.spend) || 0) * (r.vat_included ? 1 : 1 + s.vat));
     if (allSpend > 0 && unlinkedSpend / allSpend >= 0.05) {
@@ -833,7 +871,7 @@ export function runEngine(input: EngineInput): EngineResult {
             profitNow: sum(active, p => p.profitNow), profitForecast: sum(active, p => p.profitForecast),
             cpo: div(totSpend, totOrders), cpdo: div(totSpend, sum(active, p => p.expectedDelivered)),
         },
-        accountCpm, unlinkedSpend, tiedShare,
+        accountCpm, unlinkedSpend, tiedShare, followUps,
     };
 }
 

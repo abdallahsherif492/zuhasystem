@@ -7,7 +7,7 @@ import { Bar, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, Respons
 import { cn } from "@/lib/utils";
 import { supabase, fetchAll } from "@/lib/supabase";
 import { dayOf, runEngine, settingsOf, weeklyTrend, type EngineResult } from "@/lib/ads/engine";
-import { budgetChanges, compactEntity, loadEngineData, loadRuns, loadTodos, type EngineData } from "@/lib/ads/engine-data";
+import { budgetChanges, changesOf, compactEntity, loadEngineData, loadRuns, loadTodos, type EngineData } from "@/lib/ads/engine-data";
 import { AdProductPicker, type PickerProduct } from "./product-picker";
 import { EntitiesTable, Kpi, PeriodPicker, daysBack, egp, num, rate } from "./decision-center";
 
@@ -40,7 +40,7 @@ export function ProductAnalysis({ businessId, initial }: { businessId: string; i
             if (loaded?.key === key) return;
             const [data, { runs }, { todos }] = await Promise.all([loadEngineData(businessId, range.from, range.to), loadRuns(businessId, 1), loadTodos(businessId)]);
             const settings = settingsOf(runs[0]?.settings);
-            const result = runEngine({ from: range.from, to: range.to, ...data, settings, lastBudgetChange: budgetChanges(todos) });
+            const result = runEngine({ from: range.from, to: range.to, ...data, settings, lastBudgetChange: budgetChanges(todos), changes: changesOf(todos) });
             setProducts(data.products.map(p => ({ id: p.id, name: p.name, skus: p.skus })).sort((a, b) => a.name.localeCompare(b.name)));
             setLoaded({ key, data, result, vat: settings.vat });
         } catch (e) {

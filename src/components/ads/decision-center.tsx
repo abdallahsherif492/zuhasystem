@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
-    ArrowLeftRight, Ban, BookOpen, Boxes, CircleCheck, CirclePause, Clapperboard, History, LayoutTemplate, Lightbulb, Link2, ListChecks, Loader2,
-    MessageCircle, PackageX, PhoneCall, Play, RefreshCw, Settings2, Tag, Timer, TrendingDown, TrendingUp, Undo2, Users, type LucideIcon,
+    ArrowLeftRight, Ban, BookOpen, CirclePause, Clapperboard, History, LayoutTemplate, Lightbulb, Link2, ListChecks, Loader2,
+    MessageCircle, PackageX, PhoneCall, Play, RefreshCw, RotateCcw, Settings2, Tag, Timer, TrendingDown, TrendingUp, Undo2, Users, X, type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -14,9 +14,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { DEFAULT_SETTINGS, settingsOf, type EngineResult, type EngineSettings, type Level } from "@/lib/ads/engine";
-import { closeTodo, loadRuns, loadTodos, runAndSave, type RunRow, type SavedEntity, type TodoRow } from "@/lib/ads/engine-data";
-import { MetaConnection } from "./meta-connection";
+import { DEFAULT_SETTINGS, settingsOf, type EngineResult, type EngineSettings, type FollowUp, type Level } from "@/lib/ads/engine";
+import { applyTodo, closeTodo, loadRuns, loadTodos, runAndSave, type RunRow, type SavedEntity, type TodoRow } from "@/lib/ads/engine-data";
+import { MetaConnection, type MetaStatus } from "./meta-connection";
 
 // ---------------------------------------------------------------------------
 // Formatting
@@ -33,6 +33,7 @@ const when = (v: string) => new Date(v).toLocaleString("ar-EG", { dateStyle: "me
 
 const ACTION: Record<string, { icon: LucideIcon; label: string }> = {
     scale: { icon: TrendingUp, label: "زوّد الميزانية" },
+    revert: { icon: RotateCcw, label: "رجّع الميزانية" },
     reduce: { icon: TrendingDown, label: "نزّل الميزانية" },
     pause: { icon: CirclePause, label: "وقّف" },
     shift: { icon: ArrowLeftRight, label: "انقل الميزانية" },
@@ -48,13 +49,7 @@ const ACTION: Record<string, { icon: LucideIcon; label: string }> = {
     confirm_flow: { icon: PhoneCall, label: "التأكيد" },
     quality: { icon: PackageX, label: "المرتجع" },
     quality_ad: { icon: PackageX, label: "جودة الأوردرات" },
-    stock: { icon: Boxes, label: "المخزون" },
     tracking: { icon: Link2, label: "ربط الأوردرات" },
-};
-const PRIORITY: Record<number, { label: string; cls: string }> = {
-    1: { label: "عاجل", cls: "border-s-red-500" },
-    2: { label: "مهم", cls: "border-s-amber-500" },
-    3: { label: "لما تفضى", cls: "border-s-slate-400" },
 };
 export const VERDICT: Record<SavedEntity["verdict"], { label: string; cls: string }> = {
     winner: { label: "كسبان", cls: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" },
@@ -104,7 +99,6 @@ const SETTING_GROUPS: { title: string; fields: Field[] }[] = [
         { key: "minConfirm", label: "أقل تأكيد", unit: "%" },
         { key: "minDeliver", label: "أقل تسليم", unit: "%" },
         { key: "qualityGapPts", label: "إعلان تسليمه أقل من المنتج بـ", unit: "نقطة" },
-        { key: "stockDaysAlert", label: "نبّه لو المخزون يخلص قبل", unit: "يوم" },
         { key: "priorStrength", label: "وزن نسب المتجر على المنتج", unit: "أوردر" },
         { key: "entityPriorStrength", label: "وزن نسب المنتج على الإعلان", unit: "أوردر" },
     ] },
@@ -197,52 +191,103 @@ export function Kpi({ label, value, sub, tone }: { label: string; value: string;
     );
 }
 
-function TodoItem({ t, onClose }: { t: TodoRow; onClose: (t: TodoRow, status: "done" | "dismissed" | "open", note: string | null) => Promise<void> }) {
+type CloseFn = (t: TodoRow, status: "done" | "dismissed" | "open", note: string | null) => Promise<void>;
+const APPLIABLE = ["scale", "reduce", "revert", "pause", "shift"];
+const GROUPS: { title: string; actions: string[] }[] = [
+    { title: "الميزانيات", actions: ["revert", "scale", "reduce", "pause", "shift"] },
+    { title: "الكرييتف والجمهور", actions: ["refresh", "new_hook", "hold", "new_angle", "broaden", "fix_landing", "reply", "quality_ad"] },
+    { title: "المنتجات", actions: ["kill_product", "price", "confirm_flow", "quality"] },
+    { title: "الإعداد", actions: ["tracking"] },
+];
+
+/** One to-do as a quiet row: what to do, the number when there is one, the reason on demand, and the buttons. */
+function TodoLine({ t, current, canApply, onClose, onApply }: { t: TodoRow; current: number | null; canApply: boolean; onClose: CloseFn; onApply: (t: TodoRow) => void }) {
+    const [open, setOpen] = useState(false);
     const [noteOpen, setNoteOpen] = useState(false);
     const [note, setNote] = useState("");
-    const [busy, setBusy] = useState(false);
     const a = ACTION[t.action] || { icon: ListChecks, label: t.action };
     const Icon = a.icon;
-    const act = async (status: "done" | "dismissed" | "open", n: string | null) => { setBusy(true); await onClose(t, status, n); setBusy(false); setNoteOpen(false); };
+    const budget = ["scale", "reduce", "revert"].includes(t.action) && t.value !== null;
+    const up = t.action === "scale";
+    const appliable = canApply && t.status === "open" && APPLIABLE.includes(t.action);
     return (
-        <li className={cn("rounded-lg border border-s-4 p-3 sm:p-4", PRIORITY[t.priority]?.cls, t.status !== "open" && "opacity-70")}>
-            <div className="flex gap-3">
-                <Icon className="h-5 w-5 mt-0.5 shrink-0 text-muted-foreground" />
-                <div className="min-w-0 flex-1 space-y-1.5">
-                    <p className="font-medium leading-snug">{t.title}</p>
-                    {t.detail && <p className="text-sm text-muted-foreground leading-relaxed">{t.detail}</p>}
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <Badge variant="outline" className="font-normal">{a.label}</Badge>
-                        {t.confidence !== null && <Badge variant="outline" className="font-normal">متأكد {rate(t.confidence)}</Badge>}
-                        {t.impact !== null && t.impact > 0 && <Badge variant="outline" className="font-normal text-emerald-700 dark:text-emerald-400">≈ {egp(t.impact)} في اليوم</Badge>}
-                        {t.status === "open" && !t.still_recommended && <Badge variant="secondary" className="font-normal">آخر تحليل مطلبهاش تاني</Badge>}
-                        {t.status !== "open" && <span className="text-muted-foreground">{t.status === "done" ? "اتعملت" : "اتجاهلت"} {t.done_by ? `· ${t.done_by.split("@")[0]}` : ""} {t.done_at ? `· ${when(t.done_at)}` : ""}</span>}
-                        {t.note && <span className="text-muted-foreground">«{t.note}»</span>}
+        <li className={cn("group px-4 py-3", t.status !== "open" && "opacity-60")}>
+            <div className="flex items-start gap-3">
+                <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"><Icon className="h-4 w-4" /></span>
+                <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        {t.priority === 1 && t.status === "open" && <span className="h-1.5 w-1.5 rounded-full bg-red-500" title="عاجل" />}
+                        <p className="font-medium leading-snug">{t.title}</p>
+                        {budget && (
+                            <span className={cn("rounded-full px-2 py-0.5 text-xs tabular-nums", up ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300" : "bg-muted text-foreground/80")}>
+                                {current !== null ? `${num(current)} ← ` : ""}{num(t.value)} ج
+                            </span>
+                        )}
                     </div>
+                    <button type="button" onClick={() => setOpen(v => !v)} className="mt-1 block w-full text-start text-sm text-muted-foreground">
+                        <span className={cn(!open && "line-clamp-1")}>{t.detail}</span>
+                    </button>
+                    {(t.status !== "open" || t.note || (t.status === "open" && !t.still_recommended)) && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                            {t.status === "open" && !t.still_recommended && "آخر تحليل مطلبهاش تاني · "}
+                            {t.status !== "open" && `${t.status === "done" ? "اتعملت" : "اتجاهلت"}${t.done_by ? ` · ${t.done_by.split("@")[0]}` : ""}${t.done_at ? ` · ${when(t.done_at)}` : ""}`}
+                            {t.note && ` · ${t.note}`}
+                        </p>
+                    )}
                 </div>
-                <div className="flex flex-col gap-1.5 shrink-0">
+                <div className="flex shrink-0 items-center gap-1">
                     {t.status === "open" ? (
                         <>
-                            <Button size="sm" disabled={busy} onClick={() => setNoteOpen(true)}><CircleCheck className="h-4 w-4" /> عملتها</Button>
-                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => act("dismissed", null)}>تجاهل</Button>
+                            {appliable
+                                ? <Button size="sm" onClick={() => onApply(t)}>وافق ونفّذ</Button>
+                                : <Button size="sm" variant="outline" onClick={() => setNoteOpen(true)}>تمّ</Button>}
+                            {appliable && <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => setNoteOpen(true)} title="عملتها بنفسي">يدوي</Button>}
+                            <Button size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground" onClick={() => onClose(t, "dismissed", null)} title="تجاهل" aria-label="تجاهل"><X className="h-4 w-4" /></Button>
                         </>
                     ) : (
-                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => act("open", null)}><Undo2 className="h-4 w-4" /> رجّعها</Button>
+                        <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onClose(t, "open", null)}><Undo2 className="h-4 w-4" /> رجّعها</Button>
                     )}
                 </div>
             </div>
             <Dialog open={noteOpen} onOpenChange={setNoteOpen}>
                 <DialogContent dir="rtl">
                     <DialogHeader>
-                        <DialogTitle>اتعملت</DialogTitle>
+                        <DialogTitle>عملتها بنفسك</DialogTitle>
                         <DialogDescription>{t.title}</DialogDescription>
                     </DialogHeader>
                     <Textarea placeholder="ملاحظة (اختياري): مثلاً خليتها 450 بدل 500" value={note} onChange={e => setNote(e.target.value)} />
-                    {["scale", "reduce", "shift", "pause"].includes(t.action) && <p className="text-xs text-muted-foreground">التحليل مش هيطلب يغيّر الميزانية دي تاني قبل ما ميتا تتعلم.</p>}
-                    <DialogFooter><Button disabled={busy} onClick={() => act("done", note.trim() || null)}>{busy && <Loader2 className="h-4 w-4 animate-spin" />} تمام</Button></DialogFooter>
+                    <DialogFooter><Button onClick={() => { setNoteOpen(false); onClose(t, "done", note.trim() || null); }}>تمام</Button></DialogFooter>
                 </DialogContent>
             </Dialog>
         </li>
+    );
+}
+
+const FOLLOW: Record<FollowUp["status"], { label: string; cls: string }> = {
+    early: { label: "لسه بدري", cls: "bg-muted text-muted-foreground" },
+    good: { label: "ماشية كويس", cls: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300" },
+    worse: { label: "الأوردر غلي", cls: "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300" },
+    losing: { label: "بتخسّر", cls: "bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300" },
+};
+
+/** How each budget change has gone since it was made. */
+function FollowUps({ items }: { items: FollowUp[] }) {
+    if (!items.length) return null;
+    return (
+        <section className="space-y-2">
+            <h3 className="text-sm font-semibold">متابعة الميزانيات اللي اتغيّرت</h3>
+            <ul className="divide-y rounded-xl border bg-card">
+                {items.map(f => (
+                    <li key={`${f.targetId}-${f.at}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5 text-sm">
+                        <span className="min-w-0 flex-1 truncate font-medium" title={f.name}>{f.name}</span>
+                        <span className="text-xs text-muted-foreground tabular-nums">{f.from !== null ? `${num(f.from)} ← ` : ""}{f.to !== null ? `${num(f.to)} ج` : ACTION[f.action]?.label} · {when(f.at)}</span>
+                        <span className="text-xs tabular-nums">الأوردر {egp(f.cpoBefore)} ← {egp(f.cpoAfter)}</span>
+                        <span className="text-xs tabular-nums text-muted-foreground">{num(f.ordersPerDayBefore, 1)} ← {num(f.ordersPerDayAfter, 1)} أوردر/يوم</span>
+                        <span className={cn("rounded-full px-2 py-0.5 text-xs", FOLLOW[f.status].cls)}>{FOLLOW[f.status].label}</span>
+                    </li>
+                ))}
+            </ul>
+        </section>
     );
 }
 
@@ -254,7 +299,7 @@ export function ProductsTable({ products, onPick }: { products: EngineResult["pr
                 <thead className="bg-muted/50 text-xs text-muted-foreground">
                     <tr className="[&>th]:px-3 [&>th]:py-2 [&>th]:font-medium [&>th]:text-start [&>th]:whitespace-nowrap">
                         <th>المنتج</th><th>الصرف</th><th>الأوردرات</th><th>تأكيد</th><th>تسليم</th><th>تكلفة الأوردر</th><th>أقصى تكلفة</th><th>الهدف</th>
-                        <th>تكلفة المتأكد</th><th>تكلفة المتسلم</th><th>الربح لحد دلوقتي</th><th>الربح المتوقع</th><th>احتمال الربح</th><th>المخزون</th>
+                        <th>تكلفة المتأكد</th><th>تكلفة المتسلم</th><th>الربح لحد دلوقتي</th><th>الربح المتوقع</th><th>احتمال الربح</th>
                     </tr>
                 </thead>
                 <tbody className="divide-y tabular-nums">
@@ -275,7 +320,6 @@ export function ProductsTable({ products, onPick }: { products: EngineResult["pr
                                 <td className={cn(p.profitNow < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400")}>{egp(p.profitNow)}</td>
                                 <td className={cn("font-medium", p.profitForecast < 0 ? "text-red-600 dark:text-red-400" : "text-emerald-700 dark:text-emerald-400")}>{egp(p.profitForecast)}</td>
                                 <td>{rate(p.pProfitable)}</td>
-                                <td>{p.stock === null ? "—" : `${num(p.stock)}${p.stockDays !== null ? ` · ${Math.round(p.stockDays)} يوم` : ""}`}</td>
                             </tr>
                         );
                     })}
@@ -409,9 +453,30 @@ export function DecisionCenter({ businessId, onAnalyzeProduct }: { businessId: s
         } finally { setRunning(false); }
     };
 
+    // Shown at once; put back if saving fails.
     const onClose = async (t: TodoRow, status: "done" | "dismissed" | "open", note: string | null) => {
+        const before = todos;
+        const now = new Date().toISOString();
+        setTodos(list => list.map(x => (x.id === t.id ? { ...x, status, note, done_at: status === "open" ? null : now, updated_at: now } : x)));
         const { error } = await closeTodo(t.id, status, note);
-        if (error) { toast.error(/uq_ads_todos_open|duplicate/.test(error.message) ? "فيه نسخة مفتوحة منها بالفعل." : error.message); return; }
+        if (error) { setTodos(before); toast.error(/uq_ads_todos_open|duplicate/.test(error.message) ? "فيه نسخة مفتوحة منها بالفعل." : error.message); }
+    };
+
+    const [meta, setMeta] = useState<MetaStatus | null>(null);
+    const [applying, setApplying] = useState<TodoRow | null>(null);
+    const [applyBusy, setApplyBusy] = useState(false);
+    const currentBudget = useCallback((id: string | null) => {
+        const e = id ? run?.summary?.entities.find(x => x.id === id && (x.level === "adset" || x.level === "campaign")) : undefined;
+        return e?.dailyBudget ?? null;
+    }, [run]);
+    const doApply = async () => {
+        if (!applying) return;
+        setApplyBusy(true);
+        const r = await applyTodo(businessId, applying.id);
+        setApplyBusy(false);
+        if (r.error) { toast.error(r.error, { duration: 10000 }); return; }
+        toast.success(r.note || "اتنفذ على ميتا");
+        setApplying(null);
         await refresh();
     };
 
@@ -428,7 +493,7 @@ export function DecisionCenter({ businessId, onAnalyzeProduct }: { businessId: s
 
     return (
         <div className="space-y-4">
-            <MetaConnection businessId={businessId} from={range.from} to={range.to} onSynced={() => { /* the next run reads the new numbers */ }} />
+            <MetaConnection businessId={businessId} from={range.from} to={range.to} onSynced={() => { /* the next run reads the new numbers */ }} onStatus={setMeta} />
 
             <div className="flex flex-wrap items-center gap-3">
                 <PeriodPicker from={range.from} to={range.to} onChange={setRange} />
@@ -483,21 +548,25 @@ export function DecisionCenter({ businessId, onAnalyzeProduct }: { businessId: s
                             </button>
                         ))}
                     </div>
+                    {filter === "open" && <FollowUps items={summary?.followUps || []} />}
                     {!shown.length ? (
                         <p className="text-sm text-muted-foreground py-8 text-center">{filter === "open" ? (run ? "مفيش حاجة مطلوبة دلوقتي. شغّل التحليل تاني بعد يوم أو اتنين." : "شغّل التحليل الأول.") : "مفيش."}</p>
                     ) : filter === "open" ? (
-                        [1, 2, 3].map(p => {
-                            const list = shown.filter(t => t.priority === p);
+                        GROUPS.map(g => {
+                            const list = shown.filter(t => g.actions.includes(t.action) || (g.title === "الإعداد" && !GROUPS.some(x => x.actions.includes(t.action))))
+                                .sort((a, b) => a.priority - b.priority || (b.impact ?? 0) - (a.impact ?? 0));
                             if (!list.length) return null;
                             return (
-                                <section key={p} className="space-y-2">
-                                    <h3 className="text-sm font-semibold">{PRIORITY[p].label} <span className="text-muted-foreground font-normal">({list.length})</span></h3>
-                                    <ul className="space-y-2">{list.map(t => <TodoItem key={t.id} t={t} onClose={onClose} />)}</ul>
+                                <section key={g.title} className="space-y-2">
+                                    <h3 className="text-sm font-semibold">{g.title} <span className="text-muted-foreground font-normal">({list.length})</span></h3>
+                                    <ul className="divide-y rounded-xl border bg-card">
+                                        {list.map(t => <TodoLine key={t.id} t={t} current={currentBudget(t.target_id)} canApply={!!meta?.connected && !!meta?.manager} onClose={onClose} onApply={setApplying} />)}
+                                    </ul>
                                 </section>
                             );
                         })
                     ) : (
-                        <ul className="space-y-2">{[...shown].sort((a, b) => (b.done_at || "").localeCompare(a.done_at || "")).map(t => <TodoItem key={t.id} t={t} onClose={onClose} />)}</ul>
+                        <ul className="divide-y rounded-xl border bg-card">{[...shown].sort((a, b) => (b.done_at || "").localeCompare(a.done_at || "")).map(t => <TodoLine key={t.id} t={t} current={null} canApply={false} onClose={onClose} onApply={setApplying} />)}</ul>
                     )}
                 </TabsContent>
 
@@ -528,6 +597,24 @@ export function DecisionCenter({ businessId, onAnalyzeProduct }: { businessId: s
 
                 <TabsContent value="method" className="mt-4"><Method /></TabsContent>
             </Tabs>
+
+            <Dialog open={!!applying} onOpenChange={v => !v && !applyBusy && setApplying(null)}>
+                <DialogContent dir="rtl">
+                    <DialogHeader>
+                        <DialogTitle>تنفّذ على ميتا؟</DialogTitle>
+                        <DialogDescription>{applying?.title}</DialogDescription>
+                    </DialogHeader>
+                    <p className="text-sm text-muted-foreground leading-relaxed">
+                        {applying?.action === "pause" ? "هيتوقف على ميتا دلوقتي. تقدر تشغّله تاني من Ads Manager."
+                            : applying?.action === "shift" ? "نص ميزانيته هيتنقل للتاني على ميتا دلوقتي."
+                            : `الميزانية اليومية هتبقى ${num(applying?.value)} ج على ميتا دلوقتي (السيستم بيقرا الحالية من ميتا الأول). هيتابعها في التحليلات الجاية، ولو الأوردر غلي هيقولك ترجّعها.`}
+                    </p>
+                    <DialogFooter className="gap-2">
+                        <Button variant="ghost" disabled={applyBusy} onClick={() => setApplying(null)}>لأ</Button>
+                        <Button disabled={applyBusy} onClick={doApply}>{applyBusy && <Loader2 className="h-4 w-4 animate-spin" />} نفّذ</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
 
             <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} value={settings} onSave={s => { setSettingsOpen(false); doRun(s); }} />
         </div>
