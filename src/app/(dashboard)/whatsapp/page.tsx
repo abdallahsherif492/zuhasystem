@@ -23,8 +23,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { SavedRepliesManager, fillReply, useSavedReplies } from "@/components/whatsapp/saved-replies";
 import { CANCEL_REASON_FALLBACK, FLOW_CANCEL_REASONS, cancelReasonLabel, type CancelReason } from "@/lib/orders/cancel-reasons";
-import { applyToChats, chatFromRow, chatsOf, type ChatListRow, preview, tappedButtonId, windowUntil, type Chat, type WaMessage } from "@/lib/whatsapp/chats";
+import { applyToChats, chatFromRow, chatsOf, type ChatListRow, isAlbum, preview, UNSUPPORTED_NOTE, tappedButtonId, windowUntil, type Chat, type WaMessage } from "@/lib/whatsapp/chats";
 import { clockLabel } from "@/lib/orders/confirm-queue";
+import { onRejoin, useResync } from "@/hooks/use-resync";
 
 /**
  * المحادثات, laid out like WhatsApp: the chats on one side, the conversation
@@ -94,6 +95,11 @@ function Chats() {
     const openRef = useRef(open);
     useEffect(() => { openRef.current = open; }, [open]);
 
+    // Read again when the live feed may have missed messages (see useResync).
+    const [tick, setTick] = useState(0);
+    const resync = useCallback(() => setTick(t => t + 1), []);
+    useResync(resync, !!businessId, 60_000);
+
     useEffect(() => {
         if (!businessId) return;
         let gone = false;
@@ -109,6 +115,11 @@ function Chats() {
             if (error) { setProblem(/whatsapp_messages/.test(error.message) ? "شغّل ملف 20261124_whatsapp_messages.sql في Supabase الأول." : error.message); setChats([]); return; }
             setChats(chatsOf((data || []) as WaMessage[], me));
         })();
+        return () => { gone = true; };
+    }, [businessId, me, tick]);
+
+    useEffect(() => {
+        if (!businessId) return;
         const channel = supabase.channel(`wa-messages-${businessId}`)
             .on("postgres_changes", { event: "*", schema: "public", table: "whatsapp_messages", filter: `business_id=eq.${businessId}` }, payload => {
                 const row = payload.new as WaMessage;
@@ -128,9 +139,9 @@ function Chats() {
                     const next = prev.slice(); next[i] = { ...prev[i], ...row }; return next;
                 });
             })
-            .subscribe();
-        return () => { gone = true; supabase.removeChannel(channel); };
-    }, [businessId, me]);
+            .subscribe(onRejoin(resync));
+        return () => { supabase.removeChannel(channel); };
+    }, [businessId, me, resync]);
 
     // The open chat's messages (the last 300), read when it opens.
     useEffect(() => {
@@ -140,12 +151,14 @@ function Chats() {
             const { data } = await supabase.from("whatsapp_messages").select("*")
                 .eq("business_id", businessId).eq("customer_phone", open).order("sent_at", { ascending: false }).limit(300);
             if (gone) return;
-            setThread(((data || []) as WaMessage[]).reverse());
+            const fresh = ((data || []) as WaMessage[]).reverse();
+            // Read again (tick): messages still being sent stay at the end.
+            setThread(prev => [...fresh, ...(prev || []).filter(m => m.id.startsWith("tmp-") && m.customer_phone === open)]);
             // Opened: its messages are read (the read call marks them; the list follows at once).
             setChats(prev => prev?.map(c => (c.phone === open ? { ...c, unread: 0 } : c)) ?? prev);
         })();
         return () => { gone = true; };
-    }, [businessId, open]);
+    }, [businessId, open, tick]);
 
     // Owners: who is blocked on the company number (Meta's list), to block / unblock from the chat.
     const [blocked, setBlocked] = useState<Set<string>>(new Set());
@@ -318,7 +331,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
         for (const m of messages) if (m.type === "reaction" && m.context_id) out.set(m.context_id, m.body || "");
         return out;
     }, [messages]);
-    const visible = messages.filter(m => m.type !== "reaction");
+    const visible = messages.filter(m => m.type !== "reaction" && !isAlbum(m));
     // Meta could not deliver to this number (131026: no WhatsApp, an old app,
     // or it blocked us) and the customer has not written since: call them.
     const undelivered = (() => {
@@ -946,7 +959,7 @@ function Bubble({ m, tail, businessId, me, quoted, reaction, onReply }: {
                         </a>
                     )}
                     {m.body && m.type !== "document" && <p className="whitespace-pre-wrap break-words"><WaText text={m.body} /></p>}
-                    {!m.body && !media && !header && m.type !== "location" && <p className="italic text-muted-foreground">{preview(m)}</p>}
+                    {!m.body && !media && !header && m.type !== "location" && <p className="italic text-muted-foreground">{m.type === "unsupported" ? UNSUPPORTED_NOTE : preview(m)}</p>}
                     <span className="mt-0.5 flex items-center justify-end gap-1 text-[11px] text-[#667781] dark:text-[#8696a0]">
                         {m.order_id && <span className="font-mono" dir="ltr">#{orderRef(m.order_id)}</span>}
                         {out && m.sent_by && <span>{m.sent_by === "system" ? "تلقائي" : m.sent_by.toLowerCase() === me ? "انت" : teamName(m.sent_by)} ·</span>}

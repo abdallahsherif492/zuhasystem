@@ -88,7 +88,16 @@ export function windowUntil(chat: Pick<Chat, "lastIn">): number | null {
 }
 
 export const preview = (m: WaMessage) =>
-    m.body || ({ image: "📷 صورة", audio: "🎤 رسالة صوتية", video: "🎬 فيديو", document: "📄 ملف", sticker: "ملصق", location: "📍 موقع" } as Record<string, string>)[m.type] || "رسالة";
+    m.body || ({ image: "📷 صورة", audio: "🎤 رسالة صوتية", video: "🎬 فيديو", document: "📄 ملف", sticker: "ملصق", location: "📍 موقع", unsupported: "رسالة مش بتظهر هنا" } as Record<string, string>)[m.type] || "رسالة";
+
+/**
+ * A message WhatsApp does not pass on to the API (Meta's 131051): a photo or
+ * voice note «view once», a poll, an edited or deleted message, an event.
+ * Only that something was sent is known. An album's wrapper is one too, but
+ * its photos come on their own.
+ */
+export const isAlbum = (m: WaMessage) => m.type === "unsupported" && (m.payload as { unsupported?: { type?: string } } | null)?.unsupported?.type === "album";
+export const UNSUPPORTED_NOTE = "العميل بعت حاجة واتساب مش بيوريها للسيستم (صورة أو فويس «تتشاف مرة واحدة»، استطلاع، أو رسالة اتعدّلت أو اتمسحت). لو مهمة اطلب منه يبعتها تاني عادي.";
 
 /** Replies the team sends most, one tap each. */
 export const QUICK_REPLIES = [

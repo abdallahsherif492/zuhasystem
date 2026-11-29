@@ -60,6 +60,7 @@ interface WaMessage {
     location?: { latitude: number; longitude: number; name?: string; address?: string };
     reaction?: { emoji: string; message_id: string };
     context?: { id: string };
+    unsupported?: { type?: string };
 }
 
 function bodyOf(m: WaMessage): { body: string | null; media?: { id: string; mime_type?: string } } {
@@ -119,7 +120,9 @@ export async function POST(request: Request) {
             if (!businessId) { await trace("info", "Webhook for a number not connected", { phone_number_id: phoneNumberId }); continue; }
 
             const names = new Map((v.contacts || []).map(c => [c.wa_id, c.profile?.name || null]));
-            const rows = (v.messages || []).map(m => {
+            // An album's photos arrive one by one as images; the album itself comes
+            // as an empty «unsupported» message, a blank bubble: not kept.
+            const rows = (v.messages || []).filter(m => !(m.type === "unsupported" && m.unsupported?.type === "album")).map(m => {
                 const { body, media } = bodyOf(m);
                 return {
                     business_id: businessId,

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { onRejoin, useResync } from "@/hooks/use-resync";
 
 /**
  * How many WhatsApp chats are waiting for a reply (the customer wrote last),
@@ -12,6 +13,10 @@ import { supabase } from "@/lib/supabase";
  */
 export function useWhatsAppWaiting(businessId: string | undefined) {
     const [count, setCount] = useState(0);
+    // Read again when the live feed may have missed messages (see useResync).
+    const [tick, setTick] = useState(0);
+    const resync = useCallback(() => setTick(t => t + 1), []);
+    useResync(resync, !!businessId, 60_000);
     useEffect(() => {
         if (!businessId) return;
         let gone = false;
@@ -46,9 +51,9 @@ export function useWhatsAppWaiting(businessId: string | undefined) {
                 if (!prev || prev.at <= m.sent_at) last.set(m.customer_phone, { direction: m.direction, at: m.sent_at });
                 recount();
             })
-            .subscribe();
+            .subscribe(onRejoin(resync));
         return () => { gone = true; if (timer) clearTimeout(timer); supabase.removeChannel(channel); };
-    }, [businessId]);
+    }, [businessId, tick, resync]);
 
     // The count in the tab's title, so it shows from any other tab.
     useEffect(() => {

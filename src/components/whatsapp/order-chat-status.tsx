@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Loader2, Send } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
@@ -8,6 +8,7 @@ import { MessageCircle } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { CONFIRM_TEMPLATES } from "@/lib/whatsapp/settings";
+import { onRejoin, useResync } from "@/hooks/use-resync";
 
 /**
  * Each store order's WhatsApp state, from the company number's chats: the
@@ -45,6 +46,10 @@ const last10 = (p: string | null | undefined) => (p || "").replace(/\D/g, "").sl
 export function useChatStates(businessId: string | undefined, phones?: (string | null | undefined)[]) {
     const [states, setStates] = useState<Map<string, ChatState>>(new Map());
     const wanted = [...new Set((phones || []).map(last10).filter(p => p.length === 10))].sort().join(",");
+    // Read again when the live feed may have missed messages (see useResync).
+    const [tick, setTick] = useState(0);
+    const resync = useCallback(() => setTick(t => t + 1), []);
+    useResync(resync, !!businessId);
     useEffect(() => {
         if (!businessId) return;
         let gone = false;
@@ -99,9 +104,9 @@ export function useChatStates(businessId: string | undefined, phones?: (string |
                 apply(m, payload.eventType === "INSERT");
                 publish();
             })
-            .subscribe();
+            .subscribe(onRejoin(resync));
         return () => { gone = true; supabase.removeChannel(channel); };
-    }, [businessId, wanted]);
+    }, [businessId, wanted, tick, resync]);
     return states;
 }
 
