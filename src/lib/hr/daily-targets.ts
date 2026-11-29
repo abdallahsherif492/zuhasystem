@@ -31,8 +31,10 @@
  *
  * Since the company number confirms on its own (Nov 2026), «confirm» counts
  * only the orders that need a call: the number has no WhatsApp, the
- * confirmation never reached them, or they have not answered it after
- * `call_after_hours`. A business without the company number: every order.
+ * confirmation never reached them, they have not answered it after
+ * `call_after_hours`, or the order reached its last chance (lib/orders/
+ * confirm-queue.ts: three days old, two unanswered calls, or a wrong number)
+ * still Waiting. A business without the company number: every order.
  *
  * Monthly bonus (monthBonus): the moderator met every target on
  * `bonus_days_pct`% of the days measured, and `bonus_delivery_rate`% of the
@@ -44,6 +46,7 @@
  */
 
 import { cairoDate, cairoDayStart, nextDay } from "@/lib/cairo-day";
+import { LAST_CHANCE_AFTER_MS } from "@/lib/orders/confirm-queue";
 
 export const DAILY_TARGETS_MIGRATION = "supabase/migrations/20261113_moderator_daily_targets.sql";
 
@@ -175,7 +178,7 @@ export interface Followup { order_id: string; created_by: string | null; created
 export interface Leave { user_email: string; start_time: string | null; end_time: string | null }
 
 /** A logged call on a Waiting order (order_confirmation_attempts). */
-export interface Attempt { order_id: string; attempted_by: string | null; created_at: string }
+export interface Attempt { order_id: string; attempted_by: string | null; created_at: string; reason?: string | null }
 
 export interface Clocking { user_email: string; date: string; clock_in_time: string | null; clock_out_time: string | null }
 
@@ -403,14 +406,35 @@ const noWhatsApp = (m: WaMsg) => m.status === "failed" && JSON.stringify(m.error
 export function callNeededFrom(o: StoreOrder, data: TargetData, callAfter: number, index = waIndex(data)): number | null {
     const created = Date.parse(o.created_at);
     if (!index.active) return created;
+    // At its last chance it is on the «للاتصال» list, whatever the WhatsApp said.
+    const last = lastChanceAt(o, index.tries.get(o.id) || []);
     const asks = index.asks.get(o.id) || [];
     const failed = asks.find(noWhatsApp);
-    if (failed) return Date.parse(failed.sent_at);
+    if (failed) return Math.min(Date.parse(failed.sent_at), last);
     const reached = asks.filter(a => a.status !== "failed").map(a => Date.parse(a.sent_at)).sort((a, b) => a - b);
-    if (!reached.length) return created + 30 * 60_000;
+    if (!reached.length) return Math.min(created + 30 * 60_000, last);
     const first = reached[0];
     const answered = (index.inbound.get(last10(o.customer_phone)) || []).find(t => t >= first);
-    return answered !== undefined && answered < first + callAfter ? null : first + callAfter;
+    return answered !== undefined && answered < first + callAfter ? last : Math.min(first + callAfter, last);
+}
+
+/** Calls where the customer did not answer: each moves the order a step on (as in lib/orders/confirm-queue.ts). */
+const ROUND_REASONS = new Set(["no_answer", "phone_off", "whatsapp_pending", "no_reply"]);
+
+/**
+ * When the order reached its last chance on the confirmations page: three
+ * days after it arrived, the second unanswered call, or a wrong number,
+ * whichever came first.
+ */
+function lastChanceAt(o: StoreOrder, tries: Attempt[]): number {
+    let at = Date.parse(o.created_at) + LAST_CHANCE_AFTER_MS;
+    let rounds = 0;
+    for (const t of tries) {
+        const when = Date.parse(t.created_at);
+        if (when >= at) break;
+        if (t.reason === "wrong_number" || (ROUND_REASONS.has(t.reason || "") && ++rounds >= 2)) { at = when; break; }
+    }
+    return at;
 }
 
 /** A customer writing, until someone (or the system) answers. */
@@ -428,6 +452,9 @@ function waIndex(data: TargetData) {
         const l = byPhone.get(k) || []; l.push(m); byPhone.set(k, l);
     }
     for (const l of inbound.values()) l.sort((a, b) => a - b);
+    const tries = new Map<string, Attempt[]>();
+    for (const t of data.attempts || []) { const l = tries.get(t.order_id) || []; l.push(t); tries.set(t.order_id, l); }
+    for (const l of tries.values()) l.sort((a, b) => a.created_at.localeCompare(b.created_at));
     // Bursts: what a customer sent until the next message of ours. Answered
     // by the system (an automatic reply): no one needed. Answered by a person
     // or a «مش محتاج رد» note: theirs. Never answered: still waiting.
@@ -446,7 +473,7 @@ function waIndex(data: TargetData) {
         }
         if (open) bursts.push(open);
     }
-    return { active: (data.whatsapp || []).some(isAsk), asks, inbound, bursts: bursts.filter(b => b.answeredBy !== "system") };
+    return { active: (data.whatsapp || []).some(isAsk), asks, inbound, tries, bursts: bursts.filter(b => b.answeredBy !== "system") };
 }
 
 /**
@@ -542,7 +569,7 @@ export function scoreDay(day: string, settings: TargetSettings, data: TargetData
         const confirm: MetricResult = {
             key: "confirm", target: confirmTarget, done: worked, met: worked >= confirmTarget,
             parts: { confirmed, cancelled, attempted: calledIds.size },
-            detail: `${wa.active ? "اللي محتاجين اتصال (مش عليهم واتساب، أو الرسالة ماوصلتش، أو مردوش عليها)" : "الأوردرات اللي محتاجة تتشتغل"} في الشيفت ${needed} (${waitingAtStart} من قبل الشيفت + ${arrivedDue} جم وعدّى عليهم ${settings.confirm_within_hours} ساعة)، نصيبك ${Math.round(share * 100)}% = ${confirmTarget}. اشتغلت على ${worked}: ${confirmed} تأكيد، ${cancelled} إلغاء، ${calledIds.size} محاولة متسجلة.`,
+            detail: `${wa.active ? "اللي محتاجين اتصال (مش عليهم واتساب، أو الرسالة ماوصلتش، أو مردوش عليها، أو وصلوا آخر فرصة)" : "الأوردرات اللي محتاجة تتشتغل"} في الشيفت ${needed} (${waitingAtStart} من قبل الشيفت + ${arrivedDue} جم وعدّى عليهم ${settings.confirm_within_hours} ساعة)، نصيبك ${Math.round(share * 100)}% = ${confirmTarget}. اشتغلت على ${worked}: ${confirmed} تأكيد، ${cancelled} إلغاء، ${calledIds.size} محاولة متسجلة.`,
         };
 
         // 2. Orders from messages
@@ -672,7 +699,7 @@ export async function loadTargetData(client: Client, businessId: string, since: 
         soft<Leave & { status: string; request_type: string }>(client.from("hr_requests").select("user_email, start_time, end_time, status, request_type")
             .eq("business_id", businessId).eq("status", "approved").eq("request_type", "leave").gte("end_time", since)),
         soft<Clocking>(client.from("attendance_logs").select("user_email, date, clock_in_time, clock_out_time").eq("business_id", businessId).gte("date", sinceDay)),
-        all<Attempt>((a, b) => client.from("order_confirmation_attempts").select("order_id, attempted_by, created_at").eq("business_id", businessId)
+        all<Attempt>((a, b) => client.from("order_confirmation_attempts").select("order_id, attempted_by, created_at, reason").eq("business_id", businessId)
             .gte("created_at", since).order("created_at").range(a, b)).catch(() => [] as Attempt[]),
         // The company number's messages (none: a business without it, or before 20261124).
         all<WaMsg>((a, b) => client.from("whatsapp_messages")

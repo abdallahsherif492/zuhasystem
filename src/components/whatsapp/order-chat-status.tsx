@@ -31,6 +31,21 @@ export interface ChatState {
     noWhatsApp: boolean;
     /** The last template we sent (any kind), for the shipping problems page. */
     lastTemplate: { name: string; at: string; status: string; noWhatsApp: boolean } | null;
+    /** Every confirmation and reminder sent (when, and whether it reached the phone), oldest first. */
+    asks: { at: string; reached: boolean }[];
+}
+
+const ASK_REMINDERS = ["confirmation_reminder", "confirmation_reminder_v2"];
+
+/**
+ * The customer was asked on WhatsApp twice or more for this order (the
+ * confirmation and its reminder reached their phone) and has written nothing
+ * since the first: only a call is left.
+ */
+export function silentOnWhatsApp(state: ChatState | null, orderCreatedAt: string): boolean {
+    if (!state) return false;
+    const asks = state.asks.filter(a => a.reached && a.at >= orderCreatedAt);
+    return asks.length >= 2 && (!state.lastInAt || state.lastInAt < asks[0].at);
 }
 
 interface Msg { customer_phone: string; direction: "in" | "out"; type: string; template_name: string | null; status: string; error: unknown; sent_at: string; event?: string | null; payload?: { event?: string } | null }
@@ -59,7 +74,7 @@ export function useChatStates(businessId: string | undefined, phones?: (string |
         const apply = (m: Msg, isNew = true) => {
             if (m.type === "reaction") return;
             const key = last10(m.customer_phone);
-            const s = out.get(key) || { phone: m.customer_phone, lastDirection: m.direction, lastAt: m.sent_at, waiting: 0, lastInAt: null, confirmSentAt: null, confirmStatus: null, noWhatsApp: false, lastTemplate: null };
+            const s = out.get(key) || { phone: m.customer_phone, lastDirection: m.direction, lastAt: m.sent_at, waiting: 0, lastInAt: null, confirmSentAt: null, confirmStatus: null, noWhatsApp: false, lastTemplate: null, asks: [] };
             if (isNew && (m.sent_at >= s.lastAt || !out.has(key))) {
                 s.waiting = m.direction === "in" ? (s.lastDirection === "in" && out.has(key) ? s.waiting + 1 : 1) : 0;
                 s.lastDirection = m.direction;
@@ -80,6 +95,13 @@ export function useChatStates(businessId: string | undefined, phones?: (string |
                 s.confirmSentAt = m.sent_at;
                 s.confirmStatus = m.status;
                 s.noWhatsApp = failedNoWa;
+            }
+            if (m.direction === "out" && m.template_name && ([...CONFIRM_TEMPLATES, ...ASK_REMINDERS].includes(m.template_name) || ev === "confirm" || ev === "reminder")) {
+                // A status change comes as the same message again: one entry per send.
+                const reached = m.status === "delivered" || m.status === "read";
+                const i = s.asks.findIndex(a => a.at === m.sent_at);
+                if (i === -1) s.asks = [...s.asks, { at: m.sent_at, reached }].sort((a, b) => a.at.localeCompare(b.at));
+                else if (reached && !s.asks[i].reached) s.asks = s.asks.map((a, j) => (j === i ? { ...a, reached } : a));
             }
             out.set(key, s);
         };

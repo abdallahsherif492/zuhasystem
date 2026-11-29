@@ -38,7 +38,7 @@ import { fetchDeliveryRatesAction } from "./delivery-rate-actions";
 import { MISSED_ORDERS_IN_QUEUE, MissedOrderNote } from "@/components/orders/missed-order";
 import { OrderSummary, egp } from "@/components/orders/order-summary";
 import { SendConfirmationButton } from "@/components/whatsapp/send-confirmation";
-import { OrderChatStatus, chatStateOf, useChatStates, type ChatState } from "@/components/whatsapp/order-chat-status";
+import { OrderChatStatus, chatStateOf, silentOnWhatsApp, useChatStates, type ChatState } from "@/components/whatsapp/order-chat-status";
 import { governorateArabic } from "@/lib/governorates";
 import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
 import {
@@ -1042,10 +1042,16 @@ function PlatformOrdersContent() {
         && (productFilter === "all" || productsOf(o).includes(productFilter))
         && (waFilter === "all" || waStateOf(chatStateOf(chatStates, o.customer_info?.phone)) === waFilter));
 
-    /** The order's tab: its step, or «للاتصال» when its number has no WhatsApp (an appointment still waits for its time). */
+    /**
+     * The order's tab: its step, or «للاتصال» when only a call is left: its
+     * number has no WhatsApp, it is at its last chance, or the customer was
+     * asked on WhatsApp twice and never answered (an appointment still waits for its time).
+     */
     const tabOf = (o: Order, at: number): QueueTab => {
         const st = queueStateOf(o, at);
-        return st !== "scheduled" && chatStateOf(chatStates, o.customer_info?.phone)?.noWhatsApp ? "call" : st;
+        if (st === "scheduled") return st;
+        const cs = chatStateOf(chatStates, o.customer_info?.phone);
+        return st === "last" || cs?.noWhatsApp || silentOnWhatsApp(cs, o.created_at) ? "call" : st;
     };
     const byState = useMemo(() => {
         const m: Record<QueueTab, Order[]> = { call: [], new: [], whatsapp: [], last: [], scheduled: [] };
@@ -1513,7 +1519,7 @@ function PlatformOrdersContent() {
                 <div className="space-y-3" dir="rtl">
                     <QueueTabs value={queueTab} onChange={setQueueTab} counts={queueCounts} />
                     {queueTab === "call" && queueCounts.call > 0 && (
-                        <p className="text-sm font-medium text-orange-800 dark:text-orange-300">الأرقام دي مش عليها واتساب، فرسالة التأكيد ماوصلتلهمش. لازم تتصل بيهم.</p>
+                        <p className="text-sm font-medium text-orange-800 dark:text-orange-300">دول مفيش غير المكالمة: رقمهم مش عليه واتساب، أو وصلوا «آخر فرصة» (لو مفيش رد بعد مكالمتين الغي الأوردر)، أو اتبعتلهم التأكيد والتذكير على الواتساب ومردوش.</p>
                     )}
                     {visibleOrders.length > 0 && (
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-muted/30 px-3 py-2">

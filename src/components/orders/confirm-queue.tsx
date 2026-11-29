@@ -13,11 +13,13 @@ import { useBusiness } from "@/contexts/BusinessContext";
 import { useWhatsAppConnected } from "@/components/whatsapp/send-confirmation";
 
 /**
- * «للاتصال»: customers whose number has no WhatsApp, so the confirmation never
- * reached them and only a call can. First, because nothing else will move them.
+ * «للاتصال»: the orders only a call can move, first: the number has no
+ * WhatsApp, the order is at its last chance, or the customer was asked on
+ * WhatsApp twice and never answered. «آخر فرصة» is in it, so it has no tab
+ * of its own (an appointment still waits under «ليهم ميعاد»).
  */
 export type QueueTab = QueueState | "call";
-const TABS: { key: QueueTab; label: string }[] = [{ key: "call", label: "للاتصال" }, ...QUEUE_TABS];
+const TABS: { key: QueueTab; label: string }[] = [{ key: "call", label: "للاتصال" }, ...QUEUE_TABS.filter(t => t.key !== "last")];
 
 /** The queue's tabs: one per state, the count big enough to read at a glance. */
 export function QueueTabs({ value, onChange, counts }: {
