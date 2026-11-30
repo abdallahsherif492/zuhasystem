@@ -1531,11 +1531,11 @@ function PlatformOrdersContent() {
                             {pickedHere.length > 0 && (
                                 <div className="flex flex-wrap items-center gap-2 sm:ms-auto">
                                     <Button size="sm" variant="ghost" className="h-10" onClick={() => setPicked(new Set())}>إلغاء الاختيار</Button>
-                                    {queueTab !== "call" && <Button size="sm" disabled={!!bulkProgress} onClick={() => setBulkAsk(true)}
+                                    <Button size="sm" disabled={!!bulkProgress} onClick={() => setBulkAsk(true)}
                                         className="h-10 gap-2 bg-emerald-600 font-semibold text-white hover:bg-emerald-700">
                                         {bulkProgress ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquareText className="h-4 w-4" />}
                                         {bulkProgress ? `بيتبعت ${bulkProgress.done} من ${bulkProgress.total}` : `ابعت رسالة التأكيد (${pickedHere.length})`}
-                                    </Button>}
+                                    </Button>
                                 </div>
                             )}
                         </div>
