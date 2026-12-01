@@ -31,7 +31,7 @@ import {
     AttemptHistory, FailedAttemptDialog, LastAttempt, ago, claimOrder, recordAttempt, type AttemptReason, type AttemptSummary,
 } from "@/components/orders/confirmation-attempts";
 import { ClaimBadge, FlowActions, FlowInstruction, HeadsUp, QueueTabs, type HeadsUpItem, type QueueTab } from "@/components/orders/confirm-queue";
-import { DUE_STATES, byDue, claimedByOther, isMine, nextTryToast, queueStateOf, shortName, stepOf, whatsappFromOther, type QueueState } from "@/lib/orders/confirm-queue";
+import { DUE_STATES, WAITING_STATUSES, byDue, claimedByOther, isMine, nextTryToast, queueStateOf, shortName, stepOf, whatsappFromOther, type QueueState } from "@/lib/orders/confirm-queue";
 
 import { deliveryRateOf } from "@/lib/easyorders-delivery-rate";
 import { fetchDeliveryRatesAction } from "./delivery-rate-actions";
@@ -259,7 +259,7 @@ function PlatformOrdersContent() {
             .from('orders')
             .select(ORDER_SELECT)
             .eq('business_id', activeBusiness.id)
-            .ilike('status', 'waiting')
+            .in('status', WAITING_STATUSES)
             .order('created_at', { ascending: false });
 
         if (error) {
@@ -389,7 +389,7 @@ function PlatformOrdersContent() {
                 await promoteMissedOrders(businessId);
                 // With the attempt summary when the column exists; without it
                 // until 20261006_confirmation_attempts.sql has been run.
-                const query = (cols: string) => supabase.from('orders').select(cols).eq('business_id', businessId).ilike('status', 'waiting');
+                const query = (cols: string) => supabase.from('orders').select(cols).eq('business_id', businessId).in('status', WAITING_STATUSES);
                 const attempts = 'id, status, easyorders_id, tags, confirm_attempts, last_attempt_at, last_attempt_reason, last_attempt_note, last_attempt_by';
                 let res = await query(`${attempts}, next_attempt_at, claimed_by, claimed_at`);
                 if (res.error) res = await query(attempts);

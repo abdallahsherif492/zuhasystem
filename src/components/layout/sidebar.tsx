@@ -15,6 +15,7 @@ import Image from "next/image";
 import { useState, useEffect } from "react";
 import { MISSED_ORDERS_IN_QUEUE } from "@/components/orders/missed-order";
 import { useWhatsAppWaiting } from "@/hooks/use-whatsapp-waiting";
+import { WAITING_STATUSES } from "@/lib/orders/confirm-queue";
 
 interface SidebarProps extends React.HTMLAttributes<HTMLDivElement> { }
 
@@ -115,7 +116,7 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
                 .from("orders")
                 .select("id", { count: "exact", head: true })
                 .eq("business_id", activeBusiness.id)
-                .ilike("status", "waiting");
+                .in("status", WAITING_STATUSES);
             if (!MISSED_ORDERS_IN_QUEUE) query = query.or("order_type.is.null,order_type.neq.missed");
             const { count } = await query;
             if (!cancelled) setWaitingCount(count ?? 0);

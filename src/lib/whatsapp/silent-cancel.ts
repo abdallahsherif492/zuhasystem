@@ -1,7 +1,7 @@
 import { admin } from "@/lib/whatsapp/server";
 import { orderExcepted } from "@/lib/whatsapp/flows";
 import { CONFIRM_TEMPLATES, whatsappSettingsOf } from "@/lib/whatsapp/settings";
-import { queueStateOf, type QueueOrder } from "@/lib/orders/confirm-queue";
+import { WAITING_STATUSES, queueStateOf, type QueueOrder } from "@/lib/orders/confirm-queue";
 
 /**
  * «آخر فرصة» orders whose customer never answered on WhatsApp are cancelled
@@ -40,7 +40,7 @@ export async function cancelSilentLastChance(opts: { dryRun?: boolean } = {}): P
 
         const { data: orders } = await admin.from("orders")
             .select("id, created_at, customer_info, confirm_attempts, confirm_rounds, last_attempt_at, last_attempt_reason, next_attempt_at")
-            .eq("business_id", businessId).ilike("status", "waiting")
+            .eq("business_id", businessId).in("status", WAITING_STATUSES)
             .or("easyorders_id.not.is.null,shopify_id.not.is.null").limit(2000);
         const now = Date.now();
         const last = ((orders || []) as Row[]).filter(o => last10(o.customer_info?.phone).length === 10 && queueStateOf(o, now) === "last");

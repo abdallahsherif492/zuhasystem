@@ -18,6 +18,16 @@
  * running before the migration still sorts orders the same way.
  */
 
+/**
+ * Waiting as stored. Queries that list a business's Waiting orders match these
+ * exactly rather than `ilike 'waiting'`: an exact match uses the
+ * (business_id, status) index, ilike reads every order of the business, and
+ * the sidebar's count alone ran that once a minute from every open tab
+ * (about 60% of the database's time, December 2026). The store writes
+ * "Waiting"; the lower-case spelling covers any older row.
+ */
+export const WAITING_STATUSES = ["Waiting", "waiting"];
+
 import { teamName } from "@/lib/team-names";
 
 export type FlowStep = 1 | 2 | 3;

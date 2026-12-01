@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { admin, memberOf } from "@/lib/whatsapp/server";
 import { sendOrderMessage, type OrderMessageKind } from "@/lib/whatsapp/order-messages";
 import { CONFIRM_TEMPLATES } from "@/lib/whatsapp/settings";
+import { WAITING_STATUSES } from "@/lib/orders/confirm-queue";
 
 /**
  * «ابعت للأوردرات اللي ماتبعتلهاش»: the message an older order should have
@@ -31,7 +32,7 @@ async function owed(businessId: string, kind: Kind, days: number): Promise<{ id:
     if (kind === "confirm") {
         const since = new Date(Date.now() - days * 86_400_000).toISOString();
         const { data } = await admin.from("orders").select("id, status, customer_info, easyorders_id, shopify_id")
-            .eq("business_id", businessId).ilike("status", "waiting").gte("created_at", since)
+            .eq("business_id", businessId).in("status", WAITING_STATUSES).gte("created_at", since)
             .or("easyorders_id.not.is.null,shopify_id.not.is.null").order("created_at").limit(2000);
         rows = data || [];
     } else {
