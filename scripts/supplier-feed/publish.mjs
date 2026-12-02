@@ -48,10 +48,18 @@ const rows = pending.products.map(p => {
         verdict: d.verdict || "reject", score: Number.isFinite(d.score) ? Math.round(d.score) : null,
         name: d.name || null, sku: d.sku || null, price: d.price || null, cost: d.cost ?? p.cost_guess ?? null,
         message: d.message || null, evaluation: d.evaluation || null,
-        decision: { reasons: d.reasons || [], scores: d.scores || null, market: d.market || null, pricing: p.pricing || null },
+        decision: {
+            reasons: d.reasons || [], scores: d.scores || null, market: d.market || null, pricing: p.pricing || null,
+            duplicate_of: d.duplicate_of || null,
+            catalog_matches: (p.catalog_matches || []).slice(0, 3).map(m => ({ sku: m.sku, name: m.name_ar || m.name, score: m.score })),
+        },
         status: send ? "ready" : "skipped",
     };
 });
+
+// At most 25 a run (rules.md): the best; the rest wait as "skipped" for a later run's backfill.
+const MAX_SEND = 25;
+rows.filter(r => r.status === "ready").sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).slice(MAX_SEND).forEach(r => { r.status = "skipped"; });
 
 const H = { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, "Content-Type": "application/json" };
 // Earlier products picked to fill this run up to 10: ready again (the insert below calls the site for them too).
