@@ -84,6 +84,7 @@ async function askToOpen(account: WaAccount, businessId: string, member: Member,
     const local = localOf(member.phone);
     const { count: recent } = await admin.from("whatsapp_messages").select("id", { count: "exact", head: true })
         .eq("business_id", businessId).eq("customer_phone", local).eq("direction", "out").eq("template_name", TEMPLATE)
+        .neq("status", "failed") // a refused one (template not approved yet) does not hold the next try
         .gte("sent_at", new Date(Date.now() - 12 * HOUR).toISOString());
     if (recent) return false;
     const params = [member.name || "فندم", String(count)];
