@@ -46,8 +46,11 @@ async function record(account: WaAccount, businessId: string, phone: string, res
 /** One product to one number: its pictures, its message, why it was picked. False when Meta refused. */
 async function sendProduct(account: WaAccount, businessId: string, member: Member, row: Row): Promise<boolean> {
     const to = waNumber(member.phone);
-    for (const url of row.photos.slice(0, 4)) {
-        const id = await uploadImage(account, url);
+    // The pictures uploaded together (the slow part), then sent in order.
+    const photos = row.photos.slice(0, 4);
+    const ids = await Promise.all(photos.map(url => uploadImage(account, url)));
+    for (const [i, url] of photos.entries()) {
+        const id = ids[i];
         const res = await graph(`${account.phone_number_id}/messages`, account.token, {
             method: "POST", body: JSON.stringify({ messaging_product: "whatsapp", to, type: "image", image: id ? { id } : { link: url } }),
         });
@@ -65,18 +68,20 @@ async function sendProduct(account: WaAccount, businessId: string, member: Membe
     return true;
 }
 
-/** Everything ready that this number has not had yet, in order. */
-async function deliver(account: WaAccount, businessId: string, member: Member, rows: Row[]): Promise<number> {
+/** Everything ready that this number has not had yet, in order, until the call's time runs out. */
+async function deliver(account: WaAccount, businessId: string, member: Member, rows: Row[], deadline: number): Promise<{ sent: number; outOfTime: boolean }> {
     const key = localOf(member.phone);
     let sent = 0;
     for (const row of rows) {
         if (row.sent_to?.[key]) continue;
+        // The rest: a new call goes on at once (only when time ran out, never after Meta refused).
+        if (Date.now() > deadline) return { sent, outOfTime: true };
         if (!(await sendProduct(account, businessId, member, row))) break;
         row.sent_to = { ...(row.sent_to || {}), [key]: new Date().toISOString() };
         await admin.from("supplier_feed").update({ sent_to: row.sent_to, updated_at: new Date().toISOString() }).eq("id", row.id);
         sent++;
     }
-    return sent;
+    return { sent, outOfTime: false };
 }
 
 /** The «ابعتهم» message, once per 12 hours to a number whose window is closed. */
@@ -122,19 +127,35 @@ export async function sendSupplierFeed(businessId: string, themeConfig: unknown,
     if (!rows.length) return { business: businessId, sent: 0, asked: [] };
     const account = await accountOf(businessId);
     if (!account) { await settle(rows, members); return { business: businessId, sent: 0, asked: [], skipped: "no WhatsApp account" }; }
-    let sent = 0; const asked: string[] = [];
+    let sent = 0, more = false; const asked: string[] = [];
+    // A server call is cut after a while: products are started only in the first 40 seconds.
+    const deadline = Date.now() + 40_000;
     try {
         for (const m of members) {
             if (opts.only && localOf(m.phone) !== opts.only) continue;
             const waiting = rows.filter(r => !r.sent_to?.[localOf(m.phone)]).length;
             if (!waiting) continue;
-            if (await windowOpen(businessId, m.phone)) sent += await deliver(account, businessId, m, rows);
-            else if (await askToOpen(account, businessId, m, waiting)) asked.push(m.phone);
+            if (await windowOpen(businessId, m.phone)) {
+                const r = await deliver(account, businessId, m, rows, deadline);
+                sent += r.sent;
+                if (r.outOfTime && r.sent > 0) more = true;
+            } else if (await askToOpen(account, businessId, m, waiting)) asked.push(m.phone);
         }
     } finally {
         await settle(rows, members);
     }
+    if (more) await continueLater();
     return { business: businessId, sent, asked };
+}
+
+/** Products left for an open window when the time ran out: the same signed call the database makes, so a new server call goes on at once. */
+async function continueLater() {
+    const { data: h } = await admin.from("app_hooks").select("url, secret").eq("name", "whatsapp_outbox").maybeSingle();
+    if (!h?.url) return;
+    await fetch(h.url, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-hook-key": h.secret }, body: JSON.stringify({ supplier_feed: true }),
+        signal: AbortSignal.timeout(2_000),
+    }).catch(() => null); // not waited for: the new call runs on its own
 }
 
 /** Every business that turned it on (the database's call after a run, and the hourly run). */
