@@ -24,6 +24,25 @@ export async function memberOf(businessId: string): Promise<{ email: string } | 
     return { email: user.email.toLowerCase() };
 }
 
+async function readBusiness(businessId: string) {
+    const { data } = await admin.from("businesses").select("name, theme_config").eq("id", businessId).maybeSingle();
+    return data;
+}
+const businessCache = new Map<string, { at: number; row: Awaited<ReturnType<typeof readBusiness>> }>();
+/**
+ * A business's name and settings, kept a minute on this server. The WhatsApp
+ * paths read them several times for every message in and out, and every read
+ * is a request Supabase logs (its free plan counts the log volume). A change
+ * in Settings reaches them within the minute.
+ */
+export async function businessOf(businessId: string) {
+    const hit = businessCache.get(businessId);
+    if (hit && Date.now() - hit.at < 60_000) return hit.row;
+    const row = await readBusiness(businessId);
+    businessCache.set(businessId, { at: Date.now(), row });
+    return row;
+}
+
 export interface WaAccount { business_id: string; phone_number_id: string; waba_id: string; token: string; app_id: string | null }
 
 /** The business's connected number and the token to send with. */

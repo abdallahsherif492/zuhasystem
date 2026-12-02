@@ -34,6 +34,13 @@ async function appSecrets(): Promise<string[]> {
     return list;
 }
 
+/**
+ * Whose number each call is for, kept 10 minutes on this server (a number not
+ * connected: a minute). Meta calls for every status of every message sent, and
+ * each read is a request Supabase logs (its free plan counts the log volume).
+ */
+const numberCache = new Map<string, { at: number; business: string | null }>();
+
 async function signedByMeta(raw: string, header: string | null): Promise<boolean> {
     if (!header?.startsWith("sha256=")) return false;
     const got = header.slice(7);
@@ -96,13 +103,12 @@ export async function POST(request: Request) {
     let payload: { entry?: { changes?: { field: string; value: Record<string, unknown> }[] }[] };
     try { payload = JSON.parse(raw); } catch { return NextResponse.json({ ok: true }); }
 
-    const businessOf = new Map<string, string | null>();
     const business = async (phoneNumberId: string) => {
-        if (!businessOf.has(phoneNumberId)) {
-            const { data } = await admin.from("whatsapp_accounts").select("business_id").eq("phone_number_id", phoneNumberId).maybeSingle();
-            businessOf.set(phoneNumberId, data?.business_id ?? null);
-        }
-        return businessOf.get(phoneNumberId)!;
+        const hit = numberCache.get(phoneNumberId);
+        if (hit && Date.now() - hit.at < (hit.business ? 10 * 60_000 : 60_000)) return hit.business;
+        const { data } = await admin.from("whatsapp_accounts").select("business_id").eq("phone_number_id", phoneNumberId).maybeSingle();
+        numberCache.set(phoneNumberId, { at: Date.now(), business: data?.business_id ?? null });
+        return data?.business_id ?? null;
     };
 
     for (const entry of payload.entry || []) {

@@ -1,4 +1,4 @@
-import { accountOf, admin, graph, sendError, uploadImage, waNumber, type WaAccount } from "@/lib/whatsapp/server";
+import { accountOf, admin, graph, sendError, uploadImage, waNumber, type WaAccount, businessOf } from "@/lib/whatsapp/server";
 import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
 
 /**
@@ -154,7 +154,7 @@ export async function supplierFeedReply(businessId: string, m: { customer_phone:
         .eq("business_id", businessId).eq("customer_phone", m.customer_phone).eq("direction", "out").eq("template_name", TEMPLATE)
         .gte("sent_at", new Date(Date.now() - 7 * 24 * HOUR).toISOString()).limit(1).maybeSingle();
     if (!last) return false;
-    const { data: biz } = await admin.from("businesses").select("theme_config").eq("id", businessId).maybeSingle();
+    const biz = await businessOf(businessId);
     await sendSupplierFeed(businessId, biz?.theme_config, { only: m.customer_phone });
     return true;
 }

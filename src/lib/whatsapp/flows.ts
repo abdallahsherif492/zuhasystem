@@ -1,4 +1,4 @@
-import { admin } from "@/lib/whatsapp/server";
+import { admin, businessOf } from "@/lib/whatsapp/server";
 import { sendOrderMessage } from "@/lib/whatsapp/order-messages";
 import { say } from "@/lib/whatsapp/system-text";
 import { creditFollowUp } from "@/lib/whatsapp/credit";
@@ -167,7 +167,7 @@ async function run(flows: Flow[], x: Ctx, keyOf: (f: Flow) => string) {
 }
 
 async function flowsOf(businessId: string) {
-    const { data } = await admin.from("businesses").select("theme_config").eq("id", businessId).maybeSingle();
+    const data = await businessOf(businessId);
     return whatsappSettingsOf(data?.theme_config).flows.filter(f => f.enabled);
 }
 

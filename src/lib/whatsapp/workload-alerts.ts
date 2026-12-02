@@ -1,4 +1,4 @@
-import { accountOf, admin, graph, sendError, waNumber } from "@/lib/whatsapp/server";
+import { accountOf, admin, graph, sendError, waNumber, businessOf } from "@/lib/whatsapp/server";
 import { whatsappSettingsOf, type TeamMember, type WorkloadAlerts } from "@/lib/whatsapp/settings";
 import { onShift } from "@/lib/whatsapp/team-alerts";
 import { WAITING_STATUSES } from "@/lib/orders/confirm-queue";
@@ -120,7 +120,7 @@ export async function checkWorkload(businessId: string, themeConfig: unknown, op
 
     const account = await accountOf(businessId);
     if (!account) return { business: businessId, sent: [], skipped: "no WhatsApp account" };
-    const { data: biz } = await admin.from("businesses").select("theme_config").eq("id", businessId).maybeSingle();
+    const biz = await businessOf(businessId);
     const names = ((biz?.theme_config as { team_names?: Record<string, string> } | null)?.team_names || {}) as Record<string, string>;
     const round = new Date().toISOString();
     const site = process.env.URL || "";

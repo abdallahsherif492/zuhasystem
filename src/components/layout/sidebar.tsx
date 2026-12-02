@@ -123,9 +123,13 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
         };
         load();
         // Refresh periodically: platform orders arrive by webhook, not by
-        // anything the user did in this tab.
-        const timer = setInterval(load, 60_000);
-        return () => { cancelled = true; clearInterval(timer); };
+        // anything the user did in this tab. Every 3 minutes, and as soon as
+        // the tab is back in front: every read is a request Supabase logs, and
+        // its free plan counts the log volume (each open tab read it every minute).
+        const timer = setInterval(load, 180_000);
+        const onVisible = () => { if (document.visibilityState === "visible") load(); };
+        document.addEventListener("visibilitychange", onVisible);
+        return () => { cancelled = true; clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
     }, [activeBusiness, pathname]);
     // Route keys survive language changes. Open the everyday groups first.
     const [expandedGroups, setExpandedGroups] = useState<string[]>(["/dashboard", "/orders"]);

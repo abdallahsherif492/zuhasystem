@@ -1,4 +1,4 @@
-import { admin, isOutage } from "@/lib/whatsapp/server";
+import { admin, isOutage, businessOf } from "@/lib/whatsapp/server";
 import { sendOrderMessage } from "@/lib/whatsapp/order-messages";
 import { runEventFlows } from "@/lib/whatsapp/flows";
 import { offerUpsell } from "@/lib/whatsapp/upsell";
@@ -45,7 +45,7 @@ export async function processOutbox(opts: { orderId?: string } = {}) {
             .eq("id", item.id).eq("status", "queued").select("id");
         if (!claimError && !claimed?.length) continue;
         if (!settingsOf.has(item.business_id)) {
-            const { data: b } = await admin.from("businesses").select("name, theme_config").eq("id", item.business_id).maybeSingle();
+            const b = await businessOf(item.business_id);
             settingsOf.set(item.business_id, whatsappSettingsOf(b?.theme_config));
             names.set(item.business_id, b?.name || "");
         }

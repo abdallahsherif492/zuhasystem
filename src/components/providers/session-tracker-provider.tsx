@@ -24,9 +24,11 @@ import {
  * woke every open admin "Live" page through Realtime. A hidden tab now reports
  * once when it is hidden and again when it comes back.
  */
-// Every two minutes: the live view only needs to know who is around, and
-// each beat is a database write from every open tab.
-const HEARTBEAT_MS = 120_000;
+// Every ten minutes: the live view only needs to know who is around, each
+// beat is a database write from every open tab, and every request is one
+// Supabase logs (its free plan counts the log volume). Page changes and a tab
+// hidden or back still report at once.
+const HEARTBEAT_MS = 600_000;
 
 /**
  * Reports this tab's presence into `live_sessions` so System Admin > Live

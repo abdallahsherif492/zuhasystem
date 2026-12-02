@@ -1,5 +1,5 @@
 import { deliveryRateOf } from "@/lib/easyorders-delivery-rate";
-import { admin } from "@/lib/whatsapp/server";
+import { admin, businessOf } from "@/lib/whatsapp/server";
 import { reply, say } from "@/lib/whatsapp/system-text";
 import { orderExcepted, runReplyFlows } from "@/lib/whatsapp/flows";
 import { offerUpsell, upsellAnswer } from "@/lib/whatsapp/upsell";
@@ -85,7 +85,7 @@ async function builtIn(businessId: string, m: Incoming) {
     const buttonId = tappedButtonId(m.payload);
     if (buttonId.startsWith("upsell:") && (await upsellAnswer(businessId, m.customer_phone, buttonId, m.sent_at ? Date.parse(m.sent_at) : Date.now()))) return;
 
-    const { data: biz } = await admin.from("businesses").select("theme_config").eq("id", businessId).maybeSingle();
+    const biz = await businessOf(businessId);
     const settings = whatsappSettingsOf(biz?.theme_config);
     const listId = (m.payload as { interactive?: { list_reply?: { id?: string } } })?.interactive?.list_reply?.id || "";
     const text = norm(m.body);

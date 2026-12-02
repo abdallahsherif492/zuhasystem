@@ -1,4 +1,4 @@
-import { accountOf, admin, graph, sendError, waNumber } from "@/lib/whatsapp/server";
+import { accountOf, admin, graph, sendError, waNumber, businessOf } from "@/lib/whatsapp/server";
 import { whatsappSettingsOf, type TeamMember } from "@/lib/whatsapp/settings";
 import { governorateArabic } from "@/lib/governorates";
 
@@ -93,7 +93,7 @@ const label = (m: { type: string; body: string | null }) =>
 /** `preview`: the message and who would get it, sending nothing (with these members when given). */
 export async function notifyTeamOfShippingReply(businessId: string, m: Incoming, preview?: { members?: TeamMember[] }) {
     if (m.type === "reaction") return;
-    const { data: biz } = await admin.from("businesses").select("theme_config").eq("id", businessId).maybeSingle();
+    const biz = await businessOf(businessId);
     const team = whatsappSettingsOf(biz?.theme_config).team_alerts;
     if (preview?.members) team.members = preview.members;
     if ((!team.enabled && !preview) || !team.members.some(x => x.on)) return;
@@ -184,7 +184,7 @@ export function teamShippingText(p: string[]): string {
 const START_TEMPLATE = "team_shift_start";
 
 export async function sendShiftStart(businessId: string, email: string): Promise<"sent" | "skipped" | string> {
-    const { data: biz } = await admin.from("businesses").select("theme_config").eq("id", businessId).maybeSingle();
+    const biz = await businessOf(businessId);
     const team = whatsappSettingsOf(biz?.theme_config).team_alerts;
     const member = team.enabled ? team.members.find(m => m.on && m.email.toLowerCase() === email.toLowerCase() && m.phone.replace(/\D/g, "").length >= 10) : null;
     if (!member) return "skipped";

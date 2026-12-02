@@ -1,4 +1,4 @@
-import { admin } from "@/lib/whatsapp/server";
+import { admin, businessOf } from "@/lib/whatsapp/server";
 import { orderExcepted } from "@/lib/whatsapp/flows";
 import { CONFIRM_TEMPLATES, whatsappSettingsOf } from "@/lib/whatsapp/settings";
 import { WAITING_STATUSES, queueStateOf, type QueueOrder } from "@/lib/orders/confirm-queue";
@@ -33,7 +33,7 @@ export async function cancelSilentLastChance(opts: { dryRun?: boolean } = {}): P
     const out: { business: string; cancelled: string[] }[] = [];
     const { data: accounts } = await admin.from("whatsapp_accounts").select("business_id");
     for (const businessId of new Set((accounts || []).map(a => a.business_id as string))) {
-        const { data: biz } = await admin.from("businesses").select("theme_config").eq("id", businessId).maybeSingle();
+        const biz = await businessOf(businessId);
         const settings = whatsappSettingsOf(biz?.theme_config);
         if (!settings.auto_cancel_silent) continue;
         const waitMs = Math.max(1, settings.auto_cancel_silent_hours) * 3_600_000;

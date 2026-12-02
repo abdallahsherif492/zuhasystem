@@ -1,4 +1,4 @@
-import { accountOf, admin, uploadImage } from "@/lib/whatsapp/server";
+import { accountOf, admin, uploadImage, businessOf } from "@/lib/whatsapp/server";
 import { reply, say } from "@/lib/whatsapp/system-text";
 import { arabicProductName } from "@/lib/whatsapp/order-messages";
 import { tappedButtonId } from "@/lib/whatsapp/chats";
@@ -179,7 +179,7 @@ async function windowOpen(businessId: string, phone: string) {
 
 /** `phone` as the chats keep it; null: the order's own number. */
 export async function offerUpsell(businessId: string, orderId: string, phone: string | null): Promise<string> {
-    const { data: biz } = await admin.from("businesses").select("theme_config").eq("id", businessId).maybeSingle();
+    const biz = await businessOf(businessId);
     const s = whatsappSettingsOf(biz?.theme_config).upsell;
     if (!s.enabled) return "off";
     if (!phone) {
