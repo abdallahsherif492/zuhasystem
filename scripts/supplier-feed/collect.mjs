@@ -10,6 +10,8 @@
  * beside it (for Claude to look at), with what Zuha's numbers say about each
  * price (rules.md). Reads the catalog (SKUs, names) to avoid duplicates; writes
  * nothing to the database. The channel state moves on in publish.mjs only.
+ * Also lists the best products judged in the last 3 days and not sent
+ * (`backfill_candidates`), for a run with fewer than 10 new ones.
  *
  *   node scripts/supplier-feed/collect.mjs            new posts since the last run
  *   node scripts/supplier-feed/collect.mjs --hours 48 first run: how far back to look
@@ -123,9 +125,12 @@ const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 const runDir = path.join(HOME, "runs", stamp);
 fs.mkdirSync(path.join(runDir, "img"), { recursive: true });
 
-const [variants, products] = await Promise.all([
+const since3 = new Date(Date.now() - 3 * 86_400_000).toISOString();
+const [variants, products, earlier] = await Promise.all([
     db(`variants?select=sku,product_id,sale_price,cost_price&business_id=eq.${ZUHA}&archived=eq.false&order=id`),
     db(`products?select=id,name,description&business_id=eq.${ZUHA}&archived=eq.false&order=id`),
+    // Judged in the last 3 days, worth sending, not sent: to fill a run short of 10 (rules.md).
+    db(`supplier_feed?select=key,vendor,verdict,score,name,sku,price,cost&business_id=eq.${ZUHA}&status=eq.skipped&verdict=in.(winner,maybe,addon)&message=not.is.null&created_at=gte.${since3}&order=score.desc.nullslast&limit=20`).catch(() => []),
 ]);
 const notBefore = Date.now() - FIRST_HOURS * 3_600_000;
 const out = [], cursors = {}, errors = [];
@@ -151,6 +156,7 @@ const pending = {
     created_at: new Date().toISOString(), run_dir: runDir,
     products: out,
     cursors,
+    backfill_candidates: earlier,
     catalog: {
         skus: [...new Set(variants.map(v => String(v.sku || "").trim()).filter(Boolean))],
         names: products.map(p => `${p.name} | ${String(p.description || "").replace(/\s+/g, " ").slice(0, 60)}`),

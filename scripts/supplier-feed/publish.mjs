@@ -2,10 +2,12 @@
 /**
  * «منتجات الموردين», step 3 of 3: the run's products and Claude's decisions
  * (decisions.json, written by the task from rules.md) into supplier_feed, in
- * one insert. The ones to send («winner», «maybe») go in as "ready": the
- * database then calls the site, which sends their pictures and messages on
- * WhatsApp (lib/whatsapp/supplier-feed.ts). The rest are kept as "skipped"
- * with the reason, so a product is judged once.
+ * one insert. The ones the task picked to send (`send: true`, at least 10 a
+ * run, rules.md) go in as "ready": the database then calls the site, which
+ * sends their pictures and messages on WhatsApp (lib/whatsapp/supplier-feed.ts).
+ * The rest are kept as "skipped" with their score and message, so a product is
+ * judged once, and a later run short of 10 can send the best of them
+ * (`backfill`: their keys, set back to "ready" before the insert).
  *
  * Only after the insert succeeds does each channel's position move on
  * (~/.zuha-supplier-feed/state.json), so a failed run is collected again.
@@ -30,13 +32,15 @@ const pending = JSON.parse(fs.readFileSync(path.join(runDir, "pending.json"), "u
 const decisionsFile = path.join(runDir, "decisions.json");
 const decisions = fs.existsSync(decisionsFile) ? JSON.parse(fs.readFileSync(decisionsFile, "utf8")) : [];
 const byKey = new Map((Array.isArray(decisions) ? decisions : decisions.products || []).map(d => [d.key, d]));
+const backfill = Array.isArray(decisions) ? [] : (decisions.backfill || []);
 const SEND = new Set(["winner", "maybe"]);
 
 // The same code twice in one run would confuse the team: the second loses its send.
 const usedSku = new Set();
 const rows = pending.products.map(p => {
     const d = byKey.get(p.key) || { verdict: "reject", reasons: ["ماتحكمش عليه في التشغيل ده"] };
-    let send = SEND.has(d.verdict) && !!d.message && (p.photos || []).length > 0;
+    // The task's pick (send: true/false); an older decisions file: winners and maybes.
+    let send = (d.send ?? SEND.has(d.verdict)) === true && d.verdict !== "reject" && !!d.message && (p.photos || []).length > 0;
     if (send && d.sku) { if (usedSku.has(d.sku)) send = false; usedSku.add(d.sku); }
     return {
         business_id: ZUHA, key: p.key, channel: p.channel, vendor: p.vendor, text_post: p.text_post,
@@ -49,13 +53,20 @@ const rows = pending.products.map(p => {
     };
 });
 
+const H = { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, "Content-Type": "application/json" };
+// Earlier products picked to fill this run up to 10: ready again (the insert below calls the site for them too).
+if (backfill.length) {
+    const list = backfill.map(k => `"${String(k).replace(/"/g, "")}"`).join(",");
+    const res = await fetch(`${env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/supplier_feed?business_id=eq.${ZUHA}&status=eq.skipped&key=in.(${encodeURIComponent(list)})`, {
+        method: "PATCH", headers: { ...H, Prefer: "return=minimal" }, body: JSON.stringify({ status: "ready", updated_at: new Date().toISOString() }),
+    });
+    if (!res.ok) console.error(`backfill: ${res.status} ${(await res.text()).slice(0, 200)}`);
+}
+
 if (rows.length) {
     const res = await fetch(`${env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/supplier_feed?on_conflict=business_id,key`, {
         method: "POST",
-        headers: {
-            apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-            "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates,return=minimal",
-        },
+        headers: { ...H, Prefer: "resolution=ignore-duplicates,return=minimal" },
         body: JSON.stringify(rows),
     });
     if (!res.ok) { console.error(`لم يتحفظ (${res.status}): ${(await res.text()).slice(0, 300)}`); process.exit(2); }
@@ -67,4 +78,4 @@ for (const [channel, last] of Object.entries(pending.cursors || {})) if (last) s
 fs.writeFileSync(STATE, JSON.stringify(state, null, 2));
 
 const count = v => rows.filter(r => r.verdict === v).length;
-console.log(JSON.stringify({ saved: rows.length, sending: rows.filter(r => r.status === "ready").length, winner: count("winner"), maybe: count("maybe"), addon: count("addon"), reject: count("reject") }));
+console.log(JSON.stringify({ saved: rows.length, sending: rows.filter(r => r.status === "ready").length, backfill: backfill.length, winner: count("winner"), maybe: count("maybe"), addon: count("addon"), reject: count("reject") }));
