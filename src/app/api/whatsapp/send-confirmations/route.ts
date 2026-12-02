@@ -7,7 +7,9 @@ import { CONFIRM_TEMPLATES } from "@/lib/whatsapp/settings";
  * «ابعت رسالة التأكيد» for the orders picked on the store orders page, a few
  * per call (the page sends the rest in turns, showing progress):
  *  - an order that never got the confirmation gets it;
- *  - one that got it 3 hours ago or more and is still Waiting gets the reminder;
+ *  - one that got it 3 hours ago or more and is still Waiting gets the reminder,
+ *    unless the customer has written since (they answered: a moderator follows
+ *    up in the chat; a reminder template would only cost, December 2026);
  *  - one that got either less than 3 hours ago is left alone (no spamming);
  *  - a number with no WhatsApp is skipped (it needs a call).
  * Body: { business_id, order_ids } (at most 10). Any member can send, as with
@@ -20,7 +22,9 @@ const MAX = 10;
 const GAP_MS = 3 * 3_600_000;
 const ASKS = new Set([...CONFIRM_TEMPLATES, "confirmation_reminder", "confirmation_reminder_v2"]);
 
-type Outcome = "confirm" | "reminder" | "recent" | "no_whatsapp" | "not_waiting" | "no_phone" | "failed";
+type Outcome = "confirm" | "reminder" | "recent" | "replied" | "no_whatsapp" | "not_waiting" | "no_phone" | "failed";
+
+const last10 = (p: unknown) => String(p ?? "").replace(/\D/g, "").slice(-10);
 
 export async function POST(request: Request) {
     const body = await request.json().catch(() => null) as { business_id?: string; order_ids?: unknown } | null;
@@ -36,6 +40,19 @@ export async function POST(request: Request) {
             .eq("business_id", businessId).in("order_id", ids).eq("direction", "out").not("template_name", "is", null),
     ]);
 
+    // The customers' latest message, to leave alone anyone who has answered.
+    const phones = [...new Set((orders || []).map(o => last10((o.customer_info as { phone?: string } | null)?.phone)).filter(p => p.length === 10).map(p => `0${p}`))];
+    const lastIn = new Map<string, number>();
+    if (phones.length) {
+        const { data: ins } = await admin.from("whatsapp_messages").select("customer_phone, sent_at")
+            .eq("business_id", businessId).eq("direction", "in").in("customer_phone", phones)
+            .gte("sent_at", new Date(Date.now() - 14 * 86_400_000).toISOString());
+        for (const m of ins || []) {
+            const k = last10(m.customer_phone), at = Date.parse(m.sent_at);
+            if (at > (lastIn.get(k) || 0)) lastIn.set(k, at);
+        }
+    }
+
     const results: { id: string; outcome: Outcome; error?: string }[] = [];
     let stop: string | null = null;
     for (const id of ids) {
@@ -50,6 +67,8 @@ export async function POST(request: Request) {
         const reached = asked.filter(m => m.status !== "failed");
         const last = reached.map(m => Date.parse(m.sent_at)).sort((a, b) => b - a)[0];
         if (last && Date.now() - last < GAP_MS) { results.push({ id, outcome: "recent" }); continue; }
+        const firstAsk = reached.map(m => Date.parse(m.sent_at)).sort((a, b) => a - b)[0];
+        if (firstAsk && (lastIn.get(last10((o.customer_info as { phone?: string } | null)?.phone)) || 0) > firstAsk) { results.push({ id, outcome: "replied" }); continue; }
 
         const kind: OrderMessageKind = reached.length ? "reminder" : "confirm";
         const r = await sendOrderMessage(businessId, id, kind, who.email);

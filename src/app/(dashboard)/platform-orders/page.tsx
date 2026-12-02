@@ -1118,6 +1118,7 @@ function PlatformOrdersContent() {
             tally.confirm && `اتبعت تأكيد لـ ${tally.confirm}`,
             tally.reminder && `تذكير لـ ${tally.reminder} (كان اتبعتلهم قبل كده)`,
             tally.recent && `${tally.recent} اتبعتلهم من أقل من 3 ساعات فاستنّينا`,
+            tally.replied && `${tally.replied} ردوا على الواتساب، فماتبعتلهمش تذكير (كمّلوا معاهم في الشات)`,
             tally.no_whatsapp && `${tally.no_whatsapp} مش عليهم واتساب (في «للاتصال»)`,
             tally.not_waiting && `${tally.not_waiting} اتأكدوا أو اتلغوا خلاص`,
             tally.no_phone && `${tally.no_phone} من غير رقم`,
