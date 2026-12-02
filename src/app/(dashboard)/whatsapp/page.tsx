@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { teamName } from "@/lib/team-names";
 import { egp } from "@/components/orders/order-summary";
 import { telLink } from "@/lib/orders/contact";
@@ -554,22 +555,62 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
         loadOrders();
     };
 
-    const confirmOrder = async (o: OrderLite) => {
-        if (o.order_items.some(i => !i.variant_id) || (Number(o.paid_amount) || 0) > 0) {
-            toast.info("الأوردر ده محتاج يتأكد من صفحة التأكيد (منتج مش متربط أو ديبوزت).");
+    // A deposit on the order: the treasury it went into is asked first, as on
+    // «New from stores», and recorded with the confirmation.
+    const [depositFor, setDepositFor] = useState<OrderLite | null>(null);
+    const [depositAccount, setDepositAccount] = useState("");
+    const [depositSaving, setDepositSaving] = useState(false);
+    const [accounts, setAccounts] = useState<{ id: string; name: string }[]>([]);
+    useEffect(() => {
+        if (!depositFor || accounts.length) return;
+        supabase.from("financial_accounts").select("id, name").eq("business_id", businessId).order("name")
+            .then(({ data }) => setAccounts(data?.length ? data : [{ id: "default", name: "الخزينة الرئيسية" }]));
+    }, [depositFor, accounts.length, businessId]);
+
+    const confirmOrder = async (o: OrderLite, depositTo?: string) => {
+        if (o.order_items.some(i => !i.variant_id)) {
+            toast.info("الأوردر ده فيه منتج مش متربط: اربطه من «عدّل الأوردر» الأول.");
             return;
         }
+        // Read again: the deposit may have just been typed in «عدّل الأوردر».
+        const { data: fresh } = await supabase.from("orders").select("paid_amount, customer_info").eq("business_id", businessId).eq("id", o.id).single();
+        const paid = Number(fresh?.paid_amount ?? o.paid_amount) || 0;
+        if (paid > 0 && !depositTo) { setDepositAccount(""); setDepositFor({ ...o, paid_amount: paid }); return; }
+        // The move first, and only while the order is still Waiting, so a
+        // colleague confirming it too never records the same money twice.
         const { data, error } = await supabase.from("orders")
             .update({ status: "Pending", ...(o.closed_by ? {} : { closed_by: me }) })
             .eq("business_id", businessId).eq("id", o.id).ilike("status", "waiting").select("id");
         if (error) { toast.error("ما اتأكدش، جرّب تاني."); return; }
-        if (!data?.length) { toast.info("الأوردر اتنقل قبل كده من زميلك."); loadOrders(); return; }
+        if (!data?.length) { toast.info(paid > 0 ? "الأوردر اتنقل قبل كده من زميلك، والعربون ماتسجلش تاني." : "الأوردر اتنقل قبل كده من زميلك."); loadOrders(); return; }
+        if (paid > 0 && depositTo) {
+            const who = (fresh?.customer_info as { name?: string } | null)?.name || o.customer_info?.name;
+            const { error: txError } = await supabase.from("transactions").insert({
+                business_id: businessId,
+                transaction_date: new Date().toISOString().split("T")[0],
+                type: "revenue",
+                category: "orders_collection",
+                order_id: o.id,
+                amount: paid,
+                description: `Payment collection for Platform Order #${o.id.slice(0, 8)}${who ? ` (${who})` : ""}`,
+                account_name: depositTo,
+            });
+            if (txError) toast.error("الأوردر اتأكد، بس العربون ماتسجلش في الحسابات. سجّله من صفحة الحسابات.");
+        }
         logBusinessAction({
             businessId, userEmail: currentUser?.email || "Staff", actionType: "update_status", entityType: "order", entityId: o.id,
-            entityName: `Order #${o.id.slice(0, 8)}`, changes: [{ field: "Status", old_value: o.status, new_value: "Pending (from WhatsApp)" }],
+            entityName: `Order #${o.id.slice(0, 8)}`, changes: [
+                { field: "Status", old_value: o.status, new_value: "Pending (from WhatsApp)" },
+                ...(paid > 0 && depositTo ? [{ field: "Deposit Payment", old_value: null, new_value: `${paid} EGP (${depositTo})` }] : []),
+            ],
         });
-        toast.success("الأوردر اتأكد.");
+        toast.success(paid > 0 ? `الأوردر اتأكد، والعربون ${egp(paid)} اتسجل في ${depositTo}.` : "الأوردر اتأكد.");
         loadOrders();
+    };
+    const confirmWithDeposit = async () => {
+        if (!depositFor || !depositAccount) return;
+        setDepositSaving(true);
+        try { await confirmOrder(depositFor, depositAccount); } finally { setDepositSaving(false); setDepositFor(null); setDepositAccount(""); }
     };
 
     return (
@@ -634,6 +675,29 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                         <AlertDialogCancel disabled={deleting}>لأ</AlertDialogCancel>
                         <AlertDialogAction disabled={deleting} onClick={e => { e.preventDefault(); deleteChat(); }} className="bg-destructive text-white hover:bg-destructive/90">
                             {deleting && <Loader2 className="me-2 h-4 w-4 animate-spin" />}امسح نهائياً
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+
+            <AlertDialog open={!!depositFor} onOpenChange={o => { if (!o && !depositSaving) { setDepositFor(null); setDepositAccount(""); } }}>
+                <AlertDialogContent dir="rtl">
+                    <AlertDialogHeader className="text-start">
+                        <AlertDialogTitle>سجّل العربون وأكّد الأوردر</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            الأوردر ده عليه عربون مدفوع {egp(Number(depositFor?.paid_amount) || 0)}. اختار الخزنة اللي الفلوس دخلت فيها.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <Select value={depositAccount} onValueChange={setDepositAccount} dir="rtl">
+                        <SelectTrigger><SelectValue placeholder="اختار الخزنة" /></SelectTrigger>
+                        <SelectContent>
+                            {accounts.map(acc => <SelectItem key={acc.id} value={acc.name}>{acc.name}</SelectItem>)}
+                        </SelectContent>
+                    </Select>
+                    <AlertDialogFooter className="gap-2">
+                        <AlertDialogCancel disabled={depositSaving}>لأ</AlertDialogCancel>
+                        <AlertDialogAction disabled={!depositAccount || depositSaving} onClick={e => { e.preventDefault(); confirmWithDeposit(); }}>
+                            {depositSaving && <Loader2 className="me-2 h-4 w-4 animate-spin" />}سجّل وأكّد
                         </AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>

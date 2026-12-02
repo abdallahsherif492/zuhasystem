@@ -31,7 +31,7 @@ import { Input } from "@/components/ui/input";
 import { DateRangePicker } from "@/components/date-range-picker";
 import { subDays, format } from "date-fns";
 
-import { FilterX, Upload, X, ScanLine, Check, Send } from "lucide-react";
+import { FilterX, Upload, X, ScanLine, Check, Send, FileSpreadsheet } from "lucide-react";
 import Papa from "papaparse";
 import { Checkbox } from "@/components/ui/checkbox";
 import { MultiSelect, Option } from "@/components/ui/multi-select";
@@ -51,6 +51,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StatusOverview } from "@/components/logistics/status-overview";
 import { TurboSendDialog } from "@/components/logistics/turbo-send-dialog";
+import { TelegraphSheetDialog } from "@/components/logistics/telegraph-sheet-dialog";
 import { toast } from "sonner";
 
 const GOVERNORATES = [
@@ -88,6 +89,8 @@ import { CourierPerformance, DailyOutcomes, GovernoratePerformance, LogisticsSco
 // The same typeface as the dashboard: Arabic and Latin drawn to match.
 const plex = IBM_Plex_Sans_Arabic({ subsets: ["arabic", "latin"], weight: ["400", "500", "600", "700"], display: "swap" });
 
+const EMPTY_IDS: string[] = [];
+
 export default function LogisticsPage() {
     return (
         <Suspense fallback={<div className="flex justify-center p-20"><Loader2 className="h-8 w-8 animate-spin" /></div>}>
@@ -121,6 +124,8 @@ function LogisticsContent() {
     const turboEnabled = !!(turboConfig?.enabled && turboConfig?.apiKey && turboConfig?.accountId);
     const [turboOpen, setTurboOpen] = useState(false);
     const [turboIds, setTurboIds] = useState<string[]>([]);
+    // «سحب شيت تليغراف»: the selected orders in Telegraph's upload sheet.
+    const [telegraphIds, setTelegraphIds] = useState<string[] | null>(null);
     const { startAction, completeAction, failAction } = useActionFeedback();
     const searchParams = useSearchParams();
     const router = useRouter();
@@ -844,6 +849,10 @@ function LogisticsContent() {
                                     <Send className="h-3.5 w-3.5" />{c("ابعت لتربو", "Send to Turbo")}
                                 </Button>
                             )}
+                            <Button size="sm" variant="outline" className="h-8 gap-1.5 border-sky-300 bg-white text-sky-700 hover:bg-sky-50"
+                                onClick={() => setTelegraphIds(filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id).concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id))))}>
+                                <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت تليغراف", "Telegraph sheet")}
+                            </Button>
                             <Select onValueChange={handleBulkStatusChange}>
                                 <SelectTrigger className="w-[180px] h-8 bg-white">
                                     <SelectValue placeholder={t("Bulk Action")} />
@@ -994,6 +1003,11 @@ function LogisticsContent() {
                 </div>
                 </TabsContent>
             </Tabs>
+
+            {activeBusiness && (
+                <TelegraphSheetDialog open={!!telegraphIds} onOpenChange={o => { if (!o) setTelegraphIds(null); }}
+                    businessId={activeBusiness.id} businessName={activeBusiness.name} orderIds={telegraphIds ?? EMPTY_IDS} />
+            )}
 
             {turboEnabled && activeBusiness && (
                 <TurboSendDialog open={turboOpen} onOpenChange={setTurboOpen} businessId={activeBusiness.id}

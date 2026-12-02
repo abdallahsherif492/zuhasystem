@@ -16,6 +16,7 @@ import { MultiSelect, Option } from "@/components/ui/multi-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RestockPredictor } from "@/components/purchases/restock-predictor";
 import { OverstockPredictor } from "@/components/purchases/overstock-predictor";
+import { PurchaseListPdf } from "@/components/purchases/purchase-list-pdf";
 
 const GOVERNORATES = [
     "Cairo", "New Cairo", "Giza", "Alexandria", "Dakahlia", "Red Sea", "Beheira", "Fayoum",
@@ -206,9 +207,12 @@ export default function PurchasesPage() {
                     <h1 className="text-3xl font-bold tracking-tight">Purchases & Inventory</h1>
                     <p className="text-muted-foreground">Manage order fulfillment and smart restocking.</p>
                 </div>
-                <Badge variant="secondary" className="text-lg px-4 py-1">
-                    {filteredOrders.length} Pending
-                </Badge>
+                <div className="flex items-center gap-2">
+                    {activeBusiness && <PurchaseListPdf businessId={activeBusiness.id} businessName={activeBusiness.name} />}
+                    <Badge variant="secondary" className="text-lg px-4 py-1">
+                        {filteredOrders.length} Pending
+                    </Badge>
+                </div>
             </div>
 
             <Tabs defaultValue="fulfillment" className="space-y-4">

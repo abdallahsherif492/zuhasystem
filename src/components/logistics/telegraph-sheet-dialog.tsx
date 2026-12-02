@@ -1,0 +1,376 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Check, CheckCircle2, ChevronsUpDown, Download, FileSpreadsheet, Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import { supabase } from "@/lib/supabase";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { arabicProductLabel } from "@/lib/orders/product-label";
+import { safeLocal } from "@/lib/safe-storage";
+import {
+    KIND_LABEL, TELEGRAPH_TEMPLATE_URL, buildTelegraphFiles, cellText, chunkSizes, collectAmount, egyptMobile,
+    isReturnItem, kindOf, norm, phonesOf, placeOf, readAreaBook, returnAmountFromNotes,
+    type AreaBook, type Certainty, type SheetRow, type ShipmentKind,
+} from "@/lib/shipping/telegraph-sheet";
+
+/**
+ * «سحب شيت تليغراف»: the selected orders in Telegraph's own upload sheet.
+ *
+ * Nothing is downloaded blind. Every order shows where it goes and what the
+ * courier collects; whatever the system is not sure of is marked, and the
+ * sheet cannot be downloaded while an order has no area, no valid phone, or a
+ * return with no amount. More than 60 orders are split over several files.
+ */
+
+// The sub-sender Telegraph knows each business by, as on the sheets uploaded so far.
+const SENDER_DEFAULT: Record<string, string> = {
+    "96e0b0f1-2a87-4b2d-90ba-cc5e9d9ce363": "Zuha Store",
+    "c2dd1c5e-d4e0-4859-b8d6-7cb124c6e8c4": "2182",
+};
+
+interface OrderData {
+    id: string; status: string | null; total_amount: number | null; paid_amount: number | null; payment_status: string | null;
+    notes: string | null; order_type: string | null;
+    customer_info: { name?: string; phone?: string; phone2?: string; address?: string; governorate?: string; raw_easyorders_gov?: string } | null;
+    items: { quantity: number | null; unmapped_name: string | null; variant: { title: string | null; product: { id: string; name: string | null; description: string | null } | null } | null }[];
+}
+
+interface Row {
+    id: string; ref: string; status: string; include: boolean;
+    name: string; address: string; notes: string; contents: string; itemsText: string;
+    gov: string | null; area: string | null; placeCertainty: Certainty; placeWhy?: string;
+    phoneRaw: string; phone: string; phone2: string | null; phone2Dropped: boolean;
+    kind: ShipmentKind; kindFromText: boolean;
+    amount: string; amountWhy?: string;
+    collect: number; fromNotes: number | null;
+}
+
+const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
+
+function itemsText(o: OrderData): string {
+    return (o.items || []).filter(i => !isReturnItem(i.variant?.product?.name || i.unmapped_name)).map(i => {
+        const name = i.variant?.product?.name || i.unmapped_name || "منتج";
+        const v = i.variant?.title && i.variant.title !== "Default" ? ` - ${i.variant.title}` : "";
+        const ar = arabicProductLabel(i.variant?.product?.description);
+        return `${name}${v}${ar ? ` (${ar})` : ""} x${Number(i.quantity) || 1}`;
+    }).join(" + ");
+}
+
+function contentsFor(kind: ShipmentKind, items: string, notes: string): string {
+    if (kind === "return") return `استرجاع: ${cellText(notes) || items || "مرتجع"}`.slice(0, 250);
+    if (kind === "exchange") return `استبدال: ${items || cellText(notes)}`.slice(0, 250);
+    return items || "منتجات";
+}
+
+function toRow(o: OrderData, book: AreaBook): Row {
+    const ci = o.customer_info || {};
+    const notes = String(o.notes || "");
+    const names = (o.items || []).map(i => String(i.variant?.product?.name || i.unmapped_name || ""));
+    const { kind, fromText } = kindOf(o.order_type, notes, names);
+    const place = placeOf(ci.governorate || ci.raw_easyorders_gov, ci.address, book);
+    const phones = phonesOf(ci.phone, ci.phone2);
+    const collect = collectAmount(o.total_amount, o.paid_amount, o.payment_status);
+    const fromNotes = returnAmountFromNotes(notes);
+    const items = itemsText(o);
+    let amount = fmt(collect), amountWhy: string | undefined;
+    if (kind === "return") {
+        amount = fromNotes !== null ? fmt(fromNotes) : "";
+        amountWhy = fromNotes !== null ? "المبلغ من الملاحظة: اللي المندوب هيدّيه للعميل" : "اكتب المبلغ: بالسالب لو المندوب هيدّي العميل فلوس";
+    } else if (kind === "exchange") amountWhy = "التحصيل في الاستبدال: اتأكد من الفرق";
+    return {
+        id: o.id, ref: o.id.slice(0, 8), status: String(o.status || ""), include: true,
+        name: cellText(ci.name), address: cellText(ci.address), notes, itemsText: items,
+        contents: contentsFor(kind, items, notes),
+        gov: place.gov, area: place.area, placeCertainty: place.certainty, placeWhy: place.why,
+        phoneRaw: phones.typed, phone: phones.phone || phones.typed, phone2: phones.phone2,
+        phone2Dropped: !!String(ci.phone2 || "").trim() && !egyptMobile(ci.phone2) && !phones.phone2,
+        kind, kindFromText: fromText, amount, amountWhy, collect, fromNotes,
+    };
+}
+
+type Problem = { level: "block" | "check"; text: string };
+function problemsOf(r: Row, book: AreaBook): Problem[] {
+    const p: Problem[] = [];
+    if (!r.gov || !book[r.gov]) p.push({ level: "block", text: "اختار المحافظة" });
+    else if (!r.area || !book[r.gov].includes(r.area)) p.push({ level: "block", text: "اختار المنطقة" });
+    else if (r.placeCertainty === "check" && r.placeWhy) p.push({ level: "check", text: r.placeWhy });
+    if (!egyptMobile(r.phone)) p.push({ level: "block", text: "رقم الموبايل غلط" });
+    else if (r.phoneRaw.replace(/\D/g, "") !== egyptMobile(r.phone)) p.push({ level: "check", text: `الرقم اتظبط من «${r.phoneRaw}»` });
+    if (r.phone2Dropped) p.push({ level: "check", text: "الرقم التاني غلط فاتشال" });
+    const amt = r.amount.trim() === "" ? NaN : Number(r.amount);
+    if (!Number.isFinite(amt)) p.push({ level: "block", text: "اكتب مبلغ التحصيل" });
+    else if (r.kind !== "normal" && r.amountWhy) p.push({ level: "check", text: r.amountWhy });
+    if (r.kindFromText) p.push({ level: "check", text: `اتعرف إنه ${KIND_LABEL[r.kind]} من الملاحظة أو اسم المنتج` });
+    if (!r.name) p.push({ level: "block", text: "مفيش اسم عميل" });
+    if (!r.address) p.push({ level: "check", text: "مفيش عنوان" });
+    if (r.status && r.status.toLowerCase() !== "prepared") p.push({ level: "check", text: `حالته ${r.status}` });
+    return p;
+}
+
+function download(name: string, bytes: Uint8Array) {
+    const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessName, orderIds }: {
+    open: boolean; onOpenChange: (open: boolean) => void; businessId: string; businessName: string; orderIds: string[];
+}) {
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [template, setTemplate] = useState<ArrayBuffer | null>(null);
+    const [book, setBook] = useState<AreaBook>({});
+    const [rows, setRows] = useState<Row[]>([]);
+    const [sender, setSender] = useState("");
+    const [showAll, setShowAll] = useState(false);
+    // A few hundred editable rows at once would freeze the page; more on demand.
+    const [limit, setLimit] = useState(100);
+    const [building, setBuilding] = useState(false);
+    const [files, setFiles] = useState<{ name: string; bytes: Uint8Array; count: number }[]>([]);
+
+    useEffect(() => {
+        if (!open) return;
+        let gone = false;
+        setLoading(true); setError(null); setRows([]); setFiles([]); setShowAll(false); setLimit(100);
+        setSender(safeLocal.get(`telegraph-sender:${businessId}`) || SENDER_DEFAULT[businessId] || businessName);
+        (async () => {
+            try {
+                const res = await fetch(TELEGRAPH_TEMPLATE_URL, { cache: "no-store" });
+                if (!res.ok) throw new Error("قالب تليغراف ماتحمّلش.");
+                const buf = await res.arrayBuffer();
+                const XLSX = await import("xlsx");
+                const wb = XLSX.read(buf, { type: "array" });
+                const areasSheet = wb.Sheets["الأقاليم"];
+                if (!areasSheet) throw new Error("قالب تليغراف مش سليم (مفيش صفحة الأقاليم).");
+                const areaBook = readAreaBook(XLSX.utils.sheet_to_json(areasSheet, { header: 1, defval: "" }) as unknown[][]);
+                const data: OrderData[] = [];
+                for (let i = 0; i < orderIds.length; i += 100) {
+                    const { data: part, error: e } = await supabase.from("orders")
+                        .select("id, status, total_amount, paid_amount, payment_status, notes, order_type, customer_info, items:order_items(quantity, unmapped_name, variant:variants(title, product:products(id, name, description)))")
+                        .eq("business_id", businessId).in("id", orderIds.slice(i, i + 100));
+                    if (e) throw e;
+                    data.push(...((part || []) as unknown as OrderData[]));
+                }
+                const byId = new Map(data.map(o => [o.id, o]));
+                if (gone) return;
+                setTemplate(buf);
+                setBook(areaBook);
+                setRows(orderIds.map(id => byId.get(id)).filter((o): o is OrderData => !!o).map(o => toRow(o, areaBook)));
+            } catch (e) {
+                if (!gone) setError(e instanceof Error ? e.message : "حصلت مشكلة، جرّب تاني.");
+            } finally {
+                if (!gone) setLoading(false);
+            }
+        })();
+        return () => { gone = true; };
+    }, [open, businessId, businessName, orderIds]);
+
+    const govs = useMemo(() => Object.keys(book), [book]);
+    const checked = useMemo(() => rows.map(r => ({ r, problems: problemsOf(r, book) })), [rows, book]);
+    const included = checked.filter(x => x.r.include);
+    const blocked = included.filter(x => x.problems.some(p => p.level === "block"));
+    const toCheck = included.filter(x => !x.problems.some(p => p.level === "block") && x.problems.length > 0);
+    const visible = showAll ? checked : checked.filter(x => x.problems.length > 0 || !x.r.include);
+    const total = included.reduce((s, x) => s + (Number(x.r.amount) || 0), 0);
+    const sizes = chunkSizes(included.length);
+
+    const patch = (id: string, change: Partial<Row>) => setRows(prev => prev.map(r => r.id === id ? { ...r, ...change } : r));
+    const setKind = (r: Row, kind: ShipmentKind) => {
+        const amount = kind === "return" ? (r.fromNotes !== null ? fmt(r.fromNotes) : "") : fmt(r.collect);
+        const amountWhy = kind === "return" ? (r.fromNotes !== null ? "المبلغ من الملاحظة: اللي المندوب هيدّيه للعميل" : "اكتب المبلغ: بالسالب لو المندوب هيدّي العميل فلوس")
+            : kind === "exchange" ? "التحصيل في الاستبدال: اتأكد من الفرق" : undefined;
+        patch(r.id, { kind, kindFromText: false, amount, amountWhy, contents: contentsFor(kind, r.itemsText, r.notes) });
+    };
+
+    const build = async () => {
+        if (!template || blocked.length || !included.length) return;
+        const who = cellText(sender);
+        if (!who) { toast.error("اكتب الراسل الفرعي (كودكم عند تليغراف)."); return; }
+        setBuilding(true);
+        try {
+            safeLocal.set(`telegraph-sender:${businessId}`, who);
+            const sheetRows: SheetRow[] = included.map(({ r }) => ({
+                ref: r.ref, kind: r.kind, name: r.name, gov: r.gov!, area: r.area!, phone: egyptMobile(r.phone)!, phone2: r.phone2,
+                address: r.address, contents: r.contents, amount: Number(r.amount),
+                notes: r.notes.trim() ? `${r.notes} | قابل للكسر` : "قابل للكسر", sender: who,
+            }));
+            const out = await buildTelegraphFiles(template, sheetRows);
+            const day = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
+            const base = `telegraph-${(businessName || "orders").replace(/[\\/:*?"<>|]+/g, "").replace(/\s+/g, "-")}-${day}`;
+            const named = out.map((bytes, i) => ({ name: out.length > 1 ? `${base}-part${i + 1}.xlsx` : `${base}.xlsx`, bytes, count: sizes[i] }));
+            setFiles(named);
+            for (const [i, f] of named.entries()) {
+                if (i) await new Promise(res => setTimeout(res, 700));
+                download(f.name, f.bytes);
+            }
+            toast.success(named.length > 1 ? `اتحمّل ${included.length} أوردر على ${named.length} ملفات` : `اتحمّل شيت فيه ${included.length} أوردر`);
+        } catch (e) {
+            toast.error(e instanceof Error ? e.message : "الشيت ماتعملش، جرّب تاني.");
+        } finally {
+            setBuilding(false);
+        }
+    };
+
+    return (
+        <Dialog open={open} onOpenChange={o => { if (!building) onOpenChange(o); }}>
+            <DialogContent dir="rtl" className="max-h-[94dvh] w-[calc(100vw-1rem)] max-w-6xl overflow-y-auto p-4 sm:p-6">
+                <DialogHeader className="ps-8 text-start">
+                    <DialogTitle className="flex items-center gap-2"><FileSpreadsheet className="h-5 w-5 text-sky-600" />شيت تليغراف</DialogTitle>
+                    <DialogDescription>
+                        كل أوردر بمحافظته ومنطقته من قايمة تليغراف، والمبلغ اللي المندوب هيحصّله (الإجمالي ناقص المدفوع).
+                        راجع اللي متعلّم عليه، والشيت مش هيتحمّل وفيه أوردر ناقصه حاجة.
+                    </DialogDescription>
+                </DialogHeader>
+
+                {loading ? (
+                    <div className="flex h-40 items-center justify-center gap-2 text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" />بيجهّز الأوردرات…</div>
+                ) : error ? (
+                    <p className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</p>
+                ) : (
+                    <div className="space-y-3">
+                        <div className="flex flex-wrap items-end gap-3">
+                            <label className="space-y-1">
+                                <span className="block text-xs font-semibold text-muted-foreground">الراسل الفرعي (كودكم عند تليغراف)</span>
+                                <Input value={sender} onChange={e => setSender(e.target.value)} className="h-9 w-44" dir="ltr" />
+                            </label>
+                            <div className="flex flex-wrap gap-2 text-sm">
+                                <span className="rounded-full bg-emerald-50 px-3 py-1 font-semibold text-emerald-700">{included.length - blocked.length - toCheck.length} تمام</span>
+                                {toCheck.length > 0 && <span className="rounded-full bg-amber-50 px-3 py-1 font-semibold text-amber-800">{toCheck.length} راجعهم</span>}
+                                {blocked.length > 0 && <span className="rounded-full bg-red-50 px-3 py-1 font-semibold text-red-700">{blocked.length} ناقصهم حاجة</span>}
+                                {rows.length - included.length > 0 && <span className="rounded-full bg-muted px-3 py-1 font-semibold text-muted-foreground">{rows.length - included.length} مش في الشيت</span>}
+                            </div>
+                            <Button variant="ghost" size="sm" className="ms-auto" onClick={() => setShowAll(v => !v)}>
+                                {showAll ? "اعرض اللي محتاج مراجعة بس" : `اعرض كل الأوردرات (${rows.length})`}
+                            </Button>
+                        </div>
+                        {rows.length < orderIds.length && (
+                            <p className="text-sm text-amber-700">{orderIds.length - rows.length} من الأوردرات المختارة مالقيتهاش.</p>
+                        )}
+
+                        {visible.length === 0 ? (
+                            <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-800">
+                                <CheckCircle2 className="h-5 w-5" />كل الأوردرات اتحددت محافظتها ومنطقتها ورقمها ومبلغها من غير ما تحتاج مراجعة.
+                            </div>
+                        ) : (
+                            <div className="divide-y rounded-lg border">
+                                {visible.slice(0, limit).map(({ r, problems }) => {
+                                    const block = problems.some(p => p.level === "block");
+                                    return (
+                                        <div key={r.id} className={cn("space-y-2 p-3", !r.include ? "opacity-50" : block ? "bg-red-50/60 dark:bg-red-950/20" : problems.length ? "bg-amber-50/50 dark:bg-amber-950/20" : "")}>
+                                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                                <Checkbox checked={r.include} onCheckedChange={v => patch(r.id, { include: !!v })} aria-label="في الشيت" />
+                                                <span className="font-mono text-sm font-bold" dir="ltr">{r.ref}</span>
+                                                <span className="font-semibold">{r.name || "—"}</span>
+                                                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={r.address}>{r.address}</span>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <Select value={r.gov ?? undefined} onValueChange={g => patch(r.id, { gov: g, area: book[g]?.length === 1 ? book[g][0] : null, placeCertainty: "sure", placeWhy: undefined })} dir="rtl">
+                                                    <SelectTrigger className={cn("h-9 w-36", !r.gov && "border-red-400")}><SelectValue placeholder="المحافظة" /></SelectTrigger>
+                                                    <SelectContent>{govs.map(g => <SelectItem key={g} value={g}>{g}</SelectItem>)}</SelectContent>
+                                                </Select>
+                                                <AreaPicker areas={r.gov ? book[r.gov] || [] : []} value={r.area} disabled={!r.gov}
+                                                    invalid={!r.area} onChange={a => patch(r.id, { area: a, placeCertainty: "sure", placeWhy: undefined })} />
+                                                <Input value={r.phone} onChange={e => patch(r.id, { phone: e.target.value, phoneRaw: e.target.value })} dir="ltr"
+                                                    className={cn("h-9 w-36 font-mono", !egyptMobile(r.phone) && "border-red-400 text-red-700")} aria-label="الموبايل" />
+                                                <Select value={r.kind} onValueChange={k => setKind(r, k as ShipmentKind)} dir="rtl">
+                                                    <SelectTrigger className="h-9 w-28"><SelectValue /></SelectTrigger>
+                                                    <SelectContent>{(["normal", "exchange", "return"] as ShipmentKind[]).map(k => <SelectItem key={k} value={k}>{KIND_LABEL[k]}</SelectItem>)}</SelectContent>
+                                                </Select>
+                                                <label className="flex items-center gap-1.5 text-sm">
+                                                    <span className="text-muted-foreground">التحصيل</span>
+                                                    <Input value={r.amount} onChange={e => patch(r.id, { amount: e.target.value.replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660)) })} inputMode="decimal" dir="ltr"
+                                                        className={cn("h-9 w-24 font-mono", !Number.isFinite(r.amount.trim() === "" ? NaN : Number(r.amount)) && "border-red-400")} />
+                                                </label>
+                                            </div>
+                                            {r.kind === "return" && r.notes.trim() && (
+                                                <p className="rounded bg-background/80 px-2 py-1 text-xs text-muted-foreground">الملاحظة: {cellText(r.notes)}</p>
+                                            )}
+                                            {problems.length > 0 && (
+                                                <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                                                    {problems.map((p, i) => (
+                                                        <li key={i} className={cn("flex items-center gap-1", p.level === "block" ? "font-semibold text-red-700" : "text-amber-800 dark:text-amber-300")}>
+                                                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />{p.text}
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {visible.length > limit && (
+                            <Button variant="outline" className="w-full" onClick={() => setLimit(l => l + 100)}>
+                                اعرض {Math.min(100, visible.length - limit)} كمان (فاضل {visible.length - limit})
+                            </Button>
+                        )}
+
+                        {files.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm dark:bg-sky-950/30">
+                                <span className="font-semibold">لو ملف ماتحمّلش:</span>
+                                {files.map(f => (
+                                    <Button key={f.name} size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => download(f.name, f.bytes)}>
+                                        <Download className="h-3.5 w-3.5" />{f.name.endsWith(".xlsx") && files.length > 1 ? `الملف ${files.indexOf(f) + 1} (${f.count})` : `الشيت (${f.count})`}
+                                    </Button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                <DialogFooter className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-sm text-muted-foreground">
+                        {included.length} أوردر، التحصيل {fmt(Math.round(total * 100) / 100)} جنيه
+                        {sizes.length > 1 && <> · هيتقسم على {sizes.length} ملفات ({sizes.join(" + ")})</>}
+                    </p>
+                    <Button onClick={build} disabled={loading || !!error || building || blocked.length > 0 || included.length === 0} className="min-w-40 gap-2">
+                        {building ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                        {blocked.length > 0 ? `كمّل ${blocked.length} أوردر الأول` : "حمّل الشيت"}
+                    </Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+function AreaPicker({ areas, value, onChange, disabled, invalid }: {
+    areas: string[]; value: string | null; onChange: (a: string) => void; disabled?: boolean; invalid?: boolean;
+}) {
+    const [open, setOpen] = useState(false);
+    return (
+        <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+                <Button variant="outline" role="combobox" aria-expanded={open} disabled={disabled}
+                    className={cn("h-9 w-44 justify-between gap-2 px-2 text-sm font-normal", invalid && "border-red-400 text-red-700")}>
+                    <span className="truncate">{value ?? "اختار المنطقة"}</span>
+                    <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
+                </Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-64 p-0" align="start" dir="rtl">
+                <Command filter={(itemValue, search) => (itemValue.includes(norm(search)) ? 1 : 0)}>
+                    <CommandInput placeholder="دوّر على المنطقة…" />
+                    <CommandList>
+                        <CommandEmpty>مفيش منطقة بالاسم ده</CommandEmpty>
+                        <CommandGroup>
+                            {areas.map(a => (
+                                <CommandItem key={a} value={`${norm(a)} #${a}`} onSelect={() => { onChange(a); setOpen(false); }}>
+                                    <span className="truncate">{a}</span>
+                                    {value === a && <Check className="ms-auto h-4 w-4" />}
+                                </CommandItem>
+                            ))}
+                        </CommandGroup>
+                    </CommandList>
+                </Command>
+            </PopoverContent>
+        </Popover>
+    );
+}
