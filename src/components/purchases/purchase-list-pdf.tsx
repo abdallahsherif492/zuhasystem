@@ -7,7 +7,8 @@ import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { COVER_OPTIONS, HISTORY_DAYS, OPEN_STATUSES, purchaseLines, type CatalogVariant, type PurchaseLine } from "@/lib/purchases/purchase-list";
+import { COVER_OPTIONS, HISTORY_DAYS, purchaseLines, type PurchaseLine } from "@/lib/purchases/purchase-list";
+import { loadPurchaseData as loadData, type PurchaseData as Loaded } from "@/lib/purchases/purchase-data";
 
 /**
  * «قائمة المشتريات PDF»: what to buy so the stock covers the next 3, 5 or 7
@@ -24,51 +25,6 @@ const FIRST_PAGE = 3, PER_PAGE = 4;
 const FONT = `Tahoma, "Segoe UI", "Geeza Pro", "Noto Naskh Arabic", Arial, sans-serif`;
 const num = (n: number) => Math.round(n).toLocaleString("en-US");
 const money = (n: number) => `${num(n)} ج.م`;
-
-type Loaded = { variants: CatalogVariant[]; sold: Map<string, number>; open: Map<string, number>; orders: number };
-
-async function loadData(businessId: string): Promise<Loaded> {
-    const variants: CatalogVariant[] = [];
-    for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabase.from("variants")
-            .select("id, sku, title, cost_price, stock_qty, track_inventory, archived, product:products(id, name, description, image_url, archived)")
-            .eq("business_id", businessId).range(from, from + 999);
-        if (error) throw error;
-        variants.push(...((data || []) as unknown as CatalogVariant[]));
-        if (!data || data.length < 1000) break;
-    }
-    const since = new Date(Date.now() - HISTORY_DAYS * 86_400_000).toISOString();
-    const ids: string[] = [];
-    for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabase.from("orders").select("id").eq("business_id", businessId)
-            .gte("created_at", since).not("status", "in", "(Cancelled,Unavailable,cancelled,unavailable)").range(from, from + 999);
-        if (error) throw error;
-        ids.push(...(data || []).map(o => o.id));
-        if (!data || data.length < 1000) break;
-    }
-    const sold = new Map<string, number>();
-    for (let i = 0; i < ids.length; i += 200) {
-        const { data, error } = await supabase.from("order_items").select("variant_id, quantity").in("order_id", ids.slice(i, i + 200));
-        if (error) throw error;
-        for (const it of data || []) if (it.variant_id) sold.set(it.variant_id, (sold.get(it.variant_id) || 0) + (Number(it.quantity) || 1));
-    }
-    // Pieces in orders still to be filled (Pending, Processing), whenever placed.
-    const openIds: string[] = [];
-    for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabase.from("orders").select("id").eq("business_id", businessId)
-            .in("status", OPEN_STATUSES).range(from, from + 999);
-        if (error) throw error;
-        openIds.push(...(data || []).map(o => o.id));
-        if (!data || data.length < 1000) break;
-    }
-    const open = new Map<string, number>();
-    for (let i = 0; i < openIds.length; i += 200) {
-        const { data, error } = await supabase.from("order_items").select("variant_id, quantity").in("order_id", openIds.slice(i, i + 200));
-        if (error) throw error;
-        for (const it of data || []) if (it.variant_id) open.set(it.variant_id, (open.get(it.variant_id) || 0) + (Number(it.quantity) || 1));
-    }
-    return { variants, sold, open, orders: ids.length };
-}
 
 /** A small JPEG of the picture, or null when it cannot be had. */
 async function thumbnail(url: string, size = 600): Promise<string | null> {
@@ -125,17 +81,11 @@ async function pool<T>(items: T[], n: number, work: (item: T) => Promise<void>) 
     }));
 }
 
-type Page = { first: boolean; section: "buy" | "untracked"; title?: string; lines: PurchaseLine[] };
+type Page = { first: boolean; lines: PurchaseLine[] };
 
-function paginate(toBuy: PurchaseLine[], untracked: PurchaseLine[]): Page[] {
-    const pages: Page[] = [];
-    let i = 0;
-    pages.push({ first: true, section: "buy", lines: toBuy.slice(0, FIRST_PAGE) });
-    i = FIRST_PAGE;
-    while (i < toBuy.length) { pages.push({ first: false, section: "buy", lines: toBuy.slice(i, i + PER_PAGE) }); i += PER_PAGE; }
-    for (let j = 0; j < untracked.length; j += PER_PAGE - 1) {
-        pages.push({ first: false, section: "untracked", title: j === 0 ? "منتجات مخزونها مش متسجل في السيستم" : undefined, lines: untracked.slice(j, j + PER_PAGE - 1) });
-    }
+function paginate(toBuy: PurchaseLine[]): Page[] {
+    const pages: Page[] = [{ first: true, lines: toBuy.slice(0, FIRST_PAGE) }];
+    for (let i = FIRST_PAGE; i < toBuy.length; i += PER_PAGE) pages.push({ first: false, lines: toBuy.slice(i, i + PER_PAGE) });
     return pages;
 }
 
@@ -161,7 +111,7 @@ export function PurchaseListPdf({ businessId, businessName }: { businessId: stri
     }, [open, businessId]);
 
     const lists = useMemo(() => (data ? purchaseLines(data.variants, data.sold, data.open, days) : null), [data, days]);
-    const pages = useMemo(() => (lists ? paginate(lists.toBuy, lists.untracked) : []), [lists]);
+    const pages = useMemo(() => (lists ? paginate(lists.toBuy) : []), [lists]);
     const totals = useMemo(() => ({
         items: lists?.toBuy.length || 0,
         pieces: lists?.toBuy.reduce((s, l) => s + l.buy, 0) || 0,
@@ -173,7 +123,7 @@ export function PurchaseListPdf({ businessId, businessName }: { businessId: stri
 
     const makePdf = async (mode: "print" | "download") => {
         if (!lists) return;
-        const all = [...lists.toBuy, ...lists.untracked];
+        const all = lists.toBuy;
         if (!all.length) { toast.info("مفيش حاجة محتاجة تتشرى للأيام دي."); return; }
         try {
             // Pictures: the catalogue's, else the store's.
@@ -262,11 +212,6 @@ export function PurchaseListPdf({ businessId, businessName }: { businessId: stri
                                 <div className="rounded-lg bg-muted/60 p-3"><p className="text-2xl font-black tabular-nums">{totals.items}</p><p className="text-xs text-muted-foreground">صنف ناقص</p></div>
                                 <div className="rounded-lg bg-muted/60 p-3"><p className="text-2xl font-black tabular-nums">{num(totals.pieces)}</p><p className="text-xs text-muted-foreground">قطعة مقترحة (المطلوب {num(totals.required)})</p></div>
                                 <div className="rounded-lg bg-muted/60 p-3"><p className="text-xl font-black tabular-nums">{num(totals.cost)}</p><p className="text-xs text-muted-foreground">جنيه تكلفة المقترح</p></div>
-                                {lists.untracked.length > 0 && (
-                                    <p className="col-span-3 text-start text-xs text-muted-foreground">
-                                        و{lists.untracked.length} منتج بيتباع ومخزونه مش متسجل في السيستم: هيبقوا في آخر الملف بالكمية المتوقع بيعها، راجع الرف.
-                                    </p>
-                                )}
                             </div>
                         )}
                         {busy && <p className="flex items-center gap-2 text-sm font-medium text-primary"><Loader2 className="h-4 w-4 animate-spin" />{busy}</p>}
@@ -283,7 +228,7 @@ export function PurchaseListPdf({ businessId, businessName }: { businessId: stri
                         <div aria-hidden style={{ position: "fixed", top: 0, left: -20000, pointerEvents: "none" }} ref={pagesRef}>
                             {pages.map((p, i) => (
                                 <PdfPage key={i} page={p} index={i} count={pages.length} days={days} pics={pics}
-                                    businessName={businessName} today={today} totals={totals} untrackedCount={lists.untracked.length} />
+                                    businessName={businessName} today={today} totals={totals} />
                             ))}
                         </div>
                     )}
@@ -298,11 +243,10 @@ const C = { ink: "#111827", soft: "#6b7280", line: "#e5e7eb", brand: "#0f766e", 
 /** Pieces the coming days need, before what is on the shelf. */
 const requiredOf = (l: PurchaseLine) => l.required;
 
-function PdfPage({ page, index, count, days, pics, businessName, today, totals, untrackedCount }: {
+function PdfPage({ page, index, count, days, pics, businessName, today, totals }: {
     page: Page; index: number; count: number; days: number; pics: Record<string, string | null>;
-    businessName: string; today: string; totals: { items: number; pieces: number; cost: number; required: number; requiredCost: number }; untrackedCount: number;
+    businessName: string; today: string; totals: { items: number; pieces: number; cost: number; required: number; requiredCost: number };
 }) {
-    const untracked = page.section === "untracked";
     return (
         <div data-pdf-page dir="rtl" style={{ width: PAGE_W, height: PAGE_H, background: "#fff", color: C.ink, fontFamily: FONT, padding: "30px 34px 22px", boxSizing: "border-box", display: "flex", flexDirection: "column", marginBottom: 8 }}>
             {page.first ? (
@@ -322,17 +266,10 @@ function PdfPage({ page, index, count, days, pics, businessName, today, totals, 
                             </div>
                         ))}
                     </div>
-                    {untrackedCount > 0 && <div style={{ fontSize: 12, color: C.warn, marginTop: 8 }}>+ {untrackedCount} منتج مخزونه مش متسجل في السيستم، في آخر الملف.</div>}
                 </div>
             ) : (
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: C.soft, borderBottom: `1px solid ${C.line}`, paddingBottom: 8, marginBottom: 10 }}>
                     <span>قائمة المشتريات · {businessName}</span><span>{today} · {days} أيام</span>
-                </div>
-            )}
-            {page.title && (
-                <div style={{ background: C.warnTint, border: `1px solid #fcd34d`, borderRadius: 10, padding: "8px 14px", marginBottom: 10 }}>
-                    <div style={{ fontSize: 17, fontWeight: 800, color: C.warn }}>{page.title}</div>
-                    <div style={{ fontSize: 12, color: C.soft, marginTop: 2 }}>مش معروف عندنا كام قطعة منها على الرف، فالمقترح محسوب على إن الرف فاضي. راجع الرف واشتري الفرق.</div>
                 </div>
             )}
             <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
@@ -371,8 +308,8 @@ function LineRow({ l, pic }: { l: PurchaseLine; pic: string | null }) {
                     {box("المطلوب", required, required * l.cost, true)}
                     <div style={{ textAlign: "center", flex: 0.85, borderRadius: 10, padding: "10px 6px", border: "2px solid #9ca3af", background: "#f3f4f6" }}>
                         <div style={{ fontSize: 13, fontWeight: 800 }}>في المخزن</div>
-                        <div style={{ fontSize: 30, fontWeight: 900, lineHeight: 1.15 }}>{l.tracked ? num(l.stock) : "؟"}</div>
-                        <div style={{ fontSize: 12, fontWeight: 700 }}>{l.tracked ? "قطعة" : "مش متسجل"}</div>
+                        <div style={{ fontSize: 30, fontWeight: 900, lineHeight: 1.15 }}>{num(l.stock)}</div>
+                        <div style={{ fontSize: 12, fontWeight: 700 }}>قطعة</div>
                     </div>
                     {box("المقترح نشتريه", l.buy, l.lineCost, false)}
                     <div style={{ textAlign: "center", flex: 1, borderRadius: 10, padding: "10px 6px", border: "2px dashed #4b5563" }}>

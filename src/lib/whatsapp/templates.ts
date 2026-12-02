@@ -109,6 +109,20 @@ export const TEMPLATES: TemplateDef[] = [
         example: ["تيليغراف", "123456789", "24B4EF7B", "ساره — 01012345678 — الجيزة", "⛔ العميل مش عايز الشحنة: برجاء إيقاف أي محاولات عليها ورجوعها مرتجع بسرعة.", "«مش عايزه» ← «مش هكون موجودة الأسبوع ده»"],
     },
     {
+        // To a moderator on shift when work piles up, at most a few times a day (lib/whatsapp/workload-alerts.ts).
+        name: "team_workload_alert", purpose: "للمودريتور: الشغل متأخر (أوردرات مستنية تأكيد، رسايل مستنية رد)، بحد أقصى كام مرة في اليوم",
+        body: "🔔 *تنبيه شغل يا {{1}}*\n\nفيه شغل متأخر محتاج يتعمل دلوقتي:\n{{2}}\n\nبرجاء البدء فيه على طول 🙏",
+        example: ["مريم", "📞 18 أوردر مستنيين تأكيد من أكتر من ساعتين، أقدمهم من 7 ساعات — 💬 9 عملاء كاتبين على الواتساب ومستنيين رد"],
+    },
+    {
+        // To the owners when products from the suppliers' channels passed Zuha's rules and the 24-hour window
+        // is closed: «ابعتهم» opens it, and the products' pictures and messages follow free (lib/whatsapp/supplier-feed.ts).
+        name: "supplier_feed_ready", purpose: "لأصحاب المتجر: منتجات جديدة من قنوات الموردين عدّت على قواعد زُهى، «ابعتهم» عشان توصل بالصور",
+        body: "أهلاً يا {{1}} 👋\nفيه {{2}} منتج جديد من قنوات الموردين عدّوا على قواعد زُهى.\nدوس «ابعتهم» علشان يوصلوك هنا بالصور والتسعير.",
+        example: ["عبدالله", "4"],
+        buttons: ["ابعتهم"],
+    },
+    {
         name: "confirmation_reminder_v2", purpose: "تذكير بالتأكيد: بصور المنتجات والمبلغ، وإن الطلب هيتلغي لو ماتأكدش",
         body: REMINDER_V2_BODY,
         example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655"],

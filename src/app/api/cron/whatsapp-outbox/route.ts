@@ -1,3 +1,4 @@
+import { sendSupplierFeeds, type FeedResult } from "@/lib/whatsapp/supplier-feed";
 import { NextResponse } from "next/server";
 import { resolveCronCaller } from "../auto-sync/cron-auth";
 import { admin } from "@/lib/whatsapp/server";
@@ -6,6 +7,7 @@ import { runTimedFlows } from "@/lib/whatsapp/flows";
 import { answerMissedTaps } from "@/lib/whatsapp/upsell";
 import { cancelSilentLastChance } from "@/lib/whatsapp/silent-cancel";
 import { sendDueShiftStarts } from "@/lib/whatsapp/team-alerts";
+import { sendWorkloadAlerts, type WorkloadResult } from "@/lib/whatsapp/workload-alerts";
 import { warmProductPictures } from "@/lib/whatsapp/media-cache";
 
 /**
@@ -33,10 +35,16 @@ export async function GET(request: Request) {
     // The day's «جاهز» message to the shipping team whose shift just started.
     let starts: string[] = [];
     try { starts = await sendDueShiftStarts(); } catch (e) { console.error("whatsapp team starts", e); }
+    // «تنبيهات ضغط الشغل»: late work, to the moderators on shift, a few times a day at most.
+    let workload: WorkloadResult[] = [];
+    try { workload = await sendWorkloadAlerts(); } catch (e) { console.error("whatsapp workload alerts", e); }
     // New products' pictures (and ones near Meta's 30 days) uploaded ahead, a few an hour.
     let warmed = 0;
     try { warmed = await warmProductPictures(8); } catch (e) { console.error("whatsapp media warm-up", e); }
-    return NextResponse.json({ ...r, taps, silent, starts, warmed }, { status: r.ok ? 200 : 500 });
+    // «منتجات الموردين» left from a run (a closed window, or Meta refusing): sent when they can be.
+    let feed: FeedResult[] = [];
+    try { feed = await sendSupplierFeeds(); } catch (e) { console.error("whatsapp supplier feed", e); }
+    return NextResponse.json({ ...r, taps, silent, starts, workload, warmed, feed }, { status: r.ok ? 200 : 500 });
 }
 
 export async function POST(request: Request) {
@@ -44,6 +52,9 @@ export async function POST(request: Request) {
     if (!key) return NextResponse.json({ error: "no key" }, { status: 401 });
     const { data } = await admin.from("app_hooks").select("secret").eq("name", "whatsapp_outbox").maybeSingle();
     if (!data?.secret || data.secret !== key) return NextResponse.json({ error: "bad key" }, { status: 401 });
+    // The supplier products' task finished a run (supplier_feed insert, 20261207).
+    const body = await request.json().catch(() => null) as { supplier_feed?: boolean } | null;
+    if (body?.supplier_feed) return NextResponse.json({ feed: await sendSupplierFeeds() });
     const r = await processOutbox();
     return NextResponse.json(r, { status: r.ok ? 200 : 500 });
 }

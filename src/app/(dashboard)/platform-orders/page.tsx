@@ -34,6 +34,7 @@ import { ClaimBadge, FlowActions, FlowInstruction, HeadsUp, QueueTabs, type Head
 import { DUE_STATES, WAITING_STATUSES, byDue, claimedByOther, isMine, nextTryToast, queueStateOf, shortName, stepOf, whatsappFromOther, type QueueState } from "@/lib/orders/confirm-queue";
 
 import { deliveryRateOf } from "@/lib/easyorders-delivery-rate";
+import { byCallPriority } from "@/lib/orders/call-priority";
 import { fetchDeliveryRatesAction } from "./delivery-rate-actions";
 import { MISSED_ORDERS_IN_QUEUE, MissedOrderNote } from "@/components/orders/missed-order";
 import { OrderSummary, egp } from "@/components/orders/order-summary";
@@ -1056,14 +1057,15 @@ function PlatformOrdersContent() {
     const byState = useMemo(() => {
         const m: Record<QueueTab, Order[]> = { call: [], new: [], whatsapp: [], last: [], scheduled: [] };
         for (const o of narrowed) m[tabOf(o, now)].push(o);
-        m.call.sort(byDue);
+        // «للاتصال»: the likeliest to end collected first: newer (a customer who ordered a
+        // little while ago still remembers it and answers) and well rated by EasyOrders
+        // (receives their parcels); lib/orders/call-priority.ts. New orders: the one that came in last first.
+        m.call.sort(byCallPriority(now));
+        m.new.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
         // The other lists: whoever has waited longest first. A WhatsApp sent
         // from my phone comes back to me first: only I can see whether they replied.
         const sentByMe = (o: Order) => (o.whatsapp_sent_at && !whatsappFromOther(o, me) ? 1 : 0);
         const mineFirst = (a: Order, b: Order) => sentByMe(b) - sentByMe(a) || byDue(a, b);
-        // New orders: the one that just came in first. A customer who ordered
-        // a minute ago still remembers it and answers; the older ones follow.
-        m.new.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
         m.whatsapp.sort(mineFirst);
         m.last.sort(mineFirst);
         m.scheduled.sort(byDue);
@@ -1175,8 +1177,8 @@ function PlatformOrdersContent() {
     };
 
     /**
-     * The next order to call: the one that has waited longest among those
-     * due now and not held by someone else. It is claimed on the server
+     * The next order to call: the first in the lists, in their order, among
+     * those due now and not held by someone else. It is claimed on the server
      * first, so two moderators pressing at once get different orders.
      */
     const nextUp = (["call", ...DUE_STATES] as QueueTab[]).flatMap(k => byState[k]).filter(o => o.id !== focusId && !claimedByOther(o, me, now) && !inFlight.current.has(o.id));

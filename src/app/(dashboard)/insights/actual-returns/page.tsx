@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { supabase, fetchAll } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { formatCurrency } from "@/lib/utils";
@@ -9,8 +9,11 @@ import { cairoDate, cairoDayStart, nextDay } from "@/lib/cairo-day";
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Loader2, DollarSign, ArrowDownRight, ArrowUpRight, Percent, Package, Wallet, TrendingDown, Truck, AlertTriangle } from "lucide-react";
-import { DateRangePicker } from "@/components/date-range-picker";
 import { MonthlyPerformance } from "@/components/insights/monthly-performance";
+import { MonthForecastView, monthLabel } from "@/components/insights/month-forecast-view";
+import { addMonths, monthBounds } from "@/lib/insights/month-forecast";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
     BarChart,
     Bar,
@@ -29,9 +32,38 @@ import { Suspense } from "react";
 
 const COLORS = ['#10b981', '#ef4444', '#f59e0b', '#3b82f6', '#8b5cf6'];
 
+/** The month in the address (?month=2026-11), else this month. */
+function useMonth(): string {
+    const m = useSearchParams().get("month");
+    return m && /^\d{4}-\d{2}$/.test(m) ? m : cairoDate().slice(0, 7);
+}
+
+/** This month, last month, then each month back two years. */
+function MonthPicker() {
+    const router = useRouter();
+    const params = useSearchParams();
+    const month = useMonth();
+    const now = cairoDate().slice(0, 7);
+    const months = Array.from({ length: 24 }, (_, i) => addMonths(now, -i));
+    return (
+        <Select value={month} onValueChange={v => {
+            const q = new URLSearchParams(params.toString());
+            q.delete("from"); q.delete("to"); q.set("month", v);
+            router.replace(`?${q.toString()}`, { scroll: false });
+        }}>
+            <SelectTrigger className="h-11 w-60" dir="rtl"><SelectValue /></SelectTrigger>
+            <SelectContent dir="rtl">
+                {months.map((m, i) => (
+                    <SelectItem key={m} value={m}>{monthLabel(m)}{i === 0 ? " (الشهر ده)" : i === 1 ? " (اللي فات)" : ""}</SelectItem>
+                ))}
+            </SelectContent>
+        </Select>
+    );
+}
+
 function ActualReturnsContent() {
     const { activeBusiness } = useBusiness();
-    const searchParams = useSearchParams();
+    const month = useMonth();
     const [loading, setLoading] = useState(true);
 
     const [metrics, setMetrics] = useState({
@@ -49,23 +81,20 @@ function ActualReturnsContent() {
 
     const [dailyData, setDailyData] = useState<any[]>([]);
 
-    const fromDate = searchParams.get('from');
-    const toDate = searchParams.get('to');
-
     useEffect(() => {
         fetchActualReturns();
-    }, [fromDate, toDate, activeBusiness]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [month, activeBusiness]);
 
     async function fetchActualReturns() {
         setLoading(true);
         try {
-            // Whole Cairo days, the last one included. The picker sends
-            // yyyy-MM-dd; compared with created_at as it was, "to" meant UTC
-            // midnight at the start of the last day, so that day's orders
-            // were all left out, and the first day started at 3am.
+            // The month in whole Cairo days, up to today when it is this month.
             const today = cairoDate();
-            const fromDay = fromDate || `${today.slice(0, 8)}01`;
-            const toDay = toDate || today;
+            const { first, nextFirst } = monthBounds(month);
+            const lastDay = new Date(Date.parse(`${nextFirst}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+            const fromDay = first;
+            const toDay = lastDay < today ? lastDay : today;
             const start = cairoDayStart(fromDay);
             const endExclusive = cairoDayStart(nextDay(toDay));
 
@@ -434,18 +463,34 @@ function ActualReturnsContent() {
     );
 }
 
+function ForecastTab() {
+    const { activeBusiness } = useBusiness();
+    const month = useMonth();
+    return activeBusiness ? <MonthForecastView key={`${activeBusiness.id}:${month}`} businessId={activeBusiness.id} month={month} /> : null;
+}
+
 export default function ActualReturnsPage() {
     return (
         <Suspense fallback={<div className="flex justify-center p-20"><Loader2 className="h-8 w-8 animate-spin" /></div>}>
-            <div className="space-y-8">
+            <div className="space-y-6">
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
                     <h1 className="text-3xl font-bold tracking-tight">Actual Returns</h1>
-                    <DateRangePicker />
+                    <MonthPicker />
                 </div>
-                <ActualReturnsContent />
-
-                {/* Its own year, not the range picker's — see the component. */}
-                <MonthlyPerformance />
+                <Tabs defaultValue="result" className="space-y-6">
+                    <TabsList dir="rtl">
+                        <TabsTrigger value="result">النتيجة</TabsTrigger>
+                        <TabsTrigger value="forecast">التوقّع</TabsTrigger>
+                    </TabsList>
+                    <TabsContent value="result" className="space-y-8">
+                        <ActualReturnsContent />
+                        {/* Its own year, not the month picker's — see the component. */}
+                        <MonthlyPerformance />
+                    </TabsContent>
+                    <TabsContent value="forecast">
+                        <ForecastTab />
+                    </TabsContent>
+                </Tabs>
             </div>
         </Suspense>
     );

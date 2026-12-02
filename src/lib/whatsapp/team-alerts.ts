@@ -47,12 +47,12 @@ function requestFor(kind: "hold" | "returning", buttons: { text: string; at: num
     return "💬 العميل ردّ على رسالة المتابعة (ردوده تحت): برجاء المتابعة معاه.";
 }
 
-const minutesOf = (t: string | null | undefined) => {
+export const minutesOf = (t: string | null | undefined) => {
     const [h, m] = String(t || "").split(":").map(Number);
     return Number.isFinite(h) ? h * 60 + (m || 0) : null;
 };
 /** Whether now (Cairo) is inside the shift, which may run past midnight. */
-function onShift(start: string | null, end: string | null, weekend: string[] | null, now = new Date()): boolean {
+export function onShift(start: string | null, end: string | null, weekend: string[] | null, now = new Date()): boolean {
     const s = minutesOf(start), e = minutesOf(end);
     if (s === null || e === null) return false;
     const minute = Number(cairo(now, { hour: "numeric", hour12: false })) % 24 * 60 + Number(cairo(now, { minute: "numeric" }));

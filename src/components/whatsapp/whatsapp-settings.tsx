@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Ban, Bot, FileText, Gift, Megaphone, Send, Truck, Zap } from "lucide-react";
+import { Ban, Bot, FileText, Gift, Megaphone, Receipt, Send, Store, Truck, Zap } from "lucide-react";
 import { BlockedList } from "@/components/whatsapp/blocked-list";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WhatsAppBulkSend } from "@/components/whatsapp/bulk-send";
@@ -19,6 +19,9 @@ import { CASES, type MessageCase } from "@/lib/whatsapp/template-fields";
 import { UpsellSettings } from "@/components/whatsapp/upsell-settings";
 import { OfferResults } from "@/components/whatsapp/offer-results";
 import { TeamAlertsSettings } from "@/components/whatsapp/team-alerts-settings";
+import { WorkloadAlertsSettings } from "@/components/whatsapp/workload-alerts-settings";
+import { WhatsAppCost } from "@/components/whatsapp/whatsapp-cost";
+import { SupplierFeedSettings } from "@/components/whatsapp/supplier-feed-settings";
 import { OrderCampaign } from "@/components/whatsapp/order-campaign";
 import { CONFIRM_TEMPLATES, ORDER_EVENTS, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 
@@ -40,7 +43,7 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
         { key: "flows", label: "الأتمتة", icon: Zap },
         { key: "offers", label: "العروض والنتايج", icon: Gift },
         { key: "team", label: "فريق الشحن", icon: Truck },
-        ...(manager ? [{ key: "campaign", label: "ابعت لأوردرات", icon: Megaphone }, { key: "bulk", label: "إرسال للقديم", icon: Send }] : []),
+        ...(manager ? [{ key: "campaign", label: "ابعت لأوردرات", icon: Megaphone }, { key: "bulk", label: "إرسال للقديم", icon: Send }, { key: "cost", label: "التكلفة", icon: Receipt }, { key: "suppliers", label: "الموردين", icon: Store }] : []),
         ...(owner ? [{ key: "blocked", label: "المتبلّكين", icon: Ban }] : []),
     ];
     const [tab, setTab] = useState(() => {
@@ -236,7 +239,11 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
             )}
             </TabsContent>
 
-            <TabsContent value="team" className="mt-0">
+            <TabsContent value="team" className="mt-0 space-y-4">
+                {settings && (
+                    <WorkloadAlertsSettings businessId={businessId} value={settings.workload_alerts} team={settings.team_alerts} manager={manager} saving={saving}
+                        onChange={workload_alerts => set({ workload_alerts })} onSave={save} />
+                )}
                 {settings && (
                     <TeamAlertsSettings businessId={businessId} value={settings.team_alerts} manager={manager} saving={saving}
                         onChange={team_alerts => set({ team_alerts })} onSave={save} />
@@ -258,6 +265,19 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
             {manager && (
                 <TabsContent value="bulk" className="mt-0">
                     <WhatsAppBulkSend businessId={businessId} />
+                </TabsContent>
+            )}
+
+            {manager && (
+                <TabsContent value="cost" className="mt-0">
+                    <WhatsAppCost businessId={businessId} />
+                </TabsContent>
+            )}
+
+            {manager && settings && (
+                <TabsContent value="suppliers" className="mt-0">
+                    <SupplierFeedSettings businessId={businessId} value={settings.supplier_feed} manager={manager} saving={saving}
+                        onChange={supplier_feed => set({ supplier_feed })} onSave={save} />
                 </TabsContent>
             )}
         </Tabs>

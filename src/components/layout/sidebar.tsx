@@ -229,6 +229,7 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
                         { title: t("Platform Orders"), href: "/insights/platform-orders", icon: Globe },
                         { title: t("Revenues"), href: "/insights/revenues", icon: DollarSign },
                         { title: t("Actual Returns"), href: "/insights/actual-returns", icon: DollarSign },
+                        { title: t("Monthly Plan"), href: "/insights/planner", icon: Target },
                         { title: t("Cancellations"), href: "/insights/cancellations", icon: XCircle },
                         { title: t("Expenses"), href: "/insights/expenses", icon: Banknote },
                         { title: t("Channels"), href: "/insights/channel-analytics", icon: PieChart },

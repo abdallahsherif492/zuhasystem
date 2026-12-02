@@ -32,6 +32,23 @@ export interface WhatsAppSettings {
     case_templates: Partial<Record<MessageCase, string>>;
     /** «فريق الشحن»: a customer's answers to a shipping message go to a moderator on shift, ready to forward to the courier (lib/whatsapp/team-alerts.ts). */
     team_alerts: { enabled: boolean; members: TeamMember[] };
+    /** «تنبيهات ضغط الشغل»: a few WhatsApp messages a day to the moderators on shift when work piles up (lib/whatsapp/workload-alerts.ts). */
+    workload_alerts: WorkloadAlerts;
+    /** «منتجات الموردين»: new products from the suppliers' Telegram channels that pass Zuha's rules, to these numbers (lib/whatsapp/supplier-feed.ts). */
+    supplier_feed: { enabled: boolean; members: { name: string; phone: string }[] };
+}
+
+export interface WorkloadAlerts {
+    enabled: boolean;
+    /** At most this many a day, and this many hours apart at least. */
+    max_per_day: number;
+    gap_hours: number;
+    /** Waiting orders older than this many hours, due a call: late. Sent when at least `min_late` are. */
+    late_hours: number;
+    min_late: number;
+    /** Customers who wrote last and got no answer for this many minutes. Sent when at least `min_unanswered` did. */
+    unanswered_minutes: number;
+    min_unanswered: number;
 }
 
 /** A moderator who forwards shipping answers to the courier: their WhatsApp number, and whether they get them. */
@@ -66,12 +83,16 @@ export const WHATSAPP_DEFAULTS: WhatsAppSettings = {
     templates: {},
     case_templates: {},
     team_alerts: { enabled: false, members: [] },
+    workload_alerts: { enabled: false, max_per_day: 5, gap_hours: 2, late_hours: 2, min_late: 10, unanswered_minutes: 30, min_unanswered: 5 },
+    supplier_feed: { enabled: false, members: [] },
 };
 
 export function whatsappSettingsOf(themeConfig: { whatsapp?: Partial<WhatsAppSettings> } | null | undefined): WhatsAppSettings {
     const saved = themeConfig?.whatsapp || {};
     return { ...WHATSAPP_DEFAULTS, ...saved, events: { ...WHATSAPP_DEFAULTS.events, ...(saved.events || {}) }, flows: Array.isArray(saved.flows) ? saved.flows : [], upsell: { ...WHATSAPP_DEFAULTS.upsell, ...(saved.upsell || {}) }, templates: saved.templates || {}, case_templates: saved.case_templates || {},
         team_alerts: { enabled: !!saved.team_alerts?.enabled, members: Array.isArray(saved.team_alerts?.members) ? saved.team_alerts!.members : [] },
+        workload_alerts: { ...WHATSAPP_DEFAULTS.workload_alerts, ...(saved.workload_alerts || {}) },
+        supplier_feed: { enabled: !!saved.supplier_feed?.enabled, members: Array.isArray(saved.supplier_feed?.members) ? saved.supplier_feed!.members : [] },
         auto_confirm_rule: { ...WHATSAPP_DEFAULTS.auto_confirm_rule, ...(saved.auto_confirm_rule || {}) },
         auto_cancel_rule: { ...WHATSAPP_DEFAULTS.auto_cancel_rule, ...(saved.auto_cancel_rule || {}) } };
 }
