@@ -853,18 +853,13 @@ function LogisticsContent() {
                                 onClick={() => setTelegraphIds(filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id).concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id))))}>
                                 <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت تليغراف", "Telegraph sheet")}
                             </Button>
-                            <Select onValueChange={handleBulkStatusChange}>
+                            {/* Every status the page knows (STATUSES); always empty, so the same status can be picked again for the next selection. */}
+                            <Select value="" onValueChange={handleBulkStatusChange}>
                                 <SelectTrigger className="w-[180px] h-8 bg-white">
                                     <SelectValue placeholder={t("Bulk Action")} />
                                 </SelectTrigger>
                                 <SelectContent>
-                                    <SelectItem value="Pending">Mark Pending</SelectItem>
-                                    <SelectItem value="Processing">Mark Processing</SelectItem>
-                                    <SelectItem value="Prepared">Mark Prepared</SelectItem>
-                                    <SelectItem value="Shipped">Mark Shipped</SelectItem>
-                                    <SelectItem value="Delivered">Mark Delivered</SelectItem>
-                                    <SelectItem value="Collected">Mark Collected</SelectItem>
-                                    <SelectItem value="Returned">Mark Returned</SelectItem>
+                                    {STATUSES.map(s => <SelectItem key={s} value={s}>Mark {s}</SelectItem>)}
                                 </SelectContent>
                             </Select>
                         </div>
