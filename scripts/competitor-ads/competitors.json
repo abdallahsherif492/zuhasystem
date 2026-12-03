@@ -1,7 +1,7 @@
 {
-  "_about": "منافسين زُهى ومكتبة إعلانات ميتا (TASK.md). كل منافس: صفحته على فيسبوك أو كلمة بحث في المكتبة، وموقعه علشان السعر. discovery: كلمات بحث في مصر علشان نلاقي منافسين جداد (واحدة كل تشغيل بالدور). ads_per_page و ads_per_search: كام إعلان نجيبه (Apify بيحاسب على الإعلان: حوالي 0.006$).",
-  "ads_per_page": 15,
-  "ads_per_search": 15,
+  "_about": "منافسين زُهى ومكتبة إعلانات ميتا (TASK.md). كل منافس: صفحته على فيسبوك أو كلمة بحث في المكتبة، وموقعه علشان السعر. discovery: كلمات بحث في مصر علشان نلاقي منافسين جداد (واحدة كل تشغيل بالدور). ads_per_page و ads_per_search: كام إعلان نجيبه (Apify بيحاسب على الإعلان: حوالي 0.006$. 10+10+8 = 28 إعلان في اليوم ≈ 0.16$، يعني حوالي 4.9$ في الشهر: جوه الـ 5$ المجانية).",
+  "ads_per_page": 10,
+  "ads_per_search": 8,
   "competitors": [
     { "name": "Homaz", "site": "https://homaz.shop", "platform": "woocommerce", "facebook": "https://www.facebook.com/homaz.shop/" },
     { "name": "Raazz", "site": "https://eg.raazz.store", "platform": "shopify", "search": "raazz" }
