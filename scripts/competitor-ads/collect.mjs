@@ -49,13 +49,18 @@ if (!env.APIFY_TOKEN) {
 
 const library = (q, extra = "") => `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=EG&media_type=all${extra}&q=${encodeURIComponent(q)}&search_type=keyword_unordered`;
 
-/** One Apify run, its ads. Errors come back as a string, never thrown. */
+/** One Apify run, its ads, tried twice (Facebook sometimes times out behind Apify's proxy). Errors come back as a string, never thrown. */
 async function scrape(url, limit) {
+    const first = await scrapeOnce(url, limit);
+    return first.error ? scrapeOnce(url, limit) : first;
+}
+async function scrapeOnce(url, limit) {
     try {
         const res = await fetch(`https://api.apify.com/v2/acts/${ACTOR}/run-sync-get-dataset-items?timeout=240&clean=true`, {
             method: "POST",
             headers: { Authorization: `Bearer ${env.APIFY_TOKEN}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ startUrls: [{ url }], resultsLimit: limit, activeStatus: "active" }),
+            // The most-seen ads first: the ones a page spends on now (the default order is the oldest first: brand ads from last year).
+            body: JSON.stringify({ startUrls: [{ url }], resultsLimit: limit, activeStatus: "active", sorting: "total_impressions" }),
             signal: AbortSignal.timeout(300_000),
         });
         const body = await res.text();
@@ -202,6 +207,8 @@ for (const [, list] of groups) {
         page_name: ad.page_name, page_url: ad.page_url, started: ad.started, days_running: ad.days_running,
         ads_for_product: list.length + list.reduce((n, a) => n + Math.max(0, a.copies - 1), 0),
         other_ads: list.slice(1).map(a => ({ id: a.id, started: a.started, library_url: a.library_url })),
+        // A catalog ad («{{product.name}}») or one to the home page or a collection: no one product to judge.
+        catalog_ad: /\{\{/.test(`${ad.title} ${ad.text}`) || (!!ad.link && /^\/?$|\/collections\//.test(new URL(ad.link, "https://x").pathname)),
         platforms: ad.platforms, title: ad.title, text: ad.text.slice(0, 1500), cta: ad.cta, link: ad.link,
         site, library_url: ad.library_url, photos: ad.images, local_photos: local,
         catalog_matches: matches, compare_sheet: sheet,
