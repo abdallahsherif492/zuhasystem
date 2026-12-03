@@ -11,7 +11,9 @@
  * beside it (for Claude to look at), with what Zuha's numbers say about each
  * price (rules.md), and the catalog products closest to each one: ours and the
  * EasyOrders store's (catalog.mjs), with a picture sheet to compare. Writes
- * nothing to the database. The channel state moves on in publish.mjs only.
+ * nothing to the database. The channel state (supplier_feed_cursors, or
+ * state.json before 20261208) moves on in publish.mjs only. Runs on the
+ * laptop or on the cloud (env.mjs).
  * A product judged before (supplier_feed) is not collected again.
  * Also lists the best products judged in the last 3 days and not sent
  * (`backfill_candidates`), for a run with fewer than 10 new ones.
@@ -28,11 +30,11 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { pricing } from "./pricing.mjs";
 import { loadCatalog, matchCatalog, catalogPicture, compareSheet } from "./catalog.mjs";
+import { db, ZUHA, loadCursors } from "./env.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const HOME = path.join(os.homedir(), ".zuha-supplier-feed");
 const STATE = path.join(HOME, "state.json");
-const ZUHA = "96e0b0f1-2a87-4b2d-90ba-cc5e9d9ce363";
 const args = process.argv.slice(2);
 const FIRST_HOURS = Number(args[args.indexOf("--hours") + 1]) || 36;
 const FRESH = args.includes("--fresh");
@@ -44,21 +46,6 @@ const MAX_PAGES = 60;
 const PICTURES_BEFORE_MIN = 6 * 60, PICTURES_BEFORE_ALBUM_MIN = 30;
 const MAX_PICTURES = 4;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-// ---------------------------------------------------------------------------
-const env = Object.fromEntries(fs.readFileSync(path.join(here, "../../.env.local"), "utf8").split("\n")
-    .filter(l => l.includes("=")).map(l => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^"|"$/g, "")]; }));
-async function db(pathAndQuery) {
-    const out = [];
-    for (let from = 0; ; from += 1000) {
-        const r = await fetch(`${env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/${pathAndQuery}`, {
-            headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, Range: `${from}-${from + 999}` },
-        });
-        if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-        const rows = await r.json(); out.push(...rows);
-        if (rows.length < 1000) return out;
-    }
-}
 
 const unescape = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d))).replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
@@ -147,7 +134,7 @@ async function download(url, file) {
 // ---------------------------------------------------------------------------
 const channels = JSON.parse(fs.readFileSync(path.join(here, "channels.json"), "utf8"));
 fs.mkdirSync(HOME, { recursive: true });
-const state = fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, "utf8")) : {};
+const state = await loadCursors(STATE);
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 const runDir = path.join(HOME, "runs", stamp);
 const pictures = path.join(HOME, "catalog-img");
@@ -165,11 +152,11 @@ const notBefore = Date.now() - FIRST_HOURS * 3_600_000;
 const out = [], cursors = {}, errors = [...catalog.errors], skipped = { judged: 0 };
 for (const ch of channels) {
     try {
-        const after = FRESH ? null : state[ch.username]?.last_text_post || null;
+        const after = FRESH ? null : state[ch.username] || null;
         const { msgs, complete } = await fetchChannel(ch.username, after, notBefore);
         if (!complete) errors.push(`${ch.username}: more than ${MAX_PAGES} pages since the last run; the oldest were left`);
         const { products: found, lastTextId } = toProducts(msgs);
-        cursors[ch.username] = Math.max(lastTextId || 0, state[ch.username]?.last_text_post || 0) || null;
+        cursors[ch.username] = Math.max(lastTextId || 0, state[ch.username] || 0) || null;
         for (const p of found) {
             const key = `${ch.username}/${p.text_post}`;
             if (judged.has(key)) { skipped.judged++; continue; }

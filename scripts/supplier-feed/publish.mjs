@@ -10,7 +10,8 @@
  * (`backfill`: their keys, set back to "ready" before the insert).
  *
  * Only after the insert succeeds does each channel's position move on
- * (~/.zuha-supplier-feed/state.json), so a failed run is collected again.
+ * (supplier_feed_cursors, 20261208; and ~/.zuha-supplier-feed/state.json),
+ * so a failed run is collected again.
  *
  *   node scripts/supplier-feed/publish.mjs <run_dir>
  */
@@ -18,16 +19,12 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { fileURLToPath } from "url";
+import { env, ZUHA, saveCursors } from "./env.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const ZUHA = "96e0b0f1-2a87-4b2d-90ba-cc5e9d9ce363";
 const STATE = path.join(os.homedir(), ".zuha-supplier-feed", "state.json");
 const runDir = process.argv[2];
 if (!runDir || !fs.existsSync(path.join(runDir, "pending.json"))) { console.error("usage: publish.mjs <run_dir with pending.json and decisions.json>"); process.exit(1); }
 
-const env = Object.fromEntries(fs.readFileSync(path.join(here, "../../.env.local"), "utf8").split("\n")
-    .filter(l => l.includes("=")).map(l => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^"|"$/g, "")]; }));
 const pending = JSON.parse(fs.readFileSync(path.join(runDir, "pending.json"), "utf8"));
 const decisionsFile = path.join(runDir, "decisions.json");
 const decisions = fs.existsSync(decisionsFile) ? JSON.parse(fs.readFileSync(decisionsFile, "utf8")) : [];
@@ -80,10 +77,8 @@ if (rows.length) {
     if (!res.ok) { console.error(`لم يتحفظ (${res.status}): ${(await res.text()).slice(0, 300)}`); process.exit(2); }
 }
 
-// The insert went in: each channel moves on to its last product with a text.
-const state = fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, "utf8")) : {};
-for (const [channel, last] of Object.entries(pending.cursors || {})) if (last) state[channel] = { last_text_post: last, at: new Date().toISOString() };
-fs.writeFileSync(STATE, JSON.stringify(state, null, 2));
+// The insert went in: each channel moves on to its last product with a text (the database, and the laptop's file).
+await saveCursors(STATE, pending.cursors || {});
 
 const count = v => rows.filter(r => r.verdict === v).length;
 console.log(JSON.stringify({ saved: rows.length, sending: rows.filter(r => r.status === "ready").length, backfill: backfill.length, winner: count("winner"), maybe: count("maybe"), addon: count("addon"), reject: count("reject") }));

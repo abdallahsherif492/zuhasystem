@@ -1,0 +1,10 @@
+{
+  "_about": "منافسين زُهى ومكتبة إعلانات ميتا (TASK.md). كل منافس: صفحته على فيسبوك أو كلمة بحث في المكتبة، وموقعه علشان السعر. discovery: كلمات بحث في مصر علشان نلاقي منافسين جداد (واحدة كل تشغيل بالدور). ads_per_page و ads_per_search: كام إعلان نجيبه (Apify بيحاسب على الإعلان: حوالي 0.006$).",
+  "ads_per_page": 15,
+  "ads_per_search": 15,
+  "competitors": [
+    { "name": "Homaz", "site": "https://homaz.shop", "platform": "woocommerce", "facebook": "https://www.facebook.com/homaz.shop/" },
+    { "name": "Raazz", "site": "https://eg.raazz.store", "platform": "shopify", "search": "raazz" }
+  ],
+  "discovery": ["منظم مطبخ", "منظم دولاب", "ادوات مطبخ", "منظم حمام", "اكسسوارات مطبخ", "منظم تلاجة"]
+}
