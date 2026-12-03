@@ -15,6 +15,8 @@
  */
 
 import crypto from "crypto";
+import { execSync } from "child_process";
+import os from "os";
 import fs from "fs";
 import path from "path";
 import { createRequire } from "module";
@@ -266,11 +268,20 @@ export async function catalogPicture(url, dir) {
     } catch { return null; }
 }
 
+// The project's sharp (the laptop), or one installed on its own beside the runs:
+// a cloud run starts from a bare checkout, without node_modules.
 let sharp;
+const OWN_SHARP = path.join(os.homedir(), ".zuha-sharp");
 function getSharp() {
     if (sharp !== undefined) return sharp;
-    try { sharp = createRequire(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../package.json"))("sharp"); }
-    catch { sharp = null; }
+    for (const base of [path.join(path.dirname(fileURLToPath(import.meta.url)), "../../package.json"), path.join(OWN_SHARP, "package.json")]) {
+        try { sharp = createRequire(base)("sharp"); return sharp; } catch { /* the next */ }
+    }
+    try {
+        fs.mkdirSync(OWN_SHARP, { recursive: true });
+        execSync("npm install sharp --no-audit --no-fund --loglevel=error", { cwd: OWN_SHARP, stdio: "ignore", timeout: 180_000 });
+        sharp = createRequire(path.join(OWN_SHARP, "package.json"))("sharp");
+    } catch { sharp = null; }
     return sharp;
 }
 

@@ -3,6 +3,11 @@
 [build]
   command = "npm run build"
   publish = ".next"
+  # Every deploy costs credits: none when a push changes only what the site does
+  # not serve (the tasks' scripts, read from GitHub by the cloud tasks; SQL
+  # migrations, run by hand; notes). Exit 0 = skip. This file is left out too, so
+  # a change to these settings alone deploys with the next real change.
+  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- . ':(exclude)scripts' ':(exclude)supabase' ':(exclude)*.md' ':(exclude)netlify.toml'"
 
 [build.environment]
   NODE_VERSION = "22"
