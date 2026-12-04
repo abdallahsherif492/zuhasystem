@@ -9,16 +9,17 @@ import { useEffect, useRef } from "react";
  * is in front. The live feed drops silently (a tab in the background, a phone
  * that slept, a weak connection) and the messages that arrive meanwhile never
  * come; before this, they showed only after the page was opened again.
- * At most once every 10 seconds.
+ * At most once a minute: switching windows fires «focus» again and again, and
+ * every read is a request Supabase logs (its free plan counts the log volume).
  */
-export function useResync(run: () => void, enabled = true, everyMs = 120_000) {
+export function useResync(run: () => void, enabled = true, everyMs = 300_000) {
     const ref = useRef(run);
     useEffect(() => { ref.current = run; });
     useEffect(() => {
         if (!enabled) return;
         let last = Date.now();
         const go = () => {
-            if (document.visibilityState !== "visible" || Date.now() - last < 10_000) return;
+            if (document.visibilityState !== "visible" || Date.now() - last < 60_000) return;
             last = Date.now();
             ref.current();
         };

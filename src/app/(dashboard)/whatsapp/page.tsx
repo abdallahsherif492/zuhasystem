@@ -99,7 +99,7 @@ function Chats() {
     // Read again when the live feed may have missed messages (see useResync).
     const [tick, setTick] = useState(0);
     const resync = useCallback(() => setTick(t => t + 1), []);
-    useResync(resync, !!businessId, 60_000);
+    useResync(resync, !!businessId, 180_000);
 
     useEffect(() => {
         if (!businessId) return;

@@ -47,6 +47,13 @@ export async function middleware(request: NextRequest) {
             }
         )
 
+        // A link the app fetches ahead of a click (the menu prefetches every
+        // page it shows): no sign-in check. Each check is a call to Supabase
+        // Auth that its logs count (3,900 a day, mostly these), and a prefetch
+        // shows nothing by itself: the pages read their data as the signed-in
+        // user, which the database checks on every read.
+        if (request.headers.get('next-router-prefetch')) return response
+
         // 2. Get User
         // getUser() is safe on the server
         const {

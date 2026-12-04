@@ -114,10 +114,11 @@ export function FloatingChatWidget() {
         // path. It polled every 3 seconds from every open tab of every staff
         // member, hidden ones included: about 20 requests a minute per tab for
         // a chat that gets a message a month. Realtime (below) delivers new
-        // messages; this checks once a minute, only on a visible tab.
+        // messages; this checks every 5 minutes, only on a visible tab (once a
+        // minute was 1,800 requests a day, and the Free plan counts each one).
         intervalId = setInterval(() => {
             if (document.visibilityState === "visible") fetchLatestMessages();
-        }, 60_000);
+        }, 300_000);
 
         // 4. Supabase Realtime Subscription
         const channel = supabase

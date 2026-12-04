@@ -30,14 +30,14 @@ async function readBusiness(businessId: string) {
 }
 const businessCache = new Map<string, { at: number; row: Awaited<ReturnType<typeof readBusiness>> }>();
 /**
- * A business's name and settings, kept a minute on this server. The WhatsApp
+ * A business's name and settings, kept 3 minutes on this server. The WhatsApp
  * paths read them several times for every message in and out, and every read
  * is a request Supabase logs (its free plan counts the log volume). A change
- * in Settings reaches them within the minute.
+ * in Settings reaches them within 3 minutes.
  */
 export async function businessOf(businessId: string) {
     const hit = businessCache.get(businessId);
-    if (hit && Date.now() - hit.at < 60_000) return hit.row;
+    if (hit && Date.now() - hit.at < 180_000) return hit.row;
     const row = await readBusiness(businessId);
     businessCache.set(businessId, { at: Date.now(), row });
     return row;
@@ -45,8 +45,21 @@ export async function businessOf(businessId: string) {
 
 export interface WaAccount { business_id: string; phone_number_id: string; waba_id: string; token: string; app_id: string | null }
 
-/** The business's connected number and the token to send with. */
+const accountCache = new Map<string, { at: number; account: WaAccount | null }>();
+/**
+ * The business's connected number and the token to send with, kept 3 minutes
+ * on this server: every message in and out asked for it twice (2,000 reads a
+ * day). A reconnected number is used within 3 minutes.
+ */
 export async function accountOf(businessId: string): Promise<WaAccount | null> {
+    const hit = accountCache.get(businessId);
+    if (hit && Date.now() - hit.at < 180_000) return hit.account;
+    const account = await readAccount(businessId);
+    accountCache.set(businessId, { at: Date.now(), account });
+    return account;
+}
+
+async function readAccount(businessId: string): Promise<WaAccount | null> {
     // app_id (20261206) only for a business on its own Meta app; read apart so an older table still works.
     const { data } = await admin.from("whatsapp_accounts").select("business_id, phone_number_id, waba_id, access_token")
         .eq("business_id", businessId).order("connected_at", { ascending: false }).limit(1).maybeSingle();

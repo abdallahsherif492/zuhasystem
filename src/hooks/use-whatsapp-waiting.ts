@@ -14,11 +14,11 @@ import { onRejoin, useResync } from "@/hooks/use-resync";
  * Every read is a request Supabase logs (its free plan counts the log
  * volume), and every open tab used to read it on every message the business
  * sent or received and to rejoin the live feed every minute. Now: at most one
- * read every 20 seconds per tab (the first within 2), none while the tab is
+ * read a minute per tab (the first within 2), none while the tab is
  * in the background (it reads again when it comes back), and the live feed
  * stays joined.
  */
-const MIN_GAP_MS = 20_000;
+const MIN_GAP_MS = 60_000;
 
 export function useWhatsAppWaiting(businessId: string | undefined) {
     const [count, setCount] = useState(0);
@@ -26,7 +26,7 @@ export function useWhatsAppWaiting(businessId: string | undefined) {
     // comes back, the window gets focus, the internet returns, every 5 minutes in front.
     const loadRef = useRef<() => void>(() => {});
     const resync = useCallback(() => loadRef.current(), []);
-    useResync(resync, !!businessId, 5 * 60_000);
+    useResync(resync, !!businessId, 15 * 60_000);
     useEffect(() => {
         if (!businessId) return;
         let gone = false;
