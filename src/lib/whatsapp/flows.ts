@@ -41,6 +41,45 @@ async function loadOrder(businessId: string, orderId: string): Promise<OrderCtx 
     return data as unknown as OrderCtx | null;
 }
 
+/**
+ * The time of each customer's latest message to us since `since`, for many
+ * customers in a few reads. 50 numbers a read, newest first: if a read comes
+ * back full (a chatty customer), the numbers it may have cut off are counted
+ * one by one, so no one who replied is ever taken as silent.
+ */
+async function lastMessageIn(businessId: string, phones: string[], since: string): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const unique = [...new Set(phones)];
+    for (let i = 0; i < unique.length; i += 50) {
+        const chunk = unique.slice(i, i + 50);
+        const { data, error } = await admin.from("whatsapp_messages").select("customer_phone, sent_at")
+            .eq("business_id", businessId).eq("direction", "in").in("customer_phone", chunk).gte("sent_at", since)
+            .order("sent_at", { ascending: false }).limit(1000);
+        const rows = error ? [] : data || [];
+        for (const m of rows) if (!out.has(m.customer_phone)) out.set(m.customer_phone, m.sent_at);
+        if (!error && rows.length < 1000) continue;
+        for (const phone of chunk.filter(p => !out.has(p))) {
+            const { data: one } = await admin.from("whatsapp_messages").select("sent_at")
+                .eq("business_id", businessId).eq("direction", "in").eq("customer_phone", phone).gte("sent_at", since)
+                .order("sent_at", { ascending: false }).limit(1).maybeSingle();
+            if (one) out.set(phone, one.sent_at);
+        }
+    }
+    return out;
+}
+
+/** Which of these orders are still Waiting, 100 a read. */
+async function waitingOrders(businessId: string, ids: string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    const unique = [...new Set(ids.filter(Boolean))];
+    for (let i = 0; i < unique.length; i += 100) {
+        const { data } = await admin.from("orders").select("id").eq("business_id", businessId)
+            .in("id", unique.slice(i, i + 100)).ilike("status", "waiting");
+        for (const o of data || []) out.add(o.id);
+    }
+    return out;
+}
+
 const lower = (s: unknown) => String(s ?? "").toLowerCase().trim();
 const arabicPlain = (s: unknown) => lower(s).replace(/[ًٌٍَُِّْ]/g, "").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
 const num = (s: unknown) => Number(String(s ?? "").replace(/[^\d.]/g, "")) || 0;
@@ -213,10 +252,18 @@ export async function runTimedFlows() {
                 .gte("sent_at", from).lte("sent_at", until).not("order_id", "is", null)
                 .neq("status", "failed") // never reached the customer (no WhatsApp): a reminder would not either
                 .limit(500);
-            for (const s of sent || []) {
-                const { count: answered } = await admin.from("whatsapp_messages").select("id", { count: "exact", head: true })
-                    .eq("business_id", b.id).eq("customer_phone", s.customer_phone).eq("direction", "in").gte("sent_at", s.sent_at);
-                if (answered) continue;
+            if (!sent?.length) continue;
+            // Who wrote back, and which orders still wait: a few reads for the whole
+            // list. It was one read per confirmation and one per order, every hour
+            // (~3,600 a day, the most frequent request on the server).
+            const lastIn = await lastMessageIn(b.id, sent.map(s => s.customer_phone), from);
+            const unanswered = sent.filter(s => {
+                const t = lastIn.get(s.customer_phone);
+                return !t || Date.parse(t) < Date.parse(s.sent_at);
+            });
+            const waiting = await waitingOrders(b.id, unanswered.map(s => s.order_id!));
+            for (const s of unanswered) {
+                if (!waiting.has(s.order_id!)) continue;
                 const order = await loadOrder(b.id, s.order_id!);
                 if (!order || lower(order.status) !== "waiting") continue;
                 await run([f], { businessId: b.id, orderId: order.id, order, phone: s.customer_phone }, () => `${order.id}:no_reply`);
