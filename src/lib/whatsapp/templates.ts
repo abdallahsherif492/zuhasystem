@@ -76,6 +76,31 @@ const CONFIRM_V2_BODY = [
 ].join("\n");
 
 /**
+ * The confirmation with two ways to confirm (6 Dec 2026, to bring cash in
+ * sooner): cash on delivery as before, or pay now by InstaPay or a wallet for
+ * 5% off (lib/whatsapp/prepay.ts). {{6}} is what they would transfer. The
+ * buttons' words are what the replies are recognized by (25 characters at most).
+ */
+const CONFIRM_V3_BODY = [
+    "أهلاً {{1}} 👋",
+    "طلبك من *Zuha Store* وصلنا، وفاضل خطوة واحدة بس عشان نبدأ نجهّزه: *تأكيدك*.",
+    "",
+    "🛍️ *طلبك:* {{2}}",
+    "💵 *هتدفع عند الاستلام:* {{3}} جنيه",
+    "📍 *العنوان:* {{4}}",
+    "🗺️ *المحافظة:* {{5}}",
+    "",
+    "💳 *وفّر 5٪:* لو دفعت دلوقتي انستا باي أو محفظة هتدفع {{6}} جنيه بس.",
+    "",
+    "✅ دوس «تأكيد (كاش عند الاستلام)» لو هتدفع للمندوب.",
+    "💳 دوس «تأكيد (انستا/محفظة -5%)» وهنبعتلك بيانات التحويل.",
+    "",
+    "⏳ الطلب مش هيتشحن غير بعد تأكيدك.",
+].join("\n");
+export const CONFIRM_COD_BUTTON = "تأكيد (كاش عند الاستلام)";
+export const CONFIRM_PREPAY_BUTTON = "تأكيد (انستا/محفظة -5%)";
+
+/**
  * The reminder to a customer who has not confirmed: the same order details
  * and pictures as the confirmation, and plainly what happens otherwise (an
  * unconfirmed order is cancelled, by hand or on its own).
@@ -121,6 +146,13 @@ export const TEMPLATES: TemplateDef[] = [
         body: "أهلاً يا {{1}} 👋\nفيه {{2}} منتج جديد من قنوات الموردين عدّوا على قواعد زُهى.\nدوس «ابعتهم» علشان يوصلوك هنا بالصور والتسعير.",
         example: ["عبدالله", "4"],
         buttons: ["ابعتهم"],
+    },
+    {
+        name: "order_confirm_v3", purpose: "أوردر جديد: تأكيد كاش عند الاستلام أو دفع انستا/محفظة بخصم 5٪، بصور المنتجات",
+        body: CONFIRM_V3_BODY,
+        example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655", "مدينة نصر، شارع عباس العقاد، عمارة 12", "القاهرة", "622"],
+        buttons: [CONFIRM_COD_BUTTON, CONFIRM_PREPAY_BUTTON, "إلغاء الطلب"],
+        imageHeader: true,
     },
     {
         name: "confirmation_reminder_v2", purpose: "تذكير بالتأكيد: بصور المنتجات والمبلغ، وإن الطلب هيتلغي لو ماتأكدش",

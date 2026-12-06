@@ -4,6 +4,7 @@ import { resolveCronCaller } from "../auto-sync/cron-auth";
 import { admin } from "@/lib/whatsapp/server";
 import { processOutbox } from "@/lib/whatsapp/outbox";
 import { runTimedFlows } from "@/lib/whatsapp/flows";
+import { runPrepayTimers } from "@/lib/whatsapp/prepay";
 import { answerMissedTaps } from "@/lib/whatsapp/upsell";
 import { cancelSilentLastChance } from "@/lib/whatsapp/silent-cancel";
 import { sendDueShiftStarts } from "@/lib/whatsapp/team-alerts";
@@ -26,6 +27,7 @@ export async function GET(request: Request) {
     const r = await processOutbox();
     // The rules «العميل مردش بعد N ساعة» (hourly is enough for hours).
     try { await runTimedFlows(); } catch (e) { console.error("whatsapp timed rules", e); }
+    try { await runPrepayTimers(); } catch (e) { console.error("whatsapp prepay timers", e); }
     // Offer buttons tapped but not answered (lib/whatsapp/upsell.ts).
     let taps: string[] = [];
     try { taps = await answerMissedTaps(); } catch (e) { console.error("whatsapp missed taps", e); }

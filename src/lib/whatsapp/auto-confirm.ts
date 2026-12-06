@@ -7,6 +7,7 @@ import { creditFollowUp } from "@/lib/whatsapp/credit";
 import { tappedButtonId } from "@/lib/whatsapp/chats";
 import { notifyTeamOfShippingReply, teamReady } from "@/lib/whatsapp/team-alerts";
 import { supplierFeedReply } from "@/lib/whatsapp/supplier-feed";
+import { prepayProof, startPrepay } from "@/lib/whatsapp/prepay";
 import { CANCEL_CHOICES, CONFIRM_TEMPLATES, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 
 /**
@@ -20,6 +21,9 @@ import { CANCEL_CHOICES, CONFIRM_TEMPLATES, whatsappSettingsOf, type WhatsAppSet
  *  - an address of a few words: the full address;
  *  - totals that do not match, or another open order: told it will be reviewed.
  * «إلغاء الطلب» asks why, as a list; the reason picked cancels the order.
+ * «تأكيد (كاش عند الاستلام)» is «تأكيد»; «تأكيد (انستا/محفظة -5%)» confirms
+ * the same way and offers paying ahead for 5% off (lib/whatsapp/prepay.ts),
+ * and a picture sent after it is taken as the transfer's screenshot.
  * Every answer goes inside the 24-hour window, so it costs nothing.
  *
  * Settings → WhatsApp (businesses.theme_config.whatsapp).
@@ -84,6 +88,8 @@ async function builtIn(businessId: string, m: Incoming) {
     // The offer's buttons (lib/whatsapp/upsell.ts).
     const buttonId = tappedButtonId(m.payload);
     if (buttonId.startsWith("upsell:") && (await upsellAnswer(businessId, m.customer_phone, buttonId, m.sent_at ? Date.parse(m.sent_at) : Date.now()))) return;
+    // A picture or a file after «انستا/محفظة»: the transfer's screenshot.
+    try { if (await prepayProof(businessId, m)) return; } catch (e) { console.error("whatsapp prepay proof", e); }
 
     const biz = await businessOf(businessId);
     const settings = whatsappSettingsOf(biz?.theme_config);
@@ -168,7 +174,16 @@ async function builtIn(businessId: string, m: Incoming) {
 
     if (await shippingAnswer(businessId, m, text)) return;
 
-    if (YES.test(text) && settings.auto_confirm) await confirm(businessId, m, settings);
+    // The confirmation's two «تأكيد» buttons (order_confirm_v3).
+    const said = plain(text);
+    if (said.startsWith("تاكيد") && /انستا|محفظ/.test(said)) {
+        const orderId = await orderAskedAbout(businessId, m.customer_phone, m.context_id);
+        const result = settings.auto_confirm ? await confirm(businessId, m, settings, true) : "none";
+        if (orderId) await startPrepay(businessId, orderId, m.customer_phone, result);
+        return;
+    }
+    const cod = said.startsWith("تاكيد") && said.includes("كاش");
+    if ((YES.test(text) || cod) && settings.auto_confirm) await confirm(businessId, m, settings);
 }
 
 /**
@@ -240,22 +255,27 @@ async function shippingAnswer(businessId: string, m: Incoming, text: string): Pr
     return true;
 }
 
-async function confirm(businessId: string, m: Incoming, s: WhatsAppSettings) {
+/**
+ * «تأكيد»: confirmed now, or kept for a moderator (review), or nothing to
+ * confirm. `prepay`: the customer pays ahead, so no deposit is asked and the
+ * payment message (prepay.ts) takes the place of «تم تأكيد طلبك» and the offer.
+ */
+async function confirm(businessId: string, m: Incoming, s: WhatsAppSettings, prepay = false): Promise<"confirmed" | "review" | "none"> {
     const orderId = await orderAskedAbout(businessId, m.customer_phone, m.context_id);
-    if (!orderId) return;
+    if (!orderId) return "none";
     // Only an answer to a confirmation template counts as confirming.
     const { count: asked } = await admin.from("whatsapp_messages").select("id", { count: "exact", head: true })
         .eq("order_id", orderId).eq("direction", "out")
         .or(`template_name.in.(${[...CONFIRM_TEMPLATES, "confirmation_reminder", "confirmation_reminder_v2"].join(",")}),payload->>event.in.(confirm,reminder)`);
-    if (!asked) return;
+    if (!asked) return "none";
     const order = await waitingOrder(businessId, orderId);
-    if (!order) return;
+    if (!order) return "none";
     const phone = m.customer_phone;
     const info = (order.customer_info || {}) as { phone?: string; address?: string };
 
     const items = (order.order_items || []) as { variant_id: string | null; quantity: number; unmapped_name: string | null }[];
     const unmapped = items.filter(i => !i.variant_id);
-    const lowRate = deliveryRateOf(order.customer_info) === "low";
+    const lowRate = !prepay && deliveryRateOf(order.customer_info) === "low";
     const words = String(info.address || "").split(/\s+/).filter(w => /[\p{L}]{2,}/u.test(w)).length;
     const shortAddress = words < s.min_address_words;
     const mismatch = JSON.stringify(order.tags || "").includes("total-mismatch");
@@ -283,25 +303,27 @@ async function confirm(businessId: string, m: Incoming, s: WhatsAppSettings) {
 
     if (reasons.length) {
         await note(orderId, `رد «تأكيد» على الواتساب، محتاج مراجعة: ${reasons.join("، ")}`);
-        if (!unmapped.length && !lowRate && !shortAddress) {
+        if (!unmapped.length && !lowRate && !shortAddress && !prepay) {
             await say(businessId, phone, "شكراً! استلمنا تأكيدك ✅ وهنراجع طلبك ونكلمك لو محتاجين أي تفاصيل.", orderId);
         }
-        return;
+        return "review";
     }
 
     // Settings → «تأكيد» يأكد الأوردر لوحده — except the orders its conditions describe.
     if (await orderExcepted(businessId, orderId, s.auto_confirm_rule)) {
         await note(orderId, "رد «تأكيد» على الواتساب، بس الأوردر من الاستثناءات اللي مابتتأكدش لوحدها: محتاج مودريتور يأكده.");
-        await say(businessId, phone, "شكراً! استلمنا تأكيدك ✅ وهنراجع طلبك ونكلمك لو محتاجين أي تفاصيل.", orderId);
-        return;
+        if (!prepay) await say(businessId, phone, "شكراً! استلمنا تأكيدك ✅ وهنراجع طلبك ونكلمك لو محتاجين أي تفاصيل.", orderId);
+        return "review";
     }
     const { data: moved } = await admin.from("orders")
         .update({ status: "Pending", confirmed_by: "whatsapp-auto" })
         .eq("business_id", businessId).eq("id", orderId).ilike("status", "waiting").select("id");
-    if (!moved?.length) return;
-    await log(businessId, orderId, "Pending (العميل أكد على الواتساب)");
+    if (!moved?.length) return "none";
+    await log(businessId, orderId, prepay ? "Pending (العميل أكد على الواتساب: دفع مسبق انستا/محفظة)" : "Pending (العميل أكد على الواتساب)");
     await creditFollowUp(businessId, orderId, phone, "confirmed");
+    if (prepay) return "confirmed"; // the payment message says it (prepay.ts), and no offer changes the amount meanwhile
     await say(businessId, phone, "تم تأكيد طلبك ✅ هيتجهز ويتشحن خلال يومين عمل، وهنبعتلك رقم البوليصة أول ما يتشحن.", orderId);
     // The offer with a product's photo (Settings → WhatsApp → «عرض بعد التأكيد»).
     try { await offerUpsell(businessId, orderId, phone); } catch (e) { console.error("whatsapp upsell", e); }
+    return "confirmed";
 }

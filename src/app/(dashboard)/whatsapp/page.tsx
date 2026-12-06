@@ -19,6 +19,7 @@ import { telLink } from "@/lib/orders/contact";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
 import { OrderEditDialog } from "@/components/whatsapp/order-edit-dialog";
+import { PrepayReviews } from "@/components/whatsapp/prepay-reviews";
 import { isOwnerRole } from "@/lib/whatsapp/roles";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -222,6 +223,7 @@ function Chats() {
             <aside className={cn("flex w-full min-w-0 flex-col border-s bg-background lg:w-[360px] lg:shrink-0", open && "hidden lg:flex")}>
                 <div className="space-y-2 bg-muted/40 px-3 pb-2 pt-2.5 sm:space-y-2.5 sm:pt-3">
                     <h1 className="flex items-center gap-2 text-lg font-bold sm:text-xl"><MessageCircle className="h-5 w-5 text-[#25d366]" />المحادثات</h1>
+                    {businessId && <PrepayReviews businessId={businessId} onOpenChat={phone => { if (phone !== open) { setThread(null); setOpen(phone); } }} />}
                     <div className="relative">
                         <Search className="absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="دوّر برقم أو اسم أو كلمة"

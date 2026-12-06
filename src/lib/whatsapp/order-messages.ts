@@ -4,7 +4,7 @@ import { translateToArabic } from "@/lib/translate-ar";
 import { accountOf, admin, graph, sendError, uploadImage, waNumber, businessOf } from "@/lib/whatsapp/server";
 import { cachedCollageId } from "@/lib/whatsapp/media-cache";
 import { brandOf, imageLink, renderTemplate, templateDef, templateFor } from "@/lib/whatsapp/templates";
-import { whatsappSettingsOf, type OrderEvent } from "@/lib/whatsapp/settings";
+import { PREPAY_PERCENT, whatsappSettingsOf, type OrderEvent } from "@/lib/whatsapp/settings";
 import { BUILTIN_PARAMS, type FieldKey, type MessageCase } from "@/lib/whatsapp/template-fields";
 
 /**
@@ -58,6 +58,8 @@ export async function orderValues(o: OrderRow, store: string, withItems: boolean
         first_name: firstName(o),
         items: cut((o.order_items || []).map((it, i) => `${names[i]} (عدد ${it.quantity || 1})`).join("، ") || "طلبك", 400),
         due: due(o),
+        // Paying ahead: 5% off the whole order (lib/whatsapp/prepay.ts works it out the same way).
+        due_prepaid: String(Math.max(0, Number(due(o)) - Math.round((Number(o.total_amount) || 0) * PREPAY_PERCENT / 100))),
         total: String(Math.round(Number(o.total_amount) || 0)),
         ref: ref(o),
         courier: o.shipping_companies?.name || "شركة الشحن",
@@ -88,7 +90,7 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
     // Every detail a template can carry (lib/whatsapp/template-fields.ts).
     const theCase: MessageCase = kind === "new_order" ? "confirm" : kind;
     const builtins: Record<MessageCase, string[]> = {
-        confirm: ["order_confirm_v2", "order_confirm_photo", "order_confirm", "order_confirmation"],
+        confirm: ["order_confirm_v3", "order_confirm_v2", "order_confirm_photo", "order_confirm", "order_confirmation"],
         reminder: ["confirmation_reminder_v2", "confirmation_reminder"],
         confirmed: ["order_confirmed"],
         shipped: ["order_shipped"],

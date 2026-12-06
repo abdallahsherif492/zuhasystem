@@ -36,7 +36,16 @@ export interface WhatsAppSettings {
     workload_alerts: WorkloadAlerts;
     /** «منتجات الموردين»: new products from the suppliers' Telegram channels that pass Zuha's rules, to these numbers (lib/whatsapp/supplier-feed.ts). */
     supplier_feed: { enabled: boolean; members: { name: string; phone: string }[] };
+    /** «ادفع دلوقتي بخصم»: the confirmation's second button (lib/whatsapp/prepay.ts); the screenshot is awaited this many hours. */
+    prepay: { enabled: boolean; window_hours: number };
 }
+
+/**
+ * The discount for paying ahead (InstaPay or a wallet). Fixed: it is written in
+ * the confirmation template (order_confirm_v3) and its button, which Meta
+ * approved as they are.
+ */
+export const PREPAY_PERCENT = 5;
 
 export interface WorkloadAlerts {
     enabled: boolean;
@@ -85,6 +94,7 @@ export const WHATSAPP_DEFAULTS: WhatsAppSettings = {
     team_alerts: { enabled: false, members: [] },
     workload_alerts: { enabled: false, max_per_day: 5, gap_hours: 2, late_hours: 2, min_late: 10, unanswered_minutes: 30, min_unanswered: 5 },
     supplier_feed: { enabled: false, members: [] },
+    prepay: { enabled: true, window_hours: 6 },
 };
 
 export function whatsappSettingsOf(themeConfig: { whatsapp?: Partial<WhatsAppSettings> } | null | undefined): WhatsAppSettings {
@@ -93,12 +103,13 @@ export function whatsappSettingsOf(themeConfig: { whatsapp?: Partial<WhatsAppSet
         team_alerts: { enabled: !!saved.team_alerts?.enabled, members: Array.isArray(saved.team_alerts?.members) ? saved.team_alerts!.members : [] },
         workload_alerts: { ...WHATSAPP_DEFAULTS.workload_alerts, ...(saved.workload_alerts || {}) },
         supplier_feed: { enabled: !!saved.supplier_feed?.enabled, members: Array.isArray(saved.supplier_feed?.members) ? saved.supplier_feed!.members : [] },
+        prepay: { ...WHATSAPP_DEFAULTS.prepay, ...(saved.prepay || {}) },
         auto_confirm_rule: { ...WHATSAPP_DEFAULTS.auto_confirm_rule, ...(saved.auto_confirm_rule || {}) },
         auto_cancel_rule: { ...WHATSAPP_DEFAULTS.auto_cancel_rule, ...(saved.auto_cancel_rule || {}) } };
 }
 
 /** The confirmation templates: the current one (with «إلغاء الطلب») first. */
-export const CONFIRM_TEMPLATES = ["order_confirm_v2", "order_confirm", "order_confirm_photo", "order_confirmation"];
+export const CONFIRM_TEMPLATES = ["order_confirm_v3", "order_confirm_v2", "order_confirm", "order_confirm_photo", "order_confirmation"];
 export const CONFIRM_TEMPLATE = CONFIRM_TEMPLATES[0];
 
 /** Why a customer cancels, offered as a list after «إلغاء الطلب». Titles: 24 characters at most. */
