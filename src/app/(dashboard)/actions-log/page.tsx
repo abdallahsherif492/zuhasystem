@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { format, parseISO } from "date-fns";
 import { ActionDiff } from "@/lib/logs/actions-logger";
+import { UndoStatusMove } from "@/components/logs/undo-status-move";
 
 type ActionLogRecord = {
     id: string;
@@ -60,7 +61,7 @@ function Detail({ label, value, mono }: { label: string; value: string; mono?: b
 }
 
 export default function ActionsLogPage() {
-    const { activeBusiness } = useBusiness();
+    const { activeBusiness, currentUser } = useBusiness();
     const { t } = useLanguage();
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -603,6 +604,9 @@ export default function ActionsLogPage() {
                                                                     </div>
                                                                 </div>
                                                             )}
+
+                                                            {/* «تراجع عن النقل ده»: an orders' status move back to where each order was. */}
+                                                            {activeBusiness && <UndoStatusMove log={log} businessId={activeBusiness.id} userEmail={currentUser?.email || null} />}
 
                                                             {/* A bulk edit is one row here; this is the list it stands for. */}
                                                             {bulkOrders.length > 0 && (
