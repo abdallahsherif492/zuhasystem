@@ -322,8 +322,11 @@ async function confirm(businessId: string, m: Incoming, s: WhatsAppSettings, pre
     await log(businessId, orderId, prepay ? "Pending (العميل أكد على الواتساب: دفع مسبق انستا/محفظة)" : "Pending (العميل أكد على الواتساب)");
     await creditFollowUp(businessId, orderId, phone, "confirmed");
     if (prepay) return "confirmed"; // the payment message says it (prepay.ts), and no offer changes the amount meanwhile
-    await say(businessId, phone, "تم تأكيد طلبك ✅ هيتجهز ويتشحن خلال يومين عمل، وهنبعتلك رقم البوليصة أول ما يتشحن.", orderId);
-    // The offer with a product's photo (Settings → WhatsApp → «عرض بعد التأكيد»).
-    try { await offerUpsell(businessId, orderId, phone); } catch (e) { console.error("whatsapp upsell", e); }
+    // «تم تأكيد طلبك» at the top of the offer (Settings → WhatsApp → «عرض بعد التأكيد»): one message, not two.
+    // No offer (off, nothing to offer, refused): the confirmation alone.
+    const done = "تم تأكيد طلبك ✅ هيتجهز ويتشحن خلال يومين عمل، وهنبعتلك رقم البوليصة أول ما يتشحن.";
+    let offered = "";
+    try { offered = await offerUpsell(businessId, orderId, phone, done); } catch (e) { console.error("whatsapp upsell", e); }
+    if (!/^(carousel|offered [1-9])/.test(offered)) await say(businessId, phone, done, orderId);
     return "confirmed";
 }

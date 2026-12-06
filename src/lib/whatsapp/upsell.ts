@@ -177,8 +177,13 @@ async function windowOpen(businessId: string, phone: string) {
     return !!count;
 }
 
-/** `phone` as the chats keep it; null: the order's own number. */
-export async function offerUpsell(businessId: string, orderId: string, phone: string | null): Promise<string> {
+/**
+ * `phone` as the chats keep it; null: the order's own number. `lead`: a line
+ * the offer starts with («تم تأكيد طلبك ✅…»), so the confirmation and the
+ * offer are one message, not two (each WhatsApp message is charged). Sent:
+ * the result starts with «carousel» or «offered» and a number above 0.
+ */
+export async function offerUpsell(businessId: string, orderId: string, phone: string | null, lead?: string): Promise<string> {
     const biz = await businessOf(businessId);
     const s = whatsappSettingsOf(biz?.theme_config).upsell;
     if (!s.enabled) return "off";
@@ -213,7 +218,7 @@ export async function offerUpsell(businessId: string, orderId: string, phone: st
         cards.push({ pick, mediaId, name, price: offerPrice(pick.price, s.discount_percent) });
     }
     if (!cards.length) return "no usable photos";
-    const intro = `🎁 عروض لطلبك بس${first ? ` يا ${first}` : ""}، بخصم ${s.discount_percent}% وبتوصلك مع نفس الطلب من غير مصاريف شحن زيادة.`;
+    const intro = `${lead ? `${lead}\n\n` : ""}🎁 عروض لطلبك بس${first ? ` يا ${first}` : ""}، بخصم ${s.discount_percent}% وبتوصلك مع نفس الطلب من غير مصاريف شحن زيادة.`;
 
     // A carousel: the cards side by side, each with «ضيفه لطلبي» (2 to 10 cards).
     if (cards.length >= 2) {

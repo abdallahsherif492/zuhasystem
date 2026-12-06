@@ -20,6 +20,7 @@ import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
 import { OrderEditDialog } from "@/components/whatsapp/order-edit-dialog";
 import { PrepayReviews } from "@/components/whatsapp/prepay-reviews";
+import { MyMessageCount } from "@/components/whatsapp/my-message-count";
 import { isOwnerRole } from "@/lib/whatsapp/roles";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -203,7 +204,10 @@ function Chats() {
     const topicUnread = (t: Topic) => inTopic(t).filter(c => c.unread > 0 || c.last.direction === "in").length;
     const current: Chat | null = all.find(c => c.phone === open) || null;
     const others = (phone: string) => Object.entries(typing).filter(([email, p]) => p === phone && email !== me).map(([email]) => teamName(email));
+    // Messages I sent from this page since it opened (for «رسايلك النهارده»).
+    const [sentHere, setSentHere] = useState(0);
     const addSent = useCallback((m: WaMessage) => {
+        if (String(m.id).startsWith("tmp-") && m.type !== "note") setSentHere(n => n + 1);
         setThread(prev => (prev && !prev.some(x => x.id === m.id) ? [...prev, m] : prev));
         setChats(prev => (prev ? applyToChats(prev, m, true, me) : prev));
     }, [me]);
@@ -224,6 +228,7 @@ function Chats() {
                 <div className="space-y-2 bg-muted/40 px-3 pb-2 pt-2.5 sm:space-y-2.5 sm:pt-3">
                     <h1 className="flex items-center gap-2 text-lg font-bold sm:text-xl"><MessageCircle className="h-5 w-5 text-[#25d366]" />المحادثات</h1>
                     {businessId && <PrepayReviews businessId={businessId} onOpenChat={phone => { if (phone !== open) { setThread(null); setOpen(phone); } }} />}
+                    {businessId && <MyMessageCount businessId={businessId} email={me} sent={sentHere} />}
                     <div className="relative">
                         <Search className="absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="دوّر برقم أو اسم أو كلمة"
