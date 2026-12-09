@@ -4,6 +4,7 @@ import { previewShippingSyncAction, previewBostaShippingSyncAction, applyShippin
 import { processOrderForVrobo } from '@/lib/vrobo/api';
 import { logIntegrationActivity } from '@/lib/logs/integration-logger';
 import { resolveCronCaller } from './cron-auth';
+import { purgeOldRequestMedia } from '@/lib/requests/server';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co";
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
@@ -262,6 +263,12 @@ export async function GET(request: Request) {
                     break;
                 }
             }
+        }
+
+        // Once a day (the scheduler's run): pictures and videos of return/exchange
+        // requests closed more than 60 days ago leave storage (1 GB on the free plan).
+        if (caller.kind === "scheduler") {
+            await purgeOldRequestMedia().catch(e => console.error("[Auto-Sync] request media purge:", e));
         }
 
         return NextResponse.json({

@@ -38,6 +38,8 @@ const SENDER_DEFAULT: Record<string, string> = {
 interface OrderData {
     id: string; status: string | null; total_amount: number | null; paid_amount: number | null; payment_status: string | null;
     notes: string | null; order_type: string | null;
+    /** re-xxxxxxxx for an order made from a return/exchange request (20261213). */
+    ref_code?: string | null;
     customer_info: { name?: string; phone?: string; phone2?: string; address?: string; governorate?: string; raw_easyorders_gov?: string } | null;
     items: { quantity: number | null; unmapped_name: string | null; variant: { title: string | null; product: { id: string; name: string | null; description: string | null } | null } | null }[];
 }
@@ -80,12 +82,17 @@ function toRow(o: OrderData, book: AreaBook): Row {
     const fromNotes = returnAmountFromNotes(notes);
     const items = itemsText(o);
     let amount = fmt(collect), amountWhy: string | undefined;
-    if (kind === "return") {
+    // A request's order (re-…) carries its own amount: what the courier collects,
+    // or (negative) what it hands her.
+    const own = o.ref_code ? (Number(o.total_amount) || 0) - (Number(o.paid_amount) || 0) : null;
+    if (own !== null && kind !== "normal") {
+        amount = fmt(o.payment_status === "Paid" ? 0 : own);
+    } else if (kind === "return") {
         amount = fromNotes !== null ? fmt(fromNotes) : "";
         amountWhy = fromNotes !== null ? "المبلغ من الملاحظة: اللي المندوب هيدّيه للعميل" : "اكتب المبلغ: بالسالب لو المندوب هيدّي العميل فلوس";
     } else if (kind === "exchange") amountWhy = "التحصيل في الاستبدال: اتأكد من الفرق";
     return {
-        id: o.id, ref: o.id.slice(0, 8), status: String(o.status || ""), include: true,
+        id: o.id, ref: o.ref_code || o.id.slice(0, 8), status: String(o.status || ""), include: true,
         name: cellText(ci.name), address: cellText(ci.address), notes, itemsText: items,
         contents: contentsFor(kind, items, notes),
         gov: place.gov, area: place.area, placeCertainty: place.certainty, placeWhy: place.why,
@@ -153,9 +160,11 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                 const areaBook = readAreaBook(XLSX.utils.sheet_to_json(areasSheet, { header: 1, defval: "" }) as unknown[][]);
                 const data: OrderData[] = [];
                 for (let i = 0; i < orderIds.length; i += 100) {
-                    const { data: part, error: e } = await supabase.from("orders")
-                        .select("id, status, total_amount, paid_amount, payment_status, notes, order_type, customer_info, items:order_items(quantity, unmapped_name, variant:variants(title, product:products(id, name, description)))")
+                    const read = (extra: string) => supabase.from("orders")
+                        .select(`id, status, total_amount, paid_amount, payment_status, notes, order_type${extra}, customer_info, items:order_items(quantity, unmapped_name, variant:variants(title, product:products(id, name, description)))`)
                         .eq("business_id", businessId).in("id", orderIds.slice(i, i + 100));
+                    let { data: part, error: e } = await read(", ref_code");
+                    if (e) ({ data: part, error: e } = await read(""));
                     if (e) throw e;
                     data.push(...((part || []) as unknown as OrderData[]));
                 }

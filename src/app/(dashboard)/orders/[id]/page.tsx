@@ -16,7 +16,9 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { Loader2, ArrowLeft, Printer, Save, Edit, PlusCircle, Trash2, Check, ChevronsUpDown, Search } from "lucide-react";
+import { Loader2, ArrowLeft, Printer, Save, Edit, PlusCircle, Trash2, Check, ChevronsUpDown, Search, RotateCcw } from "lucide-react";
+import { RequestForm } from "@/components/requests/request-form";
+import { DELIVERED_STATUSES } from "@/lib/requests/shared";
 import {
     Table,
     TableBody,
@@ -74,6 +76,7 @@ import { orderLogName } from "@/lib/logs/order-log-name";
 
 export default function OrderDetailsPage() {
     const { activeBusiness, currentUser } = useBusiness();
+    const [requestOpen, setRequestOpen] = useState(false);
 
     const params = useParams();
     const router = useRouter();
@@ -553,13 +556,14 @@ export default function OrderDetailsPage() {
 
     return (
         <div className="space-y-6 max-w-5xl mx-auto">
+            {activeBusiness && <RequestForm businessId={activeBusiness.id} orderId={order.id} open={requestOpen} onOpenChange={setRequestOpen} />}
             {/* Header */}
             <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
                     <Button variant="ghost" size="sm" onClick={() => router.back()}>
                         <ArrowLeft className="h-4 w-4 mr-2" /> Back
                     </Button>
-                    <h1 className="text-2xl font-bold">Order #{order.id.slice(0, 8)}</h1>
+                    <h1 className="text-2xl font-bold">Order #{(order as { ref_code?: string | null }).ref_code || order.id.slice(0, 8)}</h1>
                     <Badge variant={order.status === 'Delivered' ? 'default' : 'secondary'}>
                         {order.status}
                     </Badge>
@@ -575,6 +579,11 @@ export default function OrderDetailsPage() {
                         </>
                     ) : (
                         <>
+                            {DELIVERED_STATUSES.has(String(order.status || "").toLowerCase()) && (
+                                <Button variant="outline" onClick={() => setRequestOpen(true)}>
+                                    <RotateCcw className="mr-2 h-4 w-4" /> استرجاع / استبدال
+                                </Button>
+                            )}
                             <Button variant="outline" onClick={() => window.open(`/orders/${order.id}/invoice`, '_blank')}>
                                 <Printer className="mr-2 h-4 w-4" /> Print
                             </Button>

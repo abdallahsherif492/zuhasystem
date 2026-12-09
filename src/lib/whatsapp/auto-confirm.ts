@@ -8,7 +8,7 @@ import { tappedButtonId } from "@/lib/whatsapp/chats";
 import { notifyTeamOfShippingReply, teamReady } from "@/lib/whatsapp/team-alerts";
 import { supplierFeedReply } from "@/lib/whatsapp/supplier-feed";
 import { prepayProof, startPrepay } from "@/lib/whatsapp/prepay";
-import { CANCEL_CHOICES, CONFIRM_TEMPLATES, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
+import { CANCEL_CHOICES, CONFIRM_TEMPLATES, INSPECT_BEFORE_RECEIPT, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 
 /**
  * What a customer's answer to the confirmation message does.
@@ -324,7 +324,7 @@ async function confirm(businessId: string, m: Incoming, s: WhatsAppSettings, pre
     if (prepay) return "confirmed"; // the payment message says it (prepay.ts), and no offer changes the amount meanwhile
     // «تم تأكيد طلبك» at the top of the offer (Settings → WhatsApp → «عرض بعد التأكيد»): one message, not two.
     // No offer (off, nothing to offer, refused): the confirmation alone.
-    const done = "تم تأكيد طلبك ✅ هيتجهز ويتشحن خلال يومين عمل، وهنبعتلك رقم البوليصة أول ما يتشحن.";
+    const done = `تم تأكيد طلبك ✅ هيتجهز ويتشحن خلال يومين عمل، وهنبعتلك رقم البوليصة أول ما يتشحن.\n${INSPECT_BEFORE_RECEIPT}`;
     let offered = "";
     try { offered = await offerUpsell(businessId, orderId, phone, done); } catch (e) { console.error("whatsapp upsell", e); }
     if (!/^(carousel|offered [1-9])/.test(offered)) await say(businessId, phone, done, orderId);

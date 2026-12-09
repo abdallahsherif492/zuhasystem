@@ -34,7 +34,7 @@ const CLOSED = new Set(["cancelled", "delivered", "collected", "returned", "retu
 export const isOpenOrder = (status: string | null | undefined) => !CLOSED.has(norm(status));
 
 /** An exchange or a return is meant to share a number with the order it follows. */
-const FOLLOW_UP_TYPES = new Set(["replacement", "return"]);
+const FOLLOW_UP_TYPES = new Set(["replacement", "return", "completion", "refund"]);
 
 /** +20, 0020 or a dropped leading zero: the same Egyptian mobile. */
 export function canonicalPhone(n: string): string {

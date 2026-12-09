@@ -45,6 +45,8 @@ export type WaybillOrder = {
     payment_status?: string;
     paid_amount?: number;
     order_type?: string;
+    /** re-xxxxxxxx for an order made from a return/exchange request. */
+    ref_code?: string | null;
 };
 
 type Business = { name?: string | null; logo_url?: string | null; theme_config?: { waybill?: object } | null } | null | undefined;
@@ -78,18 +80,23 @@ export function WaybillCard({ order, business }: { order: WaybillOrder, isFirstO
     const ci = order.customer_info || ({} as WaybillOrder["customer_info"]);
     const phones = [ci.phone, ci.phone2].filter(Boolean);
     const governorate = governorateArabic(ci.governorate) || ci.governorate || "";
-    const stamp = order.order_type === "replacement" ? "استبدال" : order.order_type === "return" ? "استرجاع" : null;
+    const stamp = order.order_type === "replacement" ? "استبدال" : order.order_type === "return" ? "استرجاع" : order.order_type === "completion" ? "استكمال" : null;
 
     let collect = order.total_amount;
     if (order.payment_status === "Paid") collect = 0;
     else if (order.payment_status === "Partially Paid") collect = Math.max(0, order.total_amount - (order.paid_amount || 0));
+    // An exchange where the cheaper piece goes out: the courier hands her the difference.
+    const handOver = order.payment_status !== "Paid" && order.total_amount < 0 ? Math.abs(order.total_amount) : 0;
     const paid = order.payment_status === "Paid" ? order.total_amount : order.payment_status === "Partially Paid" ? order.paid_amount || 0 : 0;
-    const math = [
-        `${money(order.subtotal || 0)} منتجات`,
-        order.shipping_cost > 0 ? `+ ${money(order.shipping_cost)} شحن` : "شحن مجاني",
-        order.discount > 0 ? `− ${money(order.discount)} خصم` : "",
-        order.payment_status === "Partially Paid" && paid > 0 ? `− ${money(paid)} عربون` : "",
-    ].filter(Boolean).join(" ");
+    // A request's order (re-…) collects a difference or the shipping, not its pieces' prices.
+    const math = order.ref_code
+        ? (order.order_type === "completion" ? "مصاريف الشحن" : order.shipping_cost > 0 ? "فرق السعر + الشحن" : "فرق السعر")
+        : [
+            `${money(order.subtotal || 0)} منتجات`,
+            order.shipping_cost > 0 ? `+ ${money(order.shipping_cost)} شحن` : "شحن مجاني",
+            order.discount > 0 ? `− ${money(order.discount)} خصم` : "",
+            order.payment_status === "Partially Paid" && paid > 0 ? `− ${money(paid)} عربون` : "",
+        ].filter(Boolean).join(" ");
 
     const notes = [order.notes, waybill.fixedNote].map(n => (n || "").trim()).filter(Boolean).join(" | ");
     const refusal = refusalNoteFor(waybill, order.shipping_cost, order.actual_shipping_cost);
@@ -99,7 +106,7 @@ export function WaybillCard({ order, business }: { order: WaybillOrder, isFirstO
     const lines = shown.length + (extra > 0 ? 1 : 0);
     // Fewer lines, larger type: the box is the same size either way.
     const density = lines <= 2 ? "big" : lines <= 4 ? "normal" : "dense";
-    const ref = order.id.slice(0, 8);
+    const ref = order.ref_code || order.id.slice(0, 8);
 
     const to = (
         <>
@@ -118,10 +125,13 @@ export function WaybillCard({ order, business }: { order: WaybillOrder, isFirstO
                 const variant = item.variant?.title && item.variant.title !== "Default" ? item.variant.title : null;
                 const arabic = arabicProductLabel(item.variant?.product?.description);
                 const english = density !== "big" && arabic ? shortName(name, variant) : [name, variant].filter(Boolean).join(" - ");
+                // A negative line is a piece the courier collects from her (an exchange).
+                const back = item.quantity < 0;
                 return (
                     <li key={idx}>
-                        <span className="wb-q">{item.quantity}</span>
+                        <span className="wb-q">{back ? `↩${-item.quantity}` : item.quantity}</span>
                         <span className="wb-nm">
+                            {back && <b>يستلم منها: </b>}
                             {arabic && <b>{arabic} </b>}
                             <bdi className="wb-en" dir="ltr">{english}</bdi>
                         </span>
@@ -134,7 +144,13 @@ export function WaybillCard({ order, business }: { order: WaybillOrder, isFirstO
         </ul>
     );
     const notesLine = notes ? <div className="wb-notes"><span>ملاحظات: </span>{notes}</div> : null;
-    const cash = collect > 0 ? (
+    const cash = handOver > 0 ? (
+        <div className="wb-cash">
+            <div className="wb-cash-l">المندوب يسلّم العميل</div>
+            <div className="wb-cash-amt">{money(handOver)} <small>ج</small></div>
+            <div className="wb-cash-math">فرق سعر الاستبدال</div>
+        </div>
+    ) : collect > 0 ? (
         <div className="wb-cash">
             <div className="wb-cash-l">المطلوب تحصيله</div>
             <div className="wb-cash-amt">{money(collect)} <small>ج</small></div>

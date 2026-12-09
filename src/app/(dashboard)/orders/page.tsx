@@ -18,7 +18,9 @@ import {
     TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Loader2, MoreHorizontal, Download, Search, Printer, FilterX, ChevronLeft, ChevronRight, Upload, Repeat, FileSpreadsheet } from "lucide-react";
+import { Plus, Loader2, MoreHorizontal, Download, Search, Printer, FilterX, ChevronLeft, ChevronRight, Upload, Repeat, FileSpreadsheet, RotateCcw } from "lucide-react";
+import { RequestForm } from "@/components/requests/request-form";
+import { DELIVERED_STATUSES } from "@/lib/requests/shared";
 import * as XLSX from "xlsx";
 import { SLIMFIT_BUSINESS_ID, exportSlimfitCourierSheet } from "@/lib/exports/slimfit-courier";
 import { orderNetProfit, overheadRateFor, type OverheadRow, type CourierFees } from "@/lib/orders/net-profit";
@@ -107,7 +109,9 @@ function OrdersContent() {
     // RPC does not return — which courier (for its return fee) and whether a
     // returned order's goods went back on the shelf.
     const [overheadRows, setOverheadRows] = useState<OverheadRow[] | null>(null);
-    const [orderExtras, setOrderExtras] = useState<Map<string, { shipping_company_id: string | null; restock_on_return: boolean | null; courier_code: string | null }>>(new Map());
+    const [orderExtras, setOrderExtras] = useState<Map<string, { shipping_company_id: string | null; restock_on_return: boolean | null; courier_code: string | null; ref_code?: string | null }>>(new Map());
+    // «استرجاع / استبدال» on a delivered order (components/requests/request-form.tsx).
+    const [requestFor, setRequestFor] = useState<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Selection State
@@ -145,13 +149,15 @@ function OrdersContent() {
     useEffect(() => {
         if (!activeBusiness || orders.length === 0) return;
         let cancelled = false;
-        supabase.from("orders")
-            .select("id, shipping_company_id, restock_on_return, courier_code")
-            .eq("business_id", activeBusiness.id)
-            .in("id", orders.map(o => o.id))
-            .then(({ data }) => {
+        const ids = orders.map(o => o.id);
+        const read = (cols: string) => supabase.from("orders").select(cols).eq("business_id", activeBusiness.id).in("id", ids);
+        // ref_code (re-xxxxxxxx) is there from 20261213; before it, the rest still loads.
+        read("id, shipping_company_id, restock_on_return, courier_code, ref_code")
+            .then(async ({ data, error }) => {
+                if (error) data = (await read("id, shipping_company_id, restock_on_return, courier_code")).data;
                 if (cancelled || !data) return;
-                setOrderExtras(new Map(data.map((r: any) => [r.id, r])));
+                type Extra = { id: string; shipping_company_id: string | null; restock_on_return: boolean | null; courier_code: string | null; ref_code?: string | null };
+                setOrderExtras(new Map((data as unknown as Extra[]).map(r => [r.id, r])));
             });
         return () => { cancelled = true; };
     }, [activeBusiness, orders]);
@@ -455,7 +461,7 @@ function OrdersContent() {
                 "قــيــمــة الــشــحــنــة": collectAmount,
                 "شــحــن عــلــى": "المستلم",
                 "شـــحــنــة اســتــبدال": order.order_type === "replacement" ? "نعم" : order.order_type === "return" ? "استرجاع" : "لا",
-                "نوع الأوردر": order.order_type === "replacement" ? "استبدال" : order.order_type === "return" ? "استرجاع" : "عادي",
+                "نوع الأوردر": order.order_type === "replacement" ? "استبدال" : order.order_type === "return" ? "استرجاع" : order.order_type === "completion" ? "استكمال" : order.order_type === "refund" ? "استرداد" : "عادي",
                 "مسموح بفتح الشحنة": "نعم",
                 "حالة الدفع": paymentStatus,
                 "المبلغ المدفوع": paidAmount
@@ -806,7 +812,7 @@ function OrdersContent() {
                                     </TableCell>
                                     <TableCell className="font-mono text-xs">
                                         <div className="flex flex-col gap-1">
-                                            <span>{order.id.slice(0, 8)}</span>
+                                            <span>{orderExtras.get(order.id)?.ref_code || order.id.slice(0, 8)}</span>
                                             {/* The courier's own number (Turbo's, for Layla Home), set
                                                 when the order is sent from Logistics: what to quote
                                                 when calling the courier about it. */}
@@ -817,6 +823,8 @@ function OrdersContent() {
                                             )}
                                             {order.order_type === 'replacement' && <Badge variant="secondary" className="w-fit text-[10px] bg-green-100 text-green-800 hover:bg-green-100">استبدال</Badge>}
                                             {order.order_type === 'return' && <Badge variant="destructive" className="w-fit text-[10px]">استرجاع</Badge>}
+                                            {order.order_type === 'completion' && <Badge variant="secondary" className="w-fit text-[10px] bg-amber-100 text-amber-900 hover:bg-amber-100">استكمال</Badge>}
+                                            {order.order_type === 'refund' && <Badge variant="secondary" className="w-fit text-[10px] bg-violet-100 text-violet-800 hover:bg-violet-100">استرداد</Badge>}
                                         </div>
                                     </TableCell>
                                     <TableCell>
@@ -916,6 +924,12 @@ function OrdersContent() {
                                             >
                                                 <Printer className="h-3 w-3" />
                                             </Button>
+                                            {DELIVERED_STATUSES.has(String(order.status || "").toLowerCase()) && (
+                                                <Button variant="outline" size="sm" className="h-8 px-2" title="طلب استرجاع / استبدال"
+                                                    aria-label="طلب استرجاع / استبدال" onClick={() => setRequestFor(order.id)}>
+                                                    <RotateCcw className="h-3 w-3" />
+                                                </Button>
+                                            )}
                                             <Link href={`/orders/${order.id}`}>
                                                 <Button
                                                     variant="outline"
@@ -935,6 +949,10 @@ function OrdersContent() {
                 </Table>
             </div>
             
+            {activeBusiness && (
+                <RequestForm businessId={activeBusiness.id} orderId={requestFor} open={!!requestFor} onOpenChange={o => { if (!o) setRequestFor(null); }} />
+            )}
+
             {/* Pagination Controls */}
             {totalCount > 0 && (
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-4">

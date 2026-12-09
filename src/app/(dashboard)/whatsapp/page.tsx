@@ -21,6 +21,8 @@ import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
 import { OrderEditDialog } from "@/components/whatsapp/order-edit-dialog";
 import { PrepayReviews } from "@/components/whatsapp/prepay-reviews";
 import { MyMessageCount } from "@/components/whatsapp/my-message-count";
+import { RequestForm, type ChatMedia } from "@/components/requests/request-form";
+import { DELIVERED_STATUSES } from "@/lib/requests/shared";
 import { isOwnerRole } from "@/lib/whatsapp/roles";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -45,7 +47,7 @@ type Filter = "unread" | "waiting" | "mine" | "all";
 type Topic = "all" | "confirm" | "shipping";
 
 interface OrderLite {
-    id: string; status: string; total_amount: number; paid_amount: number | null; created_at: string; closed_by?: string | null;
+    id: string; ref_code?: string | null; status: string; total_amount: number; paid_amount: number | null; created_at: string; closed_by?: string | null;
     customer_info: { name?: string; phone?: string; governorate?: string; address?: string } | null;
     order_items: { quantity: number; variant_id: string | null; unmapped_name: string | null; variants: { title: string | null; products: { name: string | null; image_url?: string | null } | null } | null }[];
 }
@@ -422,12 +424,21 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
     };
 
     const loadOrders = useCallback(async () => {
-        const { data } = await supabase.from("orders")
-            .select("id, status, total_amount, paid_amount, closed_by, created_at, customer_info, order_items(quantity, variant_id, unmapped_name, variants(title, products(name, image_url)))")
+        const read = (extra: string) => supabase.from("orders")
+            .select(`id, status, total_amount, paid_amount, closed_by, created_at, customer_info${extra}, order_items(quantity, variant_id, unmapped_name, variants(title, products(name, image_url)))`)
             .eq("business_id", businessId).ilike("customer_info->>phone", `%${last10(phone)}%`)
             .order("created_at", { ascending: false }).limit(5);
+        // ref_code (re-xxxxxxxx) is there from 20261213; before it, the orders still load.
+        const first = await read(", ref_code");
+        const data = first.error ? (await read("")).data : first.data;
         setOrders((data || []) as unknown as OrderLite[]);
     }, [businessId, phone]);
+    // «استرجاع / استبدال» on a delivered order, with the pictures and videos she sent here.
+    const [requestFor, setRequestFor] = useState<string | null>(null);
+    const chatMedia = useMemo<ChatMedia[]>(() => messages
+        .filter(m => m.direction === "in" && m.media_id && (m.type === "image" || m.type === "video") && Date.now() - Date.parse(m.sent_at) < 30 * 86_400_000)
+        .map(m => ({ id: m.media_id!, type: m.type as "image" | "video", sent_at: m.sent_at }))
+        .reverse(), [messages]);
     useEffect(() => {
         let gone = false;
         (async () => { if (!gone) await loadOrders(); })();
@@ -733,7 +744,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                                     : <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-muted text-lg">📦</span>}
                                 <div className="min-w-0 flex-1 text-sm">
                                     <p className="flex items-center gap-2 truncate">
-                                        <span className="font-mono text-[13px] font-bold tracking-wider" dir="ltr">#{orderRef(o.id)}</span>
+                                        <span className="font-mono text-[13px] font-bold tracking-wider" dir="ltr">#{o.ref_code ? o.ref_code.toUpperCase() : orderRef(o.id)}</span>
                                         <span className={cn("text-xs font-semibold", waiting ? "text-amber-600" : "text-muted-foreground")}>{STATUS_AR[o.status?.toLowerCase()] || o.status}</span>
                                     </p>
                                     <p className="truncate font-semibold">{egp(o.total_amount)}</p>
@@ -751,6 +762,9 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                                     )}
                                     <div className="mt-1 flex flex-wrap gap-1.5">
                                         <button type="button" onClick={() => setEditing(o.id)} className="rounded-md border px-2.5 py-1 text-xs font-semibold hover:bg-muted">عدّل الأوردر</button>
+                                        {DELIVERED_STATUSES.has(String(o.status || "").toLowerCase()) && (
+                                            <button type="button" onClick={() => setRequestFor(o.id)} className="rounded-md border px-2.5 py-1 text-xs font-semibold hover:bg-muted">استرجاع / استبدال</button>
+                                        )}
                                     </div>
                                     {waiting && (
                                         <div className="mt-1 flex gap-1.5">
@@ -938,6 +952,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                 replies={savedReplies} ready={repliesReady} reload={reloadReplies} />
             <OrderEditDialog orderId={editing} businessId={businessId} userEmail={currentUser?.email || null}
                 onClose={() => { setEditing(null); loadOrders(); }} />
+            <RequestForm businessId={businessId} orderId={requestFor} open={!!requestFor} onOpenChange={o => { if (!o) setRequestFor(null); }} chatMedia={chatMedia} />
             {cancelling && (
                 <CancelOrderDialog customerName={cancelling.customer_info?.name || name} only={FLOW_CANCEL_REASONS} description="العميل قال إيه؟"
                     open onOpenChange={v => { if (!v) setCancelling(null); }}

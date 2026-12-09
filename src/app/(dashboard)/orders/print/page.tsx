@@ -18,6 +18,7 @@ function PrintContent() {
     const idsParam = searchParams.get("ids");
     const [orders, setOrders] = useState<WaybillOrder[]>([]);
     const [loading, setLoading] = useState(true);
+    const [skipped, setSkipped] = useState<string[]>([]);
 
     const { activeBusiness } = require("@/contexts/BusinessContext").useBusiness();
 
@@ -46,7 +47,14 @@ function PrintContent() {
                 .in("id", ids);
 
             if (data) {
-                const formatted = data.map((o: any) => ({
+                // A return is never printed with the warehouse's waybills: the courier
+                // picks it up from the customer (a request's return goes to Telegraph
+                // by API, lib/requests/server.ts).
+                type Kind = { id: string; order_type?: string | null; ref_code?: string | null };
+                const apiReturn = (o: Kind) => String(o.order_type || "").toLowerCase() === "return";
+                const skipped = (data as Kind[]).filter(apiReturn);
+                if (skipped.length) setSkipped(skipped.map(o => String(o.ref_code || o.id.slice(0, 8)).toUpperCase()));
+                const formatted = data.filter(o => !apiReturn(o as Kind)).map((o: any) => ({
                     ...o,
                     customer_info: o.customer_info || {}
                 }));
@@ -70,7 +78,7 @@ function PrintContent() {
     }, [loading, orders]);
 
     if (loading) return <div className="flex justify-center p-10"><Loader2 className="animate-spin" /> Preparing Waybills...</div>;
-    if (orders.length === 0) return <div>No orders selected</div>;
+    if (orders.length === 0) return <div dir="rtl" className="p-6">{skipped.length ? `أوردرات الاسترجاع (${skipped.join("، ")}) مش بتتطبع: بتروح لشركة الشحن على طول.` : "No orders selected"}</div>;
 
     const pages = chunk(orders, 3);
 
@@ -113,6 +121,11 @@ function PrintContent() {
                 }
             `}</style>
 
+            {skipped.length > 0 && (
+                <p dir="rtl" className="mx-auto mb-4 w-fit rounded-lg bg-amber-100 px-4 py-2 text-sm text-amber-900 print:hidden">
+                    أوردرات الاسترجاع ({skipped.join("، ")}) اتشالت من الطباعة: بتروح لشركة الشحن على طول.
+                </p>
+            )}
             {/* Screen Preview Implementation */}
             <div className="flex flex-col gap-8 print:hidden items-center">
                 {pages.map((pageOrders, pageIdx) => (

@@ -40,11 +40,17 @@ export async function previewTelegraphShippingSyncInternal(businessId: string): 
         );
 
         // Fetch active orders (Shipped, Waiting for Shipping, Prepared, etc) that might need syncing
-        const { data: orders, error: ordersError } = await supabase
+        // ref_code: an order made from a return/exchange request is re-xxxxxxxx at the
+        // courier (20261213); before that column exists the plain read still works.
+        const readActive = (cols: string) => supabase
             .from("orders")
-            .select("id, customer_info, status, tags")
+            .select(cols)
             .eq("business_id", businessId)
             .in("status", ["Prepared", "Hold To redeliver", "Shipped", "Returning"]);
+        type Active = { id: string; customer_info: unknown; status: string; tags: unknown; ref_code?: string | null };
+        type Read = { data: Active[] | null; error: { message: string } | null };
+        let { data: orders, error: ordersError } = await readActive("id, customer_info, status, tags, ref_code") as unknown as Read;
+        if (ordersError) ({ data: orders, error: ordersError } = await readActive("id, customer_info, status, tags") as unknown as Read);
 
         if (ordersError) throw new Error(ordersError.message);
         if (!orders || orders.length === 0) return { updates: [], debugInfo: { message: "No active orders found" } };
@@ -63,7 +69,7 @@ export async function previewTelegraphShippingSyncInternal(businessId: string): 
         }
 
         // We use the first 8 characters of order id as refNumber
-        const refNumbers = orders.map(o => o.id.substring(0, 8));
+        const refNumbers = orders.map(o => o.ref_code || o.id.substring(0, 8));
         const token = await loginAccurate(telegraphConfig.username, telegraphConfig.password);
         const accurateShipments = await fetchAccurateShipments(token, refNumbers);
         
@@ -79,7 +85,7 @@ export async function previewTelegraphShippingSyncInternal(businessId: string): 
         const updates: SyncPreviewItem[] = [];
 
         for (const order of orders) {
-            const shortId = order.id.substring(0, 8);
+            const shortId = order.ref_code || order.id.substring(0, 8);
             const accurateMatch = accurateShipments.find(s => {
                 const matchRef = s.zuhaRef ? s.zuhaRef : s.refNumber;
                 return matchRef && matchRef.toLowerCase() === shortId.toLowerCase();

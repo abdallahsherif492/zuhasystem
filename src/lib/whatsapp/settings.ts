@@ -46,6 +46,8 @@ export interface WhatsAppSettings {
  * approved as they are.
  */
 export const PREPAY_PERCENT = 5;
+/** The owner's rule, said in every «طلبك اتأكد» message (auto-confirm.ts, prepay.ts). */
+export const INSPECT_BEFORE_RECEIPT = "📦 برجاء معاينة وتجربة المنتج مع المندوب قبل الاستلام، غير متاح استرجاع أو استبدال بعد الاستلام.";
 
 export interface WorkloadAlerts {
     enabled: boolean;

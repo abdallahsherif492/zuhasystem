@@ -148,6 +148,13 @@ export const TEMPLATES: TemplateDef[] = [
         buttons: ["ابعتهم"],
     },
     {
+        // The answer to a return/exchange request (lib/requests/server.ts) when the customer has not
+        // written in the last 24 hours; inside the window the owner's own text goes instead.
+        name: "order_request_update", purpose: "رد على طلب استرجاع أو استبدال أو قطعة ناقصة (اتقبل، اترفض، الفلوس اتحولت)",
+        body: "أهلاً {{1}} 🌸\nبخصوص طلب {{2}} على أوردرك رقم {{3}}:\n{{4}}\n\nلو عندك أي سؤال ابعتلنا هنا.",
+        example: ["ساره", "استرجاع", "6D8BA1B2", "تم قبول طلب الاسترجاع ✅ المندوب هيجيلك خلال 2–4 أيام عمل يستلم طقم بلانشات خشب، وهيسلمك 830 جنيه."],
+    },
+    {
         name: "order_confirm_v3", purpose: "أوردر جديد: تأكيد كاش عند الاستلام أو دفع انستا/محفظة بخصم 5٪، بصور المنتجات",
         body: CONFIRM_V3_BODY,
         example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655", "مدينة نصر، شارع عباس العقاد، عمارة 12", "القاهرة", "622"],

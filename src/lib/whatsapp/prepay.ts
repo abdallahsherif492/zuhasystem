@@ -1,6 +1,6 @@
 import { admin, businessOf } from "@/lib/whatsapp/server";
 import { say } from "@/lib/whatsapp/system-text";
-import { PREPAY_PERCENT, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
+import { INSPECT_BEFORE_RECEIPT, PREPAY_PERCENT, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 
 /**
  * «تأكيد (انستا/محفظة -5%)»: paying ahead for 5% off, to bring the cash in
@@ -89,6 +89,8 @@ export async function startPrepay(businessId: string, orderId: string, phone: st
         "",
         `وابعت صورة التحويل (سكرين شوت) هنا قبل الساعة ${cairoTime(offer.expires_at)}، وهنطبّق الخصم على طول.`,
         `لو ماحولتش مفيش مشكلة: طلبك هيتشحن عادي والدفع عند الاستلام ${egp(offer.due_before)}.`,
+        "",
+        INSPECT_BEFORE_RECEIPT,
     ].join("\n"), orderId);
     return true;
 }

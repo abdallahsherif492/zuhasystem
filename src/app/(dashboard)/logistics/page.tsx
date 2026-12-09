@@ -130,6 +130,15 @@ function LogisticsContent() {
     const searchParams = useSearchParams();
     const router = useRouter();
     const [orders, setOrders] = useState<any[]>([]);
+    // Orders made from a return/exchange request carry re-xxxxxxxx on their
+    // waybill (20261213): a few rows, read on their own so the main read does
+    // not depend on the column.
+    const [refCodes, setRefCodes] = useState<Map<string, string>>(new Map());
+    useEffect(() => {
+        if (!activeBusiness) return;
+        supabase.from("orders").select("id, ref_code").eq("business_id", activeBusiness.id).not("ref_code", "is", null).limit(2000)
+            .then(({ data, error }) => { if (!error) setRefCodes(new Map((data || []).map((o: { id: string; ref_code: string }) => [o.id, o.ref_code.toLowerCase()]))); });
+    }, [activeBusiness]);
     const [loading, setLoading] = useState(true);
 
     // Filters & Selection
@@ -630,6 +639,7 @@ function LogisticsContent() {
         const match = orders.find(o => {
             const id = String(o.id || "").toLowerCase();
             if (id === code || id.startsWith(code)) return true;
+            if (refCodes.get(o.id) === code) return true;
             if (o.easyorders_id && String(o.easyorders_id).toLowerCase() === code) return true;
             // Some couriers print the recipient's phone as the only barcode.
             const phone = String(o.customer_info?.phone || "").replace(/\D/g, "");
@@ -670,7 +680,7 @@ function LogisticsContent() {
                     ?.scrollIntoView({ block: "center", behavior: "smooth" });
             });
         }
-    }, [orders, filteredOrders, selectedOrders, beep, t]);
+    }, [orders, filteredOrders, selectedOrders, beep, t, refCodes]);
 
     useBarcodeScanner({ enabled: scannerOn, onScan: handleScan });
 

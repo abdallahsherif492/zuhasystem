@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { canOpenPage } from "@/lib/navigation-access";
 import { useStarterMode, STARTER_PAGES } from "@/hooks/use-starter-mode";
 import { Button } from "@/components/ui/button";
-import { LayoutDashboard, AlertTriangle, Package, ShoppingCart, Settings, Users, Truck, Banknote, LineChart, ShoppingBag, Megaphone, Box, DollarSign, ShieldCheck, FileText, Ticket, CreditCard, Clock, Inbox, Calendar, LogOut, Globe, ChevronDown, ChevronRight, BarChart3, PieChart, History, BookOpen, Wallet, Upload, LifeBuoy, XCircle, Layers, Target, MessageCircle } from "lucide-react";
+import { LayoutDashboard, AlertTriangle, Package, ShoppingCart, Settings, Users, Truck, Banknote, LineChart, ShoppingBag, Megaphone, Box, DollarSign, ShieldCheck, FileText, Ticket, CreditCard, Clock, Inbox, Calendar, LogOut, Globe, ChevronDown, ChevronRight, BarChart3, PieChart, History, BookOpen, Wallet, Upload, LifeBuoy, XCircle, Layers, Target, MessageCircle, RotateCcw } from "lucide-react";
 
 import Image from "next/image";
 import { useState, useEffect } from "react";
@@ -99,6 +99,7 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
     // queue is visible without opening it — previously the only way to know
     // work had arrived was to go and look.
     const [waitingCount, setWaitingCount] = useState(0);
+    const [requestsUnread, setRequestsUnread] = useState(0);
     const waChats = useWhatsAppWaiting(activeBusiness?.id);
     useEffect(() => {
         if (!activeBusiness) return;
@@ -118,8 +119,15 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
                 .eq("business_id", activeBusiness.id)
                 .in("status", WAITING_STATUSES);
             if (!MISSED_ORDERS_IN_QUEUE) query = query.or("order_type.is.null,order_type.neq.missed");
-            const { count } = await query;
-            if (!cancelled) setWaitingCount(count ?? 0);
+            const [{ count }, unread] = await Promise.all([
+                query,
+                // Requests with something I have not read (20261213_order_requests.sql).
+                supabase.rpc("order_requests_unread", { p_business_id: activeBusiness.id }),
+            ]);
+            if (!cancelled) {
+                setWaitingCount(count ?? 0);
+                setRequestsUnread(unread.error ? 0 : Number(unread.data) || 0);
+            }
         };
         load();
         // Refresh periodically: platform orders arrive by webhook, not by
@@ -173,6 +181,7 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
                     ]
                 },
                 { title: t("WhatsApp"), href: "/whatsapp", icon: MessageCircle },
+                { title: "طلبات الاسترجاع", href: "/requests", icon: RotateCcw },
                 { title: t("Customers"), href: "/customers", icon: Users },
                 { title: t("Support"), href: "/support", icon: Ticket },
             ]
@@ -384,6 +393,9 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
                                                     <span className="flex-1 text-start">{item.title}</span>
                                                     {item.href === "/whatsapp" && waChats > 0 && (
                                                         <span className="ms-2 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#25d366] px-1.5 text-[11px] font-bold tabular-nums text-white">{waChats}</span>
+                                                    )}
+                                                    {item.href === "/requests" && requestsUnread > 0 && (
+                                                        <span className="ms-2 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1.5 text-[11px] font-bold tabular-nums text-white" title="طلبات فيها رسايل جديدة">{requestsUnread}</span>
                                                     )}
                                                 </Button>
                                             </Link>
