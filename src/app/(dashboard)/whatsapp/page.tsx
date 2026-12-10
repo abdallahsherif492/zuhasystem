@@ -74,6 +74,22 @@ function listTime(iso: string) {
     return new Date(iso).toLocaleDateString("ar-EG-u-nu-latn", { day: "numeric", month: "numeric", timeZone: TZ });
 }
 
+/**
+ * The chats list as last read, per business and person, kept while the app is
+ * open: coming back to this page reads only what changed (whatsapp_chat_sync,
+ * 20261210). The whole list is read again every 6 hours (a chat deleted by
+ * someone else, chats passing 60 days).
+ */
+const chatsKept = new Map<string, { at: string; fullAt: number; chats: Chat[] }>();
+const FULL_EVERY_MS = 6 * 3_600_000;
+const byLatest = (a: Chat, b: Chat) => Date.parse(b.last.sent_at) - Date.parse(a.last.sent_at);
+/** The chats that changed, in place of their old rows, the list newest first. */
+function mergeChats(base: Chat[], changed: Chat[]): Chat[] {
+    const byPhone = new Map(base.map(c => [c.phone, c]));
+    for (const c of changed) byPhone.set(c.phone, c);
+    return [...byPhone.values()].sort(byLatest);
+}
+
 export default function WhatsAppChatsPage() {
     return <Suspense fallback={<div className="flex h-64 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin" /></div>}><Chats /></Suspense>;
 }
@@ -84,10 +100,18 @@ function Chats() {
     const params = useSearchParams();
     const businessId = activeBusiness?.id;
     const me = currentUser?.email?.toLowerCase() ?? null;
-    // The list: one row per chat, worked out in the database (whatsapp_chat_list,
-    // 20261129). The open chat's messages are read when it opens. Both follow
-    // the live feed without reading anything again.
-    const [chats, setChats] = useState<Chat[] | null>(null);
+    // The list: one row per chat, worked out in the database (whatsapp_chat_sync,
+    // 20261210): whole the first time, then only the chats that changed. The
+    // open chat's messages are read when it opens. Both follow the live feed
+    // without reading anything again.
+    const listKey = `${businessId}:${me}`;
+    const [chats, setChats] = useState<Chat[] | null>(() => (businessId ? chatsKept.get(listKey)?.chats ?? null : null));
+    // Whose list `chats` holds: after switching business it is the old one until read.
+    const chatsKey = useRef<string | null>(businessId && chatsKept.has(listKey) ? listKey : null);
+    useEffect(() => {
+        const kept = chatsKept.get(listKey);
+        if (chats && kept && chatsKey.current === listKey) kept.chats = chats;
+    }, [chats, listKey]);
     const [thread, setThread] = useState<WaMessage[] | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
     const [filter, setFilter] = useState<Filter>(params.get("phone") ? "all" : "waiting");
@@ -109,8 +133,26 @@ function Chats() {
         if (!businessId) return;
         let gone = false;
         (async () => {
+            const key = `${businessId}:${me}`;
+            const kept = chatsKept.get(key);
+            const onlyChanged = !!kept && Date.now() - kept.fullAt < FULL_EVERY_MS;
+            // A minute back: a message being saved while the list was read is read again, not missed.
+            const since = onlyChanged ? new Date(Date.parse(kept.at) - 60_000).toISOString() : null;
+            const sync = await supabase.rpc("whatsapp_chat_sync", { p_business: businessId, p_since: since });
+            if (gone) return;
+            if (!sync.error && sync.data) {
+                const { at, rows } = sync.data as { at: string; rows: ChatListRow[] };
+                const got = (rows || []).map(chatFromRow);
+                const same = chatsKey.current === key;
+                chatsKey.current = key;
+                chatsKept.set(key, { at, fullAt: onlyChanged ? kept.fullAt : Date.now(), chats: kept?.chats ?? [] });
+                setChats(prev => (onlyChanged ? mergeChats(same && prev ? prev : kept.chats, got) : got.sort(byLatest)));
+                return;
+            }
+            // Before 20261210: the whole list every time.
             const rpc = await supabase.rpc("whatsapp_chat_list", { p_business: businessId, p_days: 60 });
             if (gone) return;
+            chatsKey.current = null;
             if (!rpc.error) { setChats(((rpc.data || []) as ChatListRow[]).map(chatFromRow)); return; }
             // Before 20261129: the latest messages, light columns (PostgREST gives at most 1,000).
             const { data, error } = await supabase.from("whatsapp_messages")
@@ -148,17 +190,33 @@ function Chats() {
         return () => { supabase.removeChannel(channel); };
     }, [businessId, me, resync]);
 
-    // The open chat's messages (the last 300), read when it opens.
+    // The open chat's messages (the last 300), read when it opens. Read again
+    // (tick), only its last 30, put in place of the ones held: what the live
+    // feed may have missed is new, and the whole chat each time cost egress.
+    const threadOf = useRef<string | null>(null);
+    const threadNow = useRef(thread);
+    useEffect(() => { threadNow.current = thread; }, [thread]);
     useEffect(() => {
         if (!businessId || !open) return;
         let gone = false;
         (async () => {
+            // Held already (not a chat opened again after it was closed): only the latest.
+            const again = threadOf.current === `${businessId}:${open}` && !!threadNow.current?.some(m => m.customer_phone === open && !m.id.startsWith("tmp-"));
             const { data } = await supabase.from("whatsapp_messages").select("*")
-                .eq("business_id", businessId).eq("customer_phone", open).order("sent_at", { ascending: false }).limit(300);
+                .eq("business_id", businessId).eq("customer_phone", open).order("sent_at", { ascending: false }).limit(again ? 30 : 300);
             if (gone) return;
+            threadOf.current = `${businessId}:${open}`;
             const fresh = ((data || []) as WaMessage[]).reverse();
-            // Read again (tick): messages still being sent stay at the end.
-            setThread(prev => [...fresh, ...(prev || []).filter(m => m.id.startsWith("tmp-") && m.customer_phone === open)]);
+            // Messages still being sent stay at the end.
+            setThread(prev => {
+                const sending = (prev || []).filter(m => m.id.startsWith("tmp-") && m.customer_phone === open);
+                if (!again || !prev) return [...fresh, ...sending];
+                const byId = new Map(fresh.map(m => [m.id, m]));
+                const held = prev.filter(m => !m.id.startsWith("tmp-") && m.customer_phone === open).map(m => byId.get(m.id) ?? m);
+                const known = new Set(held.map(m => m.id));
+                const all = [...held, ...fresh.filter(m => !known.has(m.id))].sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at));
+                return [...all, ...sending];
+            });
             // Opened: its messages are read (the read call marks them; the list follows at once).
             setChats(prev => prev?.map(c => (c.phone === open ? { ...c, unread: 0 } : c)) ?? prev);
         })();

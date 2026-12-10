@@ -123,7 +123,8 @@ export interface ChatListRow {
     waiting: number; unread: number; mine: boolean; last_in_at: string | null; topic: Chat["topic"];
 }
 export const chatFromRow = (r: ChatListRow): Chat => ({
-    phone: r.customer_phone, name: r.contact_name, last: r.last, waiting: r.waiting, unread: r.unread, mine: r.mine,
+    // whatsapp_chat_sync (20261210) sends the last message without its phone: it is the chat's.
+    phone: r.customer_phone, name: r.contact_name, last: { ...r.last, customer_phone: r.customer_phone }, waiting: r.waiting, unread: r.unread, mine: r.mine,
     lastIn: r.last_in_at ? ({ sent_at: r.last_in_at } as WaMessage) : null, topic: r.topic,
 });
 

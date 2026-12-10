@@ -24,6 +24,21 @@ const ORDER_COLS = "id, status, customer_info, subtotal, total_amount, total_cos
 export type ChatOrder = EditableOrder & { status: string };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * The catalogue, kept 2 minutes: the dialog opens for one chat after another,
+ * and each read is ~190 KB out of Supabase (its Free plan counts the egress,
+ * December 2026). A failed read is not kept.
+ */
+const catalogKept = new Map<string, { at: number; read: Promise<any[]> }>();
+function catalogOf(businessId: string): Promise<any[]> {
+    const hit = catalogKept.get(businessId);
+    if (hit && Date.now() - hit.at < 120_000) return hit.read;
+    const read = Promise.resolve(supabase.from("products").select("*, variants(*)").eq("business_id", businessId).order("name"))
+        .then(({ data, error }) => { if (error) catalogKept.delete(businessId); return data || []; });
+    catalogKept.set(businessId, { at: Date.now(), read });
+    return read;
+}
+
 export function useOrderEditor(businessId: string | undefined, orderId: string | null, userEmail: string | null) {
     const [order, setOrder] = useState<ChatOrder | null>(null);
     const [products, setProducts] = useState<any[]>([]);
@@ -37,9 +52,9 @@ export function useOrderEditor(businessId: string | undefined, orderId: string |
         if (!businessId || !orderId) return;
         let gone = false;
         (async () => {
-            const [{ data: o }, { data: p }, b] = await Promise.all([
+            const [{ data: o }, p, b] = await Promise.all([
                 supabase.from("orders").select(ORDER_COLS).eq("business_id", businessId).eq("id", orderId).maybeSingle(),
-                supabase.from("products").select("*, variants(*)").eq("business_id", businessId).order("name"),
+                catalogOf(businessId),
                 loadBundles(supabase, businessId).then(r => r.bundles).catch(() => [] as Bundle[]),
             ]);
             if (gone) return;

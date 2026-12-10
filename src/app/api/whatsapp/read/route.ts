@@ -18,7 +18,8 @@ export async function POST(request: Request) {
         const { data: last } = await admin.from("whatsapp_messages").select("id")
             .eq("business_id", body.business_id).eq("customer_phone", body.customer_phone).eq("direction", "in").neq("type", "reaction")
             .order("sent_at", { ascending: false }).limit(1).maybeSingle();
-        if (last) await admin.from("whatsapp_messages").update({ status: "received", status_at: null }).eq("id", last.id);
+        // status_at: when it changed, so the others' lists see it (whatsapp_chat_sync, 20261210).
+        if (last) await admin.from("whatsapp_messages").update({ status: "received", status_at: new Date().toISOString() }).eq("id", last.id);
         return NextResponse.json({ ok: true });
     }
 
