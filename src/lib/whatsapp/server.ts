@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { GRAPH } from "@/lib/whatsapp/config";
 
 /**
@@ -13,32 +13,53 @@ const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
     || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRlbGtra251eWdqZWptcWN2eWV2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjY1MTU5NDAsImV4cCI6MjA4MjA5MTk0MH0.7q4Vyfz0CxAHCy49bKU6iy9xay0IxsqtMe4UATcg_cU";
 export const admin = createClient(supabaseUrl, process.env.SUPABASE_SERVICE_ROLE_KEY || "", { auth: { persistSession: false } });
 
+/**
+ * A read, tried once more when it fails. A warm server keeps its connection
+ * to Supabase open between requests; after a quiet spell Supabase may have
+ * closed it, and the first request on it fails without ever reaching Supabase
+ * ("fetch failed": nothing in Supabase's logs). The second try opens a new one.
+ */
+async function retried<R extends { error: unknown }>(read: () => PromiseLike<R>): Promise<R> {
+    const first = await read();
+    if (!first.error) return first;
+    await new Promise(r => setTimeout(r, 400));
+    return read();
+}
+
+const UNREACHABLE = "السيستم مش قادر يوصل للداتابيز دلوقتي. جرّب تاني بعد ثواني.";
+
 /** The signed-in member of the business, or why not. */
 export async function memberOf(businessId: string): Promise<{ email: string } | { error: string; status: number }> {
     const store = await cookies();
     const sb = createServerClient(supabaseUrl, anonKey, { cookies: { getAll: () => store.getAll(), setAll() { /* read-only */ } } });
-    const { data: { user } } = await sb.auth.getUser();
-    if (!user?.email) return { error: "سجّل دخول الأول.", status: 401 };
-    const { data } = await admin.from("business_users").select("id").eq("business_id", businessId).ilike("user_email", user.email).maybeSingle();
+    // A dropped connection is not a signed-out user: asked once more, and said as it is.
+    const { data: { user }, error: authError } = await retried(() => sb.auth.getUser().then(r => isAuthRetryableFetchError(r.error) ? r : { ...r, error: null }));
+    if (!user?.email) return isAuthRetryableFetchError(authError) ? { error: UNREACHABLE, status: 503 } : { error: "سجّل دخول الأول.", status: 401 };
+    const { data, error } = await retried(() => admin.from("business_users").select("id").eq("business_id", businessId).ilike("user_email", user.email!).maybeSingle());
+    if (error) return { error: UNREACHABLE, status: 503 };
     if (!data) return { error: "مش عضو في البيزنس ده.", status: 403 };
     return { email: user.email.toLowerCase() };
 }
 
+/** The row; null when there is none; undefined when it could not be read. */
 async function readBusiness(businessId: string) {
-    const { data } = await admin.from("businesses").select("name, theme_config").eq("id", businessId).maybeSingle();
+    const { data, error } = await retried(() => admin.from("businesses").select("name, theme_config").eq("id", businessId).maybeSingle());
+    if (error) { console.error("whatsapp: business not read", error.message); return undefined; }
     return data;
 }
-const businessCache = new Map<string, { at: number; row: Awaited<ReturnType<typeof readBusiness>> }>();
+const businessCache = new Map<string, { at: number; row: Exclude<Awaited<ReturnType<typeof readBusiness>>, undefined> }>();
 /**
  * A business's name and settings, kept 3 minutes on this server. The WhatsApp
  * paths read them several times for every message in and out, and every read
  * is a request Supabase logs (its free plan counts the log volume). A change
- * in Settings reaches them within 3 minutes.
+ * in Settings reaches them within 3 minutes. A read that fails is not kept:
+ * the last settings this server read are used, and the next call reads again.
  */
 export async function businessOf(businessId: string) {
     const hit = businessCache.get(businessId);
     if (hit && Date.now() - hit.at < 180_000) return hit.row;
     const row = await readBusiness(businessId);
+    if (row === undefined) return hit?.row ?? null;
     businessCache.set(businessId, { at: Date.now(), row });
     return row;
 }
@@ -50,19 +71,27 @@ const accountCache = new Map<string, { at: number; account: WaAccount | null }>(
  * The business's connected number and the token to send with, kept 3 minutes
  * on this server: every message in and out asked for it twice (2,000 reads a
  * day). A reconnected number is used within 3 minutes.
+ *
+ * Only a read that found no number means "no number". A read that failed
+ * used to be kept as that for 3 minutes, and every message in those minutes
+ * said «مفيش رقم واتساب متربط» (December 2026). Now it is not kept: the
+ * number this server last read is used, and the next message reads again.
  */
 export async function accountOf(businessId: string): Promise<WaAccount | null> {
     const hit = accountCache.get(businessId);
     if (hit && Date.now() - hit.at < 180_000) return hit.account;
     const account = await readAccount(businessId);
+    if (account === undefined) return hit?.account ?? null;
     accountCache.set(businessId, { at: Date.now(), account });
     return account;
 }
 
-async function readAccount(businessId: string): Promise<WaAccount | null> {
+/** The number and token; null when none is connected; undefined when it could not be read. */
+async function readAccount(businessId: string): Promise<WaAccount | null | undefined> {
     // app_id (20261206) only for a business on its own Meta app; read apart so an older table still works.
-    const { data } = await admin.from("whatsapp_accounts").select("business_id, phone_number_id, waba_id, access_token")
-        .eq("business_id", businessId).order("connected_at", { ascending: false }).limit(1).maybeSingle();
+    const { data, error } = await retried(() => admin.from("whatsapp_accounts").select("business_id, phone_number_id, waba_id, access_token")
+        .eq("business_id", businessId).order("connected_at", { ascending: false }).limit(1).maybeSingle());
+    if (error) { console.error("whatsapp: account not read", error.message); return undefined; }
     if (!data) return null;
     const token = data.access_token === "env" ? process.env.WHATSAPP_TOKEN || "" : data.access_token;
     const own = data.access_token === "env" ? null : await admin.from("whatsapp_accounts").select("app_id").eq("phone_number_id", data.phone_number_id).maybeSingle().then(r => r.data?.app_id || null, () => null);
