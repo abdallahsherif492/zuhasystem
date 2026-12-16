@@ -55,12 +55,27 @@ export function ProductEditor({ productId }: { productId?: string }) {
     const [notFound, setNotFound] = useState(false);
     const [name, setName] = useState("");
     const [description, setDescription] = useState("");
+    const [vendor, setVendor] = useState("");
+    const [vendors, setVendors] = useState<string[]>([]);
     const [archived, setArchived] = useState(false);
     const [hasOptions, setHasOptions] = useState(false);
     const [variants, setVariants] = useState<Draft[]>([blank()]);
     const [original, setOriginal] = useState<ProductRow | null>(null);
     const [saving, setSaving] = useState(false);
     const [tried, setTried] = useState(false);
+
+    // Suggestions for the vendor: the suppliers on the books and the vendors already typed.
+    useEffect(() => {
+        if (!businessId) return;
+        Promise.all([
+            supabase.from("suppliers").select("name").eq("business_id", businessId),
+            supabase.from("products").select("vendor").eq("business_id", businessId).not("vendor", "is", null),
+        ]).then(([s, p]) => {
+            const names = [...(s.data || []).map(r => r.name), ...(p.data || []).map(r => (r as { vendor: string | null }).vendor)]
+                .map(n => String(n || "").trim()).filter(Boolean);
+            setVendors([...new Set(names)].sort((a, b) => a.localeCompare(b)));
+        });
+    }, [businessId]);
 
     useEffect(() => {
         if (!businessId || !productId) return;
@@ -75,6 +90,7 @@ export function ProductEditor({ productId }: { productId?: string }) {
                 setOriginal(p);
                 setName(p.name);
                 setDescription(p.description || "");
+                setVendor(String((p as { vendor?: string | null }).vendor || ""));
                 setArchived(!!p.archived);
                 setHasOptions(vs.length > 1 || (vs[0] && vs[0].title !== "Default"));
                 setVariants(vs.length ? vs.map(v => ({
@@ -142,6 +158,12 @@ export function ProductEditor({ productId }: { productId?: string }) {
             toast.error(productError(error));
             return;
         } else savedId = data as string;
+        // The vendor is saved on its own: save_product does not know the column (20261216).
+        const vendorNow = vendor.trim() || null;
+        if (savedId && vendorNow !== (((original as { vendor?: string | null } | null)?.vendor) || null)) {
+            const { error: vErr } = await supabase.from("products").update({ vendor: vendorNow }).eq("business_id", businessId).eq("id", savedId);
+            if (vErr) toast.error("المنتج اتحفظ، بس الـ Vendor ماتحفظش. جرّب تاني.");
+        }
         setSaving(false);
 
         logBusinessAction({
@@ -202,6 +224,11 @@ export function ProductEditor({ productId }: { productId?: string }) {
                     <Label htmlFor="p-desc">الوصف</Label>
                     <Textarea id="p-desc" rows={3} value={description} onChange={e => setDescription(e.target.value)}
                         placeholder="اختياري. أول سطر بالعربي بيظهر جنب اسم المنتج على البوليصة وفي شيت شركة الشحن." />
+                </div>
+                <div className="space-y-1.5">
+                    <Label htmlFor="p-vendor">الـ Vendor (المورّد)</Label>
+                    <Input id="p-vendor" list="p-vendors" value={vendor} onChange={e => setVendor(e.target.value)} placeholder="مثلًا: Mazaya" />
+                    <datalist id="p-vendors">{vendors.map(v => <option key={v} value={v} />)}</datalist>
                 </div>
             </section>
 

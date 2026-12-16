@@ -13,9 +13,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PurchaseListPdf } from "@/components/purchases/purchase-list-pdf";
 import { StockToBuy } from "@/components/purchases/stock-to-buy";
-import { OPEN_STATUSES, isReturnProduct } from "@/lib/purchases/purchase-list";
+import { OPEN_STATUSES } from "@/lib/purchases/purchase-list";
+import { loadPrepOrders as loadOrders } from "@/lib/purchases/prep-orders";
 import { ZONE_LABEL, rankForPrep, waitedLabel, type PrepItem, type PrepOrder, type Ranked } from "@/lib/purchases/prep-priority";
-import { arabicProductLabel } from "@/lib/orders/product-label";
 import { governorateArabic, normalizeGovernorate } from "@/lib/governorates";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { syncStatusToEasyOrders } from "@/lib/easyorders";
@@ -30,44 +30,6 @@ const SHOWN = 30;
 const money = (n: number) => `${Math.round(n).toLocaleString("en-US")} ج`;
 const fold = (s: string) => s.toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/[\s\-_#]+/g, "");
 
-type Row = {
-    id: string; created_at: string; status: string; paid_amount: number | null; total_amount: number | null; notes: string | null;
-    customer_info: { name?: string; phone?: string; governorate?: string; address?: string } | null;
-    order_items: {
-        quantity: number | null; variant_id: string | null; unmapped_name: string | null;
-        variants: { id: string; title: string | null; sku: string | null; stock_qty: number | null; cost_price: number | null;
-            products: { id: string; name: string | null; description: string | null; image_url: string | null } | null } | null;
-    }[];
-};
-
-async function loadOrders(businessId: string): Promise<PrepOrder[]> {
-    const rows: Row[] = [];
-    for (let from = 0; ; from += 500) {
-        const { data, error } = await supabase.from("orders")
-            .select("id, created_at, status, paid_amount, total_amount, notes, customer_info, order_items(quantity, variant_id, unmapped_name, variants(id, title, sku, stock_qty, cost_price, products(id, name, description, image_url)))")
-            .eq("business_id", businessId).in("status", OPEN_STATUSES).order("created_at", { ascending: true }).range(from, from + 499);
-        if (error) throw error;
-        rows.push(...((data || []) as unknown as Row[]));
-        if (!data || data.length < 500) break;
-    }
-    return rows.map(r => ({
-        id: r.id, created_at: r.created_at, status: r.status, paid: Number(r.paid_amount) || 0, total: Number(r.total_amount) || 0, notes: r.notes,
-        customer: {
-            name: r.customer_info?.name?.trim() || "عميل", phone: r.customer_info?.phone || "",
-            governorate: r.customer_info?.governorate || null, address: r.customer_info?.address || "",
-        },
-        items: (r.order_items || []).filter(i => !isReturnProduct(i.variants?.products?.name || i.unmapped_name)).map((i): PrepItem => {
-            const v = i.variants, p = v?.products;
-            return {
-                variantId: v?.id || i.variant_id || null, quantity: Number(i.quantity) || 1, productId: p?.id || null,
-                name: p?.name || i.unmapped_name || "منتج مش مربوط", arabic: arabicProductLabel(p?.description),
-                variantTitle: v?.title && v.title !== "Default" ? v.title : null, sku: String(v?.sku || "").trim(),
-                image: p?.image_url || null, cost: Number(v?.cost_price) || 0, stock: Number(v?.stock_qty) || 0,
-            };
-        }),
-    }));
-}
-
 function ProductPicture({ src, size = 56 }: { src: string | null; size?: number }) {
     const [failed, setFailed] = useState(false);
     return (
@@ -77,6 +39,11 @@ function ProductPicture({ src, size = 56 }: { src: string | null; size?: number 
                 : <div className="flex h-full w-full items-center justify-center text-muted-foreground"><ShoppingCart className="h-5 w-5" /></div>}
         </div>
     );
+}
+
+/** Who we buy the product from (products.vendor), set on the product's page. */
+function VendorChip({ name }: { name: string }) {
+    return <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-800 dark:bg-violet-950 dark:text-violet-300" dir="auto">{name}</span>;
 }
 
 function Stat({ icon: Icon, label, value, tone }: { icon: typeof Check; label: string; value: string; tone: string }) {
@@ -112,7 +79,7 @@ export default function PurchasesPage() {
     const ranked = useMemo(() => rankForPrep(orders || []), [orders]);
 
     const q = fold(query.trim());
-    const itemMatches = (it: PrepItem) => !q || [it.name, it.arabic || "", it.sku, it.variantTitle || ""].some(s => fold(s).includes(q));
+    const itemMatches = (it: PrepItem) => !q || [it.name, it.arabic || "", it.sku, it.variantTitle || "", it.vendor || ""].some(s => fold(s).includes(q));
     const orderMatches = (o: Ranked) => !q || o.items.some(itemMatches) || fold(o.id.slice(0, 8)).includes(q) || fold(o.customer.name).includes(q) || o.customer.phone.includes(query.trim());
     const govKey = (o: PrepOrder) => normalizeGovernorate(o.customer.governorate) || o.customer.governorate || "";
     const visible = ranked.filter(o => (gov === "all" || govKey(o) === gov) && orderMatches(o));
@@ -286,7 +253,7 @@ export default function PurchasesPage() {
                                                         <div className="min-w-40 flex-1">
                                                             <p className="truncate font-semibold">{r.item.arabic || r.item.name}</p>
                                                             <p className="truncate text-xs text-muted-foreground" dir="auto">{[r.item.sku, r.item.variantTitle].filter(Boolean).join(" · ") || r.item.name}</p>
-                                                            <p className="mt-1 text-xs text-muted-foreground">في {r.orders.toLocaleString("en-US")} أوردر</p>
+                                                            <p className="mt-1 text-xs text-muted-foreground">في {r.orders.toLocaleString("en-US")} أوردر{r.item.vendor && <> · <VendorChip name={r.item.vendor} /></>}</p>
                                                         </div>
                                                         <div className="flex items-center gap-4 text-center text-sm tabular-nums">
                                                             <span><span className="block text-xs text-muted-foreground">مطلوب</span><b className="text-lg">{r.need}</b></span>
@@ -364,7 +331,7 @@ function OrderCard({ o, picked, busy, highlight, onPick, onPrepare }: {
                                 <ProductPicture src={it.image} />
                                 <span className="min-w-0 flex-1">
                                     <span className={cn("block truncate font-medium", picked.has(i) && "text-muted-foreground line-through")}>{it.arabic || it.name}</span>
-                                    <span className="block truncate text-xs text-muted-foreground" dir="auto">{[it.sku, it.variantTitle].filter(Boolean).join(" · ") || it.name}</span>
+                                    <span className="block truncate text-xs text-muted-foreground" dir="auto">{[it.sku, it.variantTitle].filter(Boolean).join(" · ") || it.name}{it.vendor && <> · <VendorChip name={it.vendor} /></>}</span>
                                     {short && <span className="mt-0.5 block text-xs font-semibold text-red-600">ناقص: محتاج {short.need}، والموجود للأوردر ده {Math.max(0, short.have)}</span>}
                                     {!it.variantId && <span className="mt-0.5 block text-xs text-muted-foreground">منتج مش مربوط بالكتالوج: اتأكد من الرف</span>}
                                 </span>

@@ -13,7 +13,7 @@ export async function loadPurchaseData(businessId: string): Promise<PurchaseData
     const variants: CatalogVariant[] = [];
     for (let from = 0; ; from += 1000) {
         const { data, error } = await supabase.from("variants")
-            .select("id, sku, title, cost_price, stock_qty, track_inventory, archived, product:products(id, name, description, image_url, archived)")
+            .select("id, sku, title, cost_price, stock_qty, track_inventory, archived, product:products(id, name, description, image_url, archived, vendor)")
             .eq("business_id", businessId).range(from, from + 999);
         if (error) throw error;
         variants.push(...((data || []) as unknown as CatalogVariant[]));

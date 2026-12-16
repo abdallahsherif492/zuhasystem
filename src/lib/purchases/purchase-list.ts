@@ -20,12 +20,12 @@ export const COVER_OPTIONS = [3, 5, 7] as const;
 export interface CatalogVariant {
     id: string; sku: string | null; title: string | null; cost_price: number | null; stock_qty: number | null;
     track_inventory: boolean | null; archived: boolean | null;
-    product: { id: string; name: string | null; description: string | null; image_url: string | null; archived: boolean | null } | null;
+    product: { id: string; name: string | null; description: string | null; image_url: string | null; archived: boolean | null; vendor?: string | null } | null;
 }
 
 export interface PurchaseLine {
     variantId: string; productId: string; productName: string; arabic: string | null; variantTitle: string | null; sku: string;
-    imageUrl: string | null; cost: number; stock: number;
+    imageUrl: string | null; cost: number; stock: number; vendor: string | null;
     sold: number; perDay: number; needed: number; required: number; buy: number; lineCost: number;
 }
 
@@ -50,7 +50,7 @@ export function purchaseLines(variants: CatalogVariant[], sold: Map<string, numb
         const title = v.title && v.title !== "Default" ? v.title : null;
         const line: PurchaseLine = {
             variantId: v.id, productId: p.id, productName: String(p.name || "منتج"), arabic: arabicProductLabel(p.description), variantTitle: title, sku: String(v.sku || "").trim(),
-            imageUrl: p.image_url, cost, stock, sold: qty, perDay, needed, required, buy, lineCost: buy * cost,
+            imageUrl: p.image_url, cost, stock, vendor: p.vendor?.trim() || null, sold: qty, perDay, needed, required, buy, lineCost: buy * cost,
         };
         if (buy > 0) toBuy.push(line);
     }

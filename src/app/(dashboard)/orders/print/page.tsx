@@ -37,6 +37,7 @@ function PrintContent() {
                         price_at_sale,
                         variant:variants (
                             title,
+                            sku,
                             product:products (name, description)
                         )
                     ),

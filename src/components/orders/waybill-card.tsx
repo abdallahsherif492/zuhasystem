@@ -36,6 +36,8 @@ export type WaybillOrder = {
         price_at_sale: number;
         variant: {
             title: string;
+            /** Always printed, whole, first on the line: it is what the shelf is labelled with. */
+            sku?: string | null;
             product: {
                 name: string;
                 description?: string | null;
@@ -124,22 +126,25 @@ export function WaybillCard({ order, business }: { order: WaybillOrder, isFirstO
                 const name = (item.variant?.product?.name || "منتج").replace(/\s+/g, " ").trim();
                 const variant = item.variant?.title && item.variant.title !== "Default" ? item.variant.title : null;
                 const arabic = arabicProductLabel(item.variant?.product?.description);
-                const english = density !== "big" && arabic ? shortName(name, variant) : [name, variant].filter(Boolean).join(" - ");
+                const sku = String(item.variant?.sku || "").trim();
+                // With the SKU printed in its own box, the English name is only the variant, or the name when there is no Arabic one.
+                const english = sku && arabic ? (variant || "") : density !== "big" && arabic ? shortName(name, variant) : [name, variant].filter(Boolean).join(" - ");
                 // A negative line is a piece the courier collects from her (an exchange).
                 const back = item.quantity < 0;
                 return (
                     <li key={idx}>
                         <span className="wb-q">{back ? `↩${-item.quantity}` : item.quantity}</span>
+                        {sku ? <bdi className="wb-sku" dir="ltr">{sku}</bdi> : <span />}
                         <span className="wb-nm">
                             {back && <b>يستلم منها: </b>}
                             {arabic && <b>{arabic} </b>}
-                            <bdi className="wb-en" dir="ltr">{english}</bdi>
+                            {english && <bdi className="wb-en" dir="ltr">{english}</bdi>}
                         </span>
                     </li>
                 );
             })}
             {extra > 0 && (
-                <li><span className="wb-q">+</span><span className="wb-nm">{extra} منتجات كمان، تفاصيلهم في الفاتورة</span></li>
+                <li><span className="wb-q">+</span><span /><span className="wb-nm">{extra} منتجات كمان، تفاصيلهم في الفاتورة</span></li>
             )}
         </ul>
     );
@@ -247,17 +252,21 @@ const WAYBILL_CSS = `
 .wb-addr { font-size: 11.5pt; font-weight: 700; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 .wb-items { list-style: none; display: flex; flex-direction: column; justify-content: center; gap: 1.2mm; min-height: 0; overflow: hidden; }
-.wb-items li { display: grid; grid-template-columns: 9mm 1fr; align-items: baseline; gap: 2mm; font-size: 12pt; font-weight: 700; line-height: 1.3; min-width: 0; }
+.wb-items li { display: grid; grid-template-columns: 9mm auto minmax(0, 1fr); align-items: baseline; gap: 2mm; font-size: 12pt; font-weight: 700; line-height: 1.3; min-width: 0; }
 .wb-q { font-size: 15pt; font-weight: 900; text-align: center; border: 0.5mm solid #000; border-radius: 1mm; line-height: 1.15; }
+/* The SKU never shrinks or wraps, however long the name next to it. */
+.wb-sku { font-weight: 900; font-size: 1em; letter-spacing: 0.3pt; border: 0.45mm solid #000; border-radius: 1mm; padding: 0 1.2mm; line-height: 1.2; white-space: nowrap; unicode-bidi: isolate; }
+.wb-items li > span:nth-child(2):empty { display: none; }
 .wb-nm { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-width: 0; }
 .wb-en { font-weight: 600; font-size: 0.82em; }
 .wb-items[data-d="big"] li { font-size: 14pt; }
 .wb-items[data-d="big"] .wb-q { font-size: 19pt; }
-.wb-items[data-n="1"] li { grid-template-columns: 13mm 1fr; font-size: 16pt; }
+.wb-items[data-n="1"] li { grid-template-columns: 13mm auto minmax(0, 1fr); font-size: 16pt; }
 .wb-items[data-n="1"] .wb-q { font-size: 22pt; }
 /* Five lines or more: two columns, one line each, filled top to bottom. */
 .wb-items[data-d="dense"] { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--rows), auto); grid-template-columns: 1fr 1fr; column-gap: 4mm; row-gap: 0.5mm; align-content: center; }
-.wb-items[data-d="dense"] li { grid-template-columns: 7mm 1fr; font-size: 9.5pt; line-height: 1.2; }
+.wb-items[data-d="dense"] li { grid-template-columns: 7mm auto minmax(0, 1fr); font-size: 9.5pt; line-height: 1.2; }
+.wb-items[data-d="dense"] .wb-sku { padding: 0 0.8mm; border-width: 0.35mm; }
 .wb-items[data-d="dense"] .wb-q { font-size: 10pt; line-height: 1.05; }
 .wb-items[data-d="dense"] .wb-nm { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 

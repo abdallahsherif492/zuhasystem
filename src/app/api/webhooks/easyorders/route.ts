@@ -5,6 +5,8 @@ import { createClient } from '@supabase/supabase-js';
 import { logIntegrationActivity } from '@/lib/logs/integration-logger';
 import { readDeliveryRate } from '@/lib/easyorders-delivery-rate';
 import { attributionOf } from '@/lib/ads/attribution';
+import { CUSTOMER_SHIPPING, governorateFromAddress } from '@/lib/egypt-places';
+import { normalizeGovernorate } from '@/lib/governorates';
 import { bundleSkuIndex, expandBundle, loadBundles, type Bundle } from '@/lib/bundles';
 
 // Dictionary for Governorate mapping (Arabic to English)
@@ -14,6 +16,13 @@ import { bundleSkuIndex, expandBundle, loadBundles, type Bundle } from '@/lib/bu
 // of the app uses 'Sharkia', 'Gharbiya', 'Qaliubiya', 'Kafr Al Sheikh',
 // 'Assiut' and 'Fayoum'. Those orders matched no shipping rate and could not be
 // filtered by governorate either.
+/**
+ * A price a pound short of a round one (99, 149, 299, 389…) goes up by that
+ * pound when the order comes in, before the confirmation is sent: the owner's
+ * rule, so the customer is told, and the courier collects, the round figure.
+ */
+const roundUpOne = (price: number) => (Number.isInteger(price) && price > 0 && price % 10 === 9 ? price + 1 : price);
+
 const GOVERNORATE_MAPPING: Record<string, string> = {
     'القاهرة': 'Cairo',
     'الاسكندرية': 'Alexandria',
@@ -187,7 +196,15 @@ export async function POST(request: Request) {
         const phone2 = payload.phone2 || payload.customer?.phone2 || "";
         const address = payload.address || payload.shipping?.address || "";
         const rawGov = payload.government || payload.governorate || payload.shipping?.city || payload.city || "";
-        const mappedGov = GOVERNORATE_MAPPING[rawGov.trim()] || rawGov;
+        const chosenGov = GOVERNORATE_MAPPING[rawGov.trim()] || normalizeGovernorate(rawGov) || rawGov;
+        // The governorate the address is in, when the customer left it on the
+        // default or picked another (lib/egypt-places.ts). Moved only when the
+        // address is certain and does not also name the one picked; a likely
+        // one (a short name, a typo) only flags the order for the moderator.
+        const where = governorateFromAddress(address);
+        const govFixed = !!where.governorate && where.governorate !== chosenGov && !where.governorates.includes(chosenGov);
+        const govCheck = !govFixed && !!where.suggest && where.suggest !== chosenGov && !where.governorates.includes(chosenGov);
+        const mappedGov = govFixed ? where.governorate! : chosenGov;
 
         const customerInfo = {
             name: customerName,
@@ -196,6 +213,8 @@ export async function POST(request: Request) {
             address: address,
             governorate: mappedGov,
             raw_easyorders_gov: rawGov,
+            ...(govFixed ? { gov_chosen: chosenGov, gov_fixed_from_address: where.places } : {}),
+            ...(govCheck ? { gov_suggest: where.suggest, gov_places: where.places } : {}),
             ...(deliveryRate ? { delivery_rate: deliveryRate } : {}),
         };
 
@@ -239,7 +258,7 @@ export async function POST(request: Request) {
         const coupon = (payload.coupon_result || {}) as { total_discount?: number; order_discount?: number; final_shipping?: number };
         const couponDiscount = Math.round((Number(coupon.total_discount ?? payload.coupon_discount ?? 0) || 0) * 100) / 100;
         const couponCode = String(payload.coupon_code || "").trim();
-        const shippingCost = coupon.final_shipping !== undefined && coupon.final_shipping !== null
+        let shippingCost = coupon.final_shipping !== undefined && coupon.final_shipping !== null
             ? Number(coupon.final_shipping) || 0
             : parseFloat(payload.shipping_cost || payload.shipping || 0);
 
@@ -266,7 +285,17 @@ export async function POST(request: Request) {
             // backfill migration can pick it up later.
             console.error('[EasyOrders] Could not resolve courier rate:', e);
         }
+        // A moved order pays its own governorate's shipping (free shipping stays free).
+        let shipDelta = 0;
+        if (govFixed && shippingCost > 0 && CUSTOMER_SHIPPING[mappedGov] !== undefined && CUSTOMER_SHIPPING[chosenGov] !== undefined) {
+            shipDelta = CUSTOMER_SHIPPING[mappedGov] - CUSTOMER_SHIPPING[chosenGov];
+            shippingCost = Math.max(0, shippingCost + shipDelta);
+        }
+        if (govFixed) await log("info", `order ${easyOrderId}: governorate ${chosenGov} → ${mappedGov} from the address (${where.places.join("، ")})${shipDelta ? `, shipping ${shipDelta > 0 ? "+" : ""}${shipDelta}` : ""}`);
+
         let calculatedSubtotal = 0;
+        /** The pounds roundUpOne added, so EasyOrders' own total still checks out. */
+        let roundedBy = 0;
         let calculatedTotalCost = 0;
 
         // Extract items
@@ -323,6 +352,7 @@ export async function POST(request: Request) {
             let itemSku = normalizeStr(item.variant?.taager_code || item.product?.sku || item.sku || "");
             const itemQty = readQty(item);
             let itemPrice = parseFloat(item.price || 0);
+            const paidPrice = itemPrice;
             const itemName = item.product?.name || item.name || item.title || "Unknown Item";
 
             const matchedVariant = itemSku ? variantsMap.get(itemSku) : null;
@@ -330,6 +360,7 @@ export async function POST(request: Request) {
 
             if (matchedBundle && matchedBundle.variant.items.length) {
                 // EasyOrders' price is for one bundle; 0 means it sent none.
+                if (itemPrice > 0) { itemPrice = roundUpOne(itemPrice); roundedBy += (itemPrice - paidPrice) * itemQty; }
                 const lines = expandBundle(matchedBundle.variant, itemQty, itemPrice > 0 ? itemPrice : null);
                 for (const line of lines) {
                     calculatedSubtotal += line.price_at_sale * line.quantity;
@@ -359,6 +390,9 @@ export async function POST(request: Request) {
                 }
             }
 
+            const before = itemPrice;
+            itemPrice = roundUpOne(itemPrice);
+            roundedBy += (itemPrice - before) * itemQty;
             calculatedSubtotal += (itemPrice * itemQty);
             calculatedTotalCost += (costAtSale * itemQty);
 
@@ -391,7 +425,7 @@ export async function POST(request: Request) {
         ].map(Number).find(n => Number.isFinite(n) && n > 0);
 
         const totalMismatch = payloadTotal !== undefined
-            && Math.abs(payloadTotal - totalAmount) > 1;
+            && Math.abs(payloadTotal + roundedBy + shipDelta - totalAmount) > 1;
 
         if (totalMismatch) {
             await logIntegrationActivity(
@@ -420,6 +454,9 @@ export async function POST(request: Request) {
                 tags: [
                     'easyorders',
                     ...(totalMismatch ? ['total-mismatch'] : []),
+                    ...(roundedBy > 0 ? [`rounded+${roundedBy}`] : []),
+                    ...(govFixed ? ['gov-fixed'] : []),
+                    ...(govCheck ? ['gov-check'] : []),
                     // The coupon, so offers can be followed (whatsapp delivered-offer stats).
                     ...(couponCode ? [`coupon:${couponCode.toLowerCase()}`] : []),
                 ],

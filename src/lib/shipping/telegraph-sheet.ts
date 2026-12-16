@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { normalizeGovernorate } from "@/lib/governorates";
+import { governorateFromAddress } from "@/lib/egypt-places";
 
 /**
  * Telegraph's shipments sheet («سحب شيت تليغراف» on the logistics page).
@@ -181,9 +182,24 @@ export interface Place { gov: string | null; area: string | null; certainty: Cer
 const has = (hay: string, needle: string) => !!needle && ` ${hay} `.includes(` ${needle} `);
 const bare = (s: string) => s.replace(/^ال/, "");
 
-/** Where the parcel goes, from the governorate the customer chose and the address. */
+/**
+ * Where the parcel goes, from the governorate the customer chose and the address.
+ * When the address is certainly in another governorate (lib/egypt-places.ts,
+ * the same reading the EasyOrders webhook does), that one is used, for review.
+ */
 export function placeOf(rawGov: unknown, address: unknown, book: AreaBook): Place {
-    const gov = telegraphGovernorate(rawGov, book);
+    const chosen = telegraphGovernorate(rawGov, book);
+    const where = governorateFromAddress(String(address ?? ""));
+    const chosenEn = normalizeGovernorate(String(rawGov ?? ""));
+    const fromAddress = where.governorate ? telegraphGovernorate(where.governorate, book) : null;
+    if (fromAddress && fromAddress !== chosen && !(chosenEn && where.governorates.includes(chosenEn))) {
+        const p = placeIn(fromAddress, address, book);
+        return { ...p, certainty: p.certainty === "missing" ? "missing" : "check", why: `العميل اختار ${chosen || "محافظة تانية"}، والعنوان في ${fromAddress} («${where.places.join("، ")}»)` };
+    }
+    return placeIn(chosen, address, book);
+}
+
+function placeIn(gov: string | null, address: unknown, book: AreaBook): Place {
     const addr = norm(address);
     // The same words without a joined «ب/و/ل» («بطنطا», «بالمعادي»), and
     // multi-word names written as one («كفرالدوار»).

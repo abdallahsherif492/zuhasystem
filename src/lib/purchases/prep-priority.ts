@@ -46,11 +46,15 @@ export interface PrepItem {
     cost: number;
     /** On the shelf now (stock_qty). */
     stock: number;
+    /** Who we buy it from (products.vendor). */
+    vendor?: string | null;
 }
 
 export interface PrepOrder {
     id: string;
     created_at: string;
+    /** When it was confirmed; how long it has waited at the shelf. */
+    confirmed_at?: string | null;
     status: string;
     paid: number;
     total: number;

@@ -50,6 +50,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StatusOverview } from "@/components/logistics/status-overview";
+import { PrepQueue } from "@/components/logistics/prep-queue";
 import { TurboSendDialog } from "@/components/logistics/turbo-send-dialog";
 import { TelegraphSheetDialog } from "@/components/logistics/telegraph-sheet-dialog";
 import { toast } from "sonner";
@@ -796,6 +797,8 @@ function LogisticsContent() {
                 </TabsList>
 
                 <TabsContent value="orders" className="mt-0 space-y-6">
+            {/* Ready to prepare (with their waybills) and the ones late at the shelf. */}
+            <PrepQueue onMoved={() => fetchOrders()} />
             {/* Filters Bar */}
             <div id="logistics-filters" className="bg-muted/40 p-4 rounded-lg space-y-4">
                 {/* Stacks until lg. Squeezing the search box and four filter

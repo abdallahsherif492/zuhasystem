@@ -39,8 +39,8 @@ export function StockToBuy({ businessId, query }: { businessId: string; query: s
     }, [businessId]);
 
     const q = fold(query.trim());
-    const match = (l: { productName: string; arabic: string | null; sku: string; variantTitle: string | null }) =>
-        !q || [l.productName, l.arabic || "", l.sku, l.variantTitle || ""].some(s => fold(s).includes(q));
+    const match = (l: { productName: string; arabic: string | null; sku: string; variantTitle: string | null; vendor?: string | null }) =>
+        !q || [l.productName, l.arabic || "", l.sku, l.variantTitle || "", l.vendor || ""].some(s => fold(s).includes(q));
 
     const lines = useMemo(() => (data ? purchaseLines(data.variants, data.sold, data.open, cover) : null), [data, cover]);
     const toBuy = (lines?.toBuy || []).filter(match);
@@ -71,7 +71,7 @@ export function StockToBuy({ businessId, query }: { businessId: string; query: s
             <Picture src={l.imageUrl} />
             <div className="min-w-40 flex-1">
                 <p className="truncate font-semibold">{l.arabic || l.productName}</p>
-                <p className="truncate text-xs text-muted-foreground" dir="auto">{[l.sku, l.variantTitle].filter(Boolean).join(" · ") || l.productName}</p>
+                <p className="truncate text-xs text-muted-foreground" dir="auto">{[l.sku, l.variantTitle].filter(Boolean).join(" · ") || l.productName}{l.vendor && <span className="ms-1.5 rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-800 dark:bg-violet-950 dark:text-violet-300">{l.vendor}</span>}</p>
                 <p className="mt-1 text-xs text-muted-foreground">سعر القطعة {l.cost ? money(l.cost) : "مش متسجل"}</p>
             </div>
             <div className="flex items-center gap-4 text-center text-sm tabular-nums">
