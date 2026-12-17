@@ -61,7 +61,8 @@ export async function syncStatusToShopify(orderId: string, newStatus: string, bu
             .eq('id', orderId)
             .single();
 
-        if (!order || !order.shopify_id) {
+        // An abandoned checkout made into an order here (checkout:…) has no order in Shopify.
+        if (!order || !order.shopify_id || String(order.shopify_id).startsWith("checkout:")) {
             return { success: false, error: "Order does not belong to Shopify." };
         }
 

@@ -169,6 +169,15 @@ export const TEMPLATES: TemplateDef[] = [
         imageHeader: true,
     },
     {
+        // v2 without «إلغاء الطلب»: a customer who no longer wants it says so to
+        // the moderator, who can still cancel; the button made cancelling the easy answer.
+        name: "order_confirm_v4", purpose: "أوردر جديد: تأكيد بصور المنتجات والعنوان، من غير زرار إلغاء",
+        body: CONFIRM_V2_BODY,
+        example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655", "مدينة نصر، شارع عباس العقاد، عمارة 12", "القاهرة"],
+        buttons: ["تأكيد الطلب", "تعديل الطلب"],
+        imageHeader: true,
+    },
+    {
         name: "order_confirm_v2", purpose: "أوردر جديد: تأكيد واضح بصور كل المنتجات والعنوان، وزرار تعديل",
         body: CONFIRM_V2_BODY,
         example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655", "مدينة نصر، شارع عباس العقاد، عمارة 12", "القاهرة"],

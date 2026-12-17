@@ -51,6 +51,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StatusOverview } from "@/components/logistics/status-overview";
 import { PrepQueue } from "@/components/logistics/prep-queue";
+import { downloadOrdersSheet } from "@/lib/exports/orders-sheet";
 import { TurboSendDialog } from "@/components/logistics/turbo-send-dialog";
 import { TelegraphSheetDialog } from "@/components/logistics/telegraph-sheet-dialog";
 import { toast } from "sonner";
@@ -149,6 +150,7 @@ function LogisticsContent() {
     const [productFilter, setProductFilter] = useState<string[]>([]);
     const [companyFilter, setCompanyFilter] = useState<string[]>([]);
     const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set());
+    const [exporting, setExporting] = useState(false);
 
     // --- scanner mode -----------------------------------------------------
     const [scannerOn, setScannerOn] = useState(false);
@@ -865,6 +867,19 @@ function LogisticsContent() {
                             <Button size="sm" variant="outline" className="h-8 gap-1.5 border-sky-300 bg-white text-sky-700 hover:bg-sky-50"
                                 onClick={() => setTelegraphIds(filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id).concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id))))}>
                                 <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت تليغراف", "Telegraph sheet")}
+                            </Button>
+                            <Button size="sm" variant="outline" className="h-8 gap-1.5 bg-white" disabled={exporting}
+                                onClick={async () => {
+                                    if (!activeBusiness) return;
+                                    // The page's order first, then any selected order the filters now hide.
+                                    const ids = filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id)
+                                        .concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id)));
+                                    setExporting(true);
+                                    try { const n = await downloadOrdersSheet(activeBusiness.id, ids); toast.success(c(`اتسحب شيت بـ ${n} أوردر`, `Exported ${n} orders`)); }
+                                    catch (e) { console.error("orders sheet", e); toast.error(c("ماقدرناش نسحب الشيت. جرّب تاني.", "Could not export the sheet.")); }
+                                    finally { setExporting(false); }
+                                }}>
+                                {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSpreadsheet className="h-3.5 w-3.5" />}{c("سحب شيت", "Export sheet")}
                             </Button>
                             {/* Every status the page knows (STATUSES); always empty, so the same status can be picked again for the next selection. */}
                             <Select value="" onValueChange={handleBulkStatusChange}>

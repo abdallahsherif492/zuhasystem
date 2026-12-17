@@ -202,6 +202,7 @@ const SHIPPING_ANSWERS: Record<string, Record<string, { outcome?: string; days?:
     },
     order_returning: {
         "ابعتوه تاني": { outcome: "reached_confirmed", reply: () => "تمام 🌸 هنرتب ميعاد جديد ونكلمك نأكد معاك." },
+        // The reply here is the fallback; shippingAnswer asks for the shipping fee instead (refusalFee).
         "مش عايزه": { outcome: "customer_refused", reply: () => "تمام، شكراً لوقتك 🌸 لو غيرت رأيك في أي وقت ابعتلنا هنا." },
     },
     order_delivered: {
@@ -244,15 +245,51 @@ async function shippingAnswer(businessId: string, m: Incoming, text: string): Pr
     const ymd = at.toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
     const dayName = a.days === 1 ? "بكرة" : at.toLocaleDateString("ar-EG", { weekday: "long", timeZone: "Africa/Cairo" }).replace(/^/, "يوم ");
 
+    // «مش عايزه» on a parcel already out: what the courier charges us for it, and where to send it.
+    const fee = a.outcome === "customer_refused" ? await refusalFee(businessId, asked.order_id) : null;
+
     if (a.outcome) {
         const { error } = await admin.from("shipping_followups").insert({
             business_id: businessId, order_id: asked.order_id, outcome: a.outcome,
-            note: `العميل ردّ على الواتساب: «${key}»`, next_action_at: a.days !== undefined ? ymd : null, created_by: "whatsapp-auto",
+            note: `العميل ردّ على الواتساب: «${key}»${fee ? ` — اتطلب منه تحويل ${fee.amount} جنيه مصاريف الشحن وصورة التحويل` : ""}`, next_action_at: a.days !== undefined ? ymd : null, created_by: "whatsapp-auto",
         });
         if (error) console.error("whatsapp shipping answer", error.message);
     }
-    await say(businessId, m.customer_phone, a.reply(dayName), asked.order_id);
+    await say(businessId, m.customer_phone, fee ? fee.text : a.reply(dayName), asked.order_id);
     return true;
+}
+
+/**
+ * The customer refused a parcel already on its way: the shipping it cost, to
+ * transfer (InstaPay or wallet, Settings → WhatsApp), with the screenshot sent
+ * here. The order is tagged so the team can follow who paid. Null, and the
+ * plain thanks instead, when there is no amount or nowhere to send it.
+ */
+async function refusalFee(businessId: string, orderId: string): Promise<{ amount: number; text: string } | null> {
+    const [{ data: o }, biz] = await Promise.all([
+        admin.from("orders").select("shipping_cost, actual_shipping_cost, tags, customer_info").eq("business_id", businessId).eq("id", orderId).maybeSingle(),
+        businessOf(businessId),
+    ]);
+    if (!o) return null;
+    const s = whatsappSettingsOf(biz?.theme_config);
+    const amount = Math.round(Number(o.shipping_cost) || Number(o.actual_shipping_cost) || 0);
+    const where = [
+        s.deposit_instapay ? `💳 انستا باي: ${s.deposit_instapay}` : "",
+        s.deposit_wallet ? `📱 محفظة (فودافون كاش أو أي محفظة): ${s.deposit_wallet}` : "",
+    ].filter(Boolean).join("\n");
+    if (amount <= 0 || !where) return null;
+    const tags = Array.isArray(o.tags) ? (o.tags as string[]) : [];
+    if (!tags.includes("refusal-fee-requested")) {
+        await admin.from("orders").update({ tags: [...tags, "refusal-fee-requested"] }).eq("business_id", businessId).eq("id", orderId);
+    }
+    const name = String((o.customer_info as { name?: string } | null)?.name || "").trim().split(/\s+/)[0];
+    return {
+        amount,
+        text: `تمام${name ? ` يا ${name}` : ""}، احنا آسفين إن الطلب مابقاش مناسب 🌸\n`
+            + `الشحنة خرجت لحضرتك فعلاً، وشركة الشحن بتحاسبنا على مصاريف الشحن حتى لو الطلب رجع.\n\n`
+            + `برجاء تحويل مصاريف الشحن ${amount} جنيه على:\n${where}\n\n`
+            + `وابعتلنا صورة التحويل هنا. شكراً لتفهّمك 🙏`,
+    };
 }
 
 /**

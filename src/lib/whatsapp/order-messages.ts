@@ -90,7 +90,7 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
     // Every detail a template can carry (lib/whatsapp/template-fields.ts).
     const theCase: MessageCase = kind === "new_order" ? "confirm" : kind;
     const builtins: Record<MessageCase, string[]> = {
-        confirm: ["order_confirm_v3", "order_confirm_v2", "order_confirm_photo", "order_confirm", "order_confirmation"],
+        confirm: ["order_confirm_v4", "order_confirm_v3", "order_confirm_v2", "order_confirm_photo", "order_confirm", "order_confirmation"],
         reminder: ["confirmation_reminder_v2", "confirmation_reminder"],
         confirmed: ["order_confirmed"],
         shipped: ["order_shipped"],

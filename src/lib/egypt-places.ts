@@ -85,8 +85,8 @@ const ENTRIES: Entry[] = Object.entries(PLACES)
  */
 export type PlaceMatch = { governorate: string | null; suggest: string | null; places: string[]; governorates: string[] };
 
-/** Short names (قنا، تلا، ببا…) are too easily a typo or part of another word to move an order on their own. */
-const SURE_LENGTH = 5;
+/** Three-letter names (قنا، تلا، ببا…) are too easily a typo to move an order on their own; طنطا or بنها is not. */
+const SURE_LENGTH = 4;
 
 function within1(a: string, b: string): boolean {
     if (a === b) return true;
