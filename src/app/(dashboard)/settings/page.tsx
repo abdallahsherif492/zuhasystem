@@ -180,7 +180,9 @@ export default function SettingsPage() {
                     shopify: {
                         enabled: savedIntegrations.platforms?.shopify?.enabled || false,
                         storeDomain: savedIntegrations.platforms?.shopify?.storeDomain || "",
-                        accessToken: savedIntegrations.platforms?.shopify?.accessToken || ""
+                        accessToken: savedIntegrations.platforms?.shopify?.accessToken || "",
+                        clientId: savedIntegrations.platforms?.shopify?.clientId || "",
+                        clientSecret: savedIntegrations.platforms?.shopify?.clientSecret || ""
                     }
                 },
 
@@ -1331,6 +1333,26 @@ export default function SettingsPage() {
                                                 value={integrations.platforms.shopify?.storeDomain || ""}
                                                 onChange={(e) => handleIntegrationChange('platforms', 'shopify', 'storeDomain', e.target.value)}
                                             />
+                                        </div>
+                                        <div className="space-y-2">
+                                            <Label>{t("Client ID (Dev Dashboard app)")}</Label>
+                                            <Input
+                                                placeholder="Dev Dashboard → app → Settings → Client ID"
+                                                value={integrations.platforms.shopify?.clientId || ""}
+                                                onChange={(e) => handleIntegrationChange('platforms', 'shopify', 'clientId', e.target.value)}
+                                                autoComplete="off"
+                                            />
+                                        </div>
+                                        <div className="space-y-2">
+                                            <Label>{t("Client secret (Dev Dashboard app)")}</Label>
+                                            <Input
+                                                placeholder="Dev Dashboard → app → Settings → Client secret"
+                                                value={integrations.platforms.shopify?.clientSecret || ""}
+                                                onChange={(e) => handleIntegrationChange('platforms', 'shopify', 'clientSecret', e.target.value)}
+                                                type="password"
+                                                autoComplete="off"
+                                            />
+                                            <p className="text-xs text-muted-foreground">{t("With a Client ID and secret the system gets its own Shopify token every day; the token field below is only for older custom apps.")}</p>
                                         </div>
                                         <div className="space-y-2">
                                             <Label>{t("Shopify Admin Access Token")}</Label>

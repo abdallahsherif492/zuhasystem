@@ -3,6 +3,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { logIntegrationActivity } from "@/lib/logs/integration-logger";
+import { shopifyAccessToken } from "@/lib/shopify-token";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co";
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRlbGtra251eWdqZWptcWN2eWV2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjY1MTU5NDAsImV4cCI6MjA4MjA5MTk0MH0.7q4Vyfz0CxAHCy49bKU6iy9xay0IxsqtMe4UATcg_cU";
@@ -47,7 +48,10 @@ export async function syncStatusToShopify(orderId: string, newStatus: string, bu
 
         const shopifyConfig = business.theme_config.integrations?.platforms?.shopify;
         const shopDomain = shopifyConfig?.storeDomain || business.theme_config.shopify_store_domain;
-        const accessToken = shopifyConfig?.accessToken || business.theme_config.shopify_access_token;
+        const accessToken = await shopifyAccessToken(
+            shopifyConfig?.storeDomain ? shopifyConfig : { ...shopifyConfig, storeDomain: shopDomain },
+            business.theme_config.shopify_access_token,
+        );
 
         if (!shopDomain || !accessToken) {
             return { success: false, error: "Shopify API credentials not configured." };
