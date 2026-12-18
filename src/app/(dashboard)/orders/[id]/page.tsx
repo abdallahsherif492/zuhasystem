@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { formatCurrency } from "@/lib/utils";
+import { depositDue } from "@/lib/accounting/order-deposits";
 import { STOCK_OUT_STATUSES } from "@/lib/inventory";
 import { BundlePicker, BundleTag } from "@/components/bundles/bundle-picker";
 import { bundleLabel, bundleVariantIndex, expandBundle, loadBundles, type Bundle, type BundleVariant } from "@/lib/bundles";
@@ -505,13 +506,18 @@ export default function OrderDetailsPage() {
 
             if (isPaidNow && (paymentStatusChanged || paidAmountChanged)) {
                 const pAmount = editForm.paymentStatus === "Paid" ? newTotal : editForm.paidAmount;
-                setCompletedOrder({
-                    id: orderId,
-                    amount: pAmount,
-                    cName: editForm.customerName,
-                    cPhone: editForm.customerPhone
-                });
-                setShowTransactionDialog(true);
+                // Only the part the treasury does not hold yet: a 50 deposit
+                // raised to the full price used to book 50 + the full price.
+                const due = await depositDue(activeBusiness!.id, orderId, Number(pAmount) || 0);
+                if (due > 0) {
+                    setCompletedOrder({
+                        id: orderId,
+                        amount: due,
+                        cName: editForm.customerName,
+                        cPhone: editForm.customerPhone
+                    });
+                    setShowTransactionDialog(true);
+                }
             }
 
             if (activeBusiness && order.status !== editForm.status) {

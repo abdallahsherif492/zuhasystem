@@ -17,6 +17,7 @@ import { teamName } from "@/lib/team-names";
 import { egp } from "@/components/orders/order-summary";
 import { telLink } from "@/lib/orders/contact";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
+import { depositDue } from "@/lib/accounting/order-deposits";
 import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
 import { OrderEditDialog } from "@/components/whatsapp/order-edit-dialog";
 import { PrepayReviews } from "@/components/whatsapp/prepay-reviews";
@@ -650,7 +651,10 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
         }
         // Read again: the deposit may have just been typed in «عدّل الأوردر».
         const { data: fresh } = await supabase.from("orders").select("paid_amount, customer_info").eq("business_id", businessId).eq("id", o.id).single();
-        const paid = Number(fresh?.paid_amount ?? o.paid_amount) || 0;
+        const paidTotal = Number(fresh?.paid_amount ?? o.paid_amount) || 0;
+        // What the treasury does not hold yet: an order that went back to
+        // Waiting and is confirmed again must not book its deposit twice.
+        const paid = paidTotal > 0 ? await depositDue(businessId, o.id, paidTotal) : 0;
         if (paid > 0 && !depositTo) { setDepositAccount(""); setDepositFor({ ...o, paid_amount: paid }); return; }
         // The move first, and only while the order is still Waiting, so a
         // colleague confirming it too never records the same money twice.

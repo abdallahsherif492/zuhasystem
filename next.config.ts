@@ -16,6 +16,14 @@ const nextConfig: NextConfig = {
         port: '',
         pathname: '/storage/v1/object/public/**',
       },
+      // Standby database on the office Mac (Tailscale Funnel), live since the
+      // cloud project was restricted on 19 Dec 2026.
+      {
+        protocol: 'https',
+        hostname: '**.ts.net',
+        port: '',
+        pathname: '/storage/v1/object/public/**',
+      },
     ],
   },
 };

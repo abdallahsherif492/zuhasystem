@@ -173,6 +173,7 @@ interface Variant {
 
 
 import { logBusinessAction } from "@/lib/logs/actions-logger";
+import { depositDue } from "@/lib/accounting/order-deposits";
 import { creditAdder } from "@/lib/orders/credit-adder";
 import { orderLogName } from "@/lib/logs/order-log-name";
 
@@ -560,8 +561,13 @@ function PlatformOrdersContent() {
         }
 
         const isPaidStatus = order.payment_status === 'Paid' || order.payment_status === 'Partially Paid' || order.payment_status === 'Partial';
-        if (isPaidStatus && order.paid_amount && order.paid_amount > 0) {
-            setDepositOrder(order);
+        // Only what the treasury does not hold yet: an order that went back
+        // to Waiting and is confirmed again must not book its deposit twice.
+        const due = isPaidStatus && order.paid_amount > 0 && activeBusiness
+            ? await depositDue(activeBusiness.id, order.id, Number(order.paid_amount))
+            : 0;
+        if (due > 0) {
+            setDepositOrder({ ...order, paid_amount: due });
             setDepositModalOpen(true);
         } else {
             const card = takeOut(order.id);

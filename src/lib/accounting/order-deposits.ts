@@ -18,6 +18,18 @@ export async function bookedDeposits(businessId: string, orderId: string): Promi
     return (data || []).reduce((s, t) => s + (Number(t.amount) || 0), 0);
 }
 
+/**
+ * What of an order's paid amount is not in the treasury yet: the deposit
+ * screens asked for the whole paid amount every time, so raising a deposit
+ * (50 → the full price) or confirming an order again booked money twice.
+ * When the treasury cannot be read, the whole amount (the moderator decides).
+ */
+export async function depositDue(businessId: string, orderId: string, paid: number): Promise<number> {
+    const booked = await bookedDeposits(businessId, orderId);
+    if (booked === null) return paid;
+    return Math.max(0, Math.round((paid - booked) * 100) / 100);
+}
+
 /** The treasuries to choose from; the default one when none were set up. */
 export async function treasuries(businessId: string): Promise<{ id: string; name: string }[]> {
     const { data } = await supabase.from("financial_accounts").select("id, name").eq("business_id", businessId).order("name");
