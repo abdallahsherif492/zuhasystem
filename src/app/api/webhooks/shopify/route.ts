@@ -97,7 +97,7 @@ export async function POST(req: Request) {
                 .select('id')
                 .eq('id', queryBusinessId)
                 .maybeSingle();
-            if (bError) console.error(`[Shopify Webhook Debug] Error querying business by ID: ${bError.message}`);
+            if (bError) throw new Error(`business lookup: ${bError.message}`);
             if (b) {
                 businessId = b.id;
                 console.log(`[Shopify Webhook Debug] Business found by query ID: ${businessId}`);
@@ -424,7 +424,9 @@ async function captureCheckout(businessId: string, body: any): Promise<{ capture
     const ship = body.shipping_address || body.billing_address || {};
     const phone = normalizeEgyptianPhone(String(ship.phone || body.phone || body.customer?.phone || ''));
     if (phone.length < 8) return { captured: false, reason: 'no phone' };
-    const { data: biz } = await supabase.from('businesses').select('theme_config').eq('id', businessId).maybeSingle();
+    const { data: biz, error: bizError } = await supabase.from('businesses').select('theme_config').eq('id', businessId).maybeSingle();
+    // The database did not answer: a 500 makes Shopify send the checkout again (for 4 hours).
+    if (bizError) throw new Error(`checkout capture: ${bizError.message}`);
     const key = biz?.theme_config?.integrations?.platforms?.easyorders?.leadKey;
     if (!key) return { captured: false, reason: 'no lead key' };
     const items = (Array.isArray(body.line_items) ? body.line_items : []) as any[];
@@ -459,7 +461,7 @@ async function captureCheckout(businessId: string, body: any): Promise<{ capture
         },
         p_submitted: true, p_sku: String(first.sku || '').slice(0, 60) || null,
     });
-    if (error) { console.error('[Shopify] checkout capture:', error.message); return { captured: false, reason: error.message }; }
+    if (error) throw new Error(`checkout capture: ${error.message}`);
     return { captured: !!(data as { ok?: boolean } | null)?.ok };
 }
 

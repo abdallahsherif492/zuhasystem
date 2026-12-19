@@ -103,10 +103,28 @@ export async function POST(request: Request) {
     let payload: { entry?: { changes?: { field: string; value: Record<string, unknown> }[] }[] };
     try { payload = JSON.parse(raw); } catch { return NextResponse.json({ ok: true }); }
 
+    // Nothing may be lost when the database does not answer (it sleeps, it is
+    // blocked): any status but 200 makes Meta send the same call again, for up
+    // to 7 days. Saved messages are skipped then (wa_message_id is unique).
+    try {
+        await handle(payload);
+    } catch (e) {
+        if (!(e instanceof DbDown)) throw e;
+        console.error("whatsapp webhook: database down, Meta will resend", e.message);
+        return new Response("database unavailable", { status: 503 });
+    }
+    return NextResponse.json({ ok: true });
+}
+
+class DbDown extends Error {}
+
+async function handle(payload: { entry?: { changes?: { field: string; value: Record<string, unknown> }[] }[] }) {
     const business = async (phoneNumberId: string) => {
         const hit = numberCache.get(phoneNumberId);
         if (hit && Date.now() - hit.at < (hit.business ? 10 * 60_000 : 60_000)) return hit.business;
-        const { data } = await admin.from("whatsapp_accounts").select("business_id").eq("phone_number_id", phoneNumberId).maybeSingle();
+        const { data, error } = await admin.from("whatsapp_accounts").select("business_id").eq("phone_number_id", phoneNumberId).maybeSingle();
+        // The database did not answer: not «not connected». Meta must send it again.
+        if (error) throw new DbDown(error.message);
         numberCache.set(phoneNumberId, { at: Date.now(), business: data?.business_id ?? null });
         return data?.business_id ?? null;
     };
@@ -148,15 +166,20 @@ export async function POST(request: Request) {
                     sent_at: new Date(Number(m.timestamp) * 1000).toISOString(),
                 };
             });
+            let saved: { wa_message_id: string }[] | null = null;
             if (rows.length) {
-                const { error } = await admin.from("whatsapp_messages").upsert(rows, { onConflict: "wa_message_id", ignoreDuplicates: true });
+                const { data, error } = await admin.from("whatsapp_messages").upsert(rows, { onConflict: "wa_message_id", ignoreDuplicates: true }).select("wa_message_id");
                 if (error) {
                     console.error("whatsapp webhook: messages not saved", error.message);
                     await trace("error", `Messages not saved: ${error.message}`, { count: rows.length }, businessId);
+                    throw new DbDown(error.message);
                 }
+                saved = data;
             }
             // Answers to the confirmation message: confirm, cancel, a cancel reason.
-            for (const r of rows) {
+            // Only messages saved just now: one Meta sends again was answered already.
+            const fresh = new Set((saved || []).map(x => x.wa_message_id));
+            for (const r of rows.filter(x => fresh.has(x.wa_message_id))) {
                 if (r.type === "reaction") continue;
                 try { await handleReply(businessId, r); }
                 catch (e) { console.error("whatsapp auto reply failed", e); }
@@ -169,12 +192,13 @@ export async function POST(request: Request) {
             const before: Record<string, string[]> = {
                 sent: ["pending"], delivered: ["pending", "sent"], read: ["pending", "sent", "delivered"], failed: ["pending", "sent", "delivered", "read"],
             };
-            await Promise.all((v.statuses || []).filter(s => before[s.status]).map(s => admin.from("whatsapp_messages").update({
+            const updates = await Promise.all((v.statuses || []).filter(s => before[s.status]).map(s => admin.from("whatsapp_messages").update({
                 status: s.status,
                 status_at: new Date(Number(s.timestamp) * 1000).toISOString(),
                 error: s.errors?.length ? s.errors : null,
             }).eq("wa_message_id", s.id).in("status", before[s.status])));
+            const failed = updates.find(u => u.error);
+            if (failed?.error) throw new DbDown(failed.error.message);
         }
     }
-    return NextResponse.json({ ok: true });
 }
