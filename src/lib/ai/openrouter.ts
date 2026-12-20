@@ -65,6 +65,17 @@ export async function chat(opts: {
     }
 }
 
+/**
+ * The chosen model, then the fallback when it fails (free models are often
+ * busy or slow). The fallback gets a fresh, shorter wait.
+ */
+export async function chatWithFallback(opts: Parameters<typeof chat>[0], fallback: string | null | undefined): Promise<ChatResult | { error: string }> {
+    const first = await chat(opts);
+    if (!("error" in first) || !fallback || fallback === opts.model) return first;
+    const second = await chat({ ...opts, model: fallback, timeoutMs: 20_000, messages: opts.messages.map(({ reasoning_details: _r, ...m }) => (void _r, m)) });
+    return "error" in second ? { error: `${opts.model}: ${first.error} / ${fallback}: ${second.error}` } : second;
+}
+
 /** The first JSON object in a reply (models sometimes wrap it in ```json). */
 export function parseJson<T>(text: string | null | undefined): T | null {
     if (!text) return null;

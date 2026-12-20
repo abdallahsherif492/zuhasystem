@@ -6,7 +6,7 @@ import { INSPECT_BEFORE_RECEIPT, whatsappSettingsOf } from "@/lib/whatsapp/setti
 import { governorateArabic, normalizeGovernorate } from "@/lib/governorates";
 import { customerShippingFee, customerShippingOf } from "@/lib/orders/customer-shipping";
 import { aiConfigured, chat, logRun, type ChatMessage, type ToolDef } from "@/lib/ai/openrouter";
-import { aiSettingsOf, type SalesSettings } from "@/lib/ai/settings";
+import { aiSettingsOf, isFreeModel, type SalesSettings } from "@/lib/ai/settings";
 
 /**
  * «البائع الذكي»: answers WhatsApp chats nobody answered (Settings →
@@ -111,7 +111,7 @@ const TOOLS = (canOrder: boolean): ToolDef[] => [
     { type: "function", function: { name: "handoff_to_human", description: "يحوّل الشات لزميلة من خدمة العملاء ويوقف ردودك فيه.", parameters: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] } } },
 ];
 
-interface Ctx { dryRun?: boolean; businessId: string; phone: string; products: Product[]; themeConfig: unknown; settings: SalesSettings; sentAny: boolean; handoff: string | null; orderId: string | null; actions: string[] }
+interface Ctx { dryRun?: boolean; fallback?: string; businessId: string; phone: string; products: Product[]; themeConfig: unknown; settings: SalesSettings; sentAny: boolean; handoff: string | null; orderId: string | null; actions: string[] }
 
 async function runTool(ctx: Ctx, name: string, args: Record<string, unknown>): Promise<string> {
     if (name === "product_details") {
@@ -230,9 +230,20 @@ async function createOrder(ctx: Ctx, args: Record<string, unknown>): Promise<str
 async function converse(ctx: Ctx, messages: ChatMessage[]) {
     const s = ctx.settings;
     let input = 0, output = 0, cost = 0, model = s.model, final = "", error: string | null = null;
+    let current = s.model;
+    // The chosen model failing (free ones are often busy) or saying nothing: the fallback takes over for the rest of the reply.
+    const switchToFallback = () => {
+        if (!ctx.fallback || current === ctx.fallback) return false;
+        current = ctx.fallback;
+        for (const m of messages) delete m.reasoning_details;
+        return true;
+    };
     for (let turn = 0; turn < MAX_TURNS; turn++) {
-        const r = await chat({ model: s.model, messages, tools: TOOLS(s.can_create_orders), maxTokens: 3000, temperature: 0.5, timeoutMs: 30_000 });
-        if ("error" in r) { error = r.error; break; }
+        const r = await chat({ model: current, messages, tools: TOOLS(s.can_create_orders), maxTokens: 3000, temperature: 0.5, timeoutMs: isFreeModel(current) ? 40_000 : 30_000 });
+        if ("error" in r) {
+            if (switchToFallback()) { turn--; continue; }
+            error = r.error; break;
+        }
         input += r.inputTokens; output += r.outputTokens; cost += r.cost; model = r.model;
         const msg = r.message;
         if (msg.tool_calls?.length) {
@@ -246,6 +257,7 @@ async function converse(ctx: Ctx, messages: ChatMessage[]) {
             }
             continue;
         }
+        if (!(msg.content || "").trim() && switchToFallback()) { turn--; continue; }
         // WhatsApp bolds with one star; models write Markdown's two, and headings.
         final = (msg.content || "").replace(/\*\*(.+?)\*\*/g, "*$1*").replace(/^#+\s*/gm, "").trim();
         break;
@@ -329,7 +341,7 @@ export async function answerChat(businessId: string, phone: string, messageId: s
 
     const [products, history, orders] = await Promise.all([catalogue(businessId), transcript(businessId, phone), ordersNote(businessId, phone)]);
     if (!history.length) return "empty";
-    const ctx: Ctx = { businessId, phone, products, themeConfig: biz?.theme_config, settings: s, sentAny: false, handoff: null, orderId: null, actions: [] };
+    const ctx: Ctx = { fallback: ai.fallback_model, businessId, phone, products, themeConfig: biz?.theme_config, settings: s, sentAny: false, handoff: null, orderId: null, actions: [] };
     const messages: ChatMessage[] = [{ role: "system", content: fullPrompt(biz, s, products, orders) }, ...history];
 
     const { input, output, cost, model, final: said, error } = await converse(ctx, messages);
@@ -362,10 +374,11 @@ function fullPrompt(biz: { name?: string | null; theme_config?: unknown } | null
  */
 export async function testReply(businessId: string, conversation: { role: "user" | "assistant"; content: string }[], settings: Partial<SalesSettings>) {
     const biz = await businessOf(businessId);
-    const s = { ...aiSettingsOf(biz?.theme_config).sales, ...settings };
+    const ai = aiSettingsOf(biz?.theme_config);
+    const s = { ...ai.sales, ...settings };
     if (!aiConfigured()) return { error: "مفتاح OpenRouter مش متسجل على السيرفر (OPENROUTER_API_KEY)." };
     const products = await catalogue(businessId);
-    const ctx: Ctx = { dryRun: true, businessId, phone: "test", products, themeConfig: biz?.theme_config, settings: s, sentAny: false, handoff: null, orderId: null, actions: [] };
+    const ctx: Ctx = { dryRun: true, fallback: ai.fallback_model, businessId, phone: "test", products, themeConfig: biz?.theme_config, settings: s, sentAny: false, handoff: null, orderId: null, actions: [] };
     const history = conversation.filter(m => m.content.trim()).map(m => ({ role: m.role, content: m.content.trim() }) as ChatMessage);
     const r = await converse(ctx, [{ role: "system", content: fullPrompt(biz, s, products, "ده عميل تجريبي، مالوش أوردرات.") }, ...history]);
     await logRun({ businessId, kind: "sales", phone: "test", model: r.model, inputTokens: r.input, outputTokens: r.output, cost: r.cost, ok: !r.error, error: r.error, summary: `تجربة من الإعدادات · ${r.final.slice(0, 120)}` });

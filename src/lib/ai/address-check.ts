@@ -2,8 +2,8 @@ import { admin, businessOf } from "@/lib/whatsapp/server";
 import { reply } from "@/lib/whatsapp/system-text";
 import { GOVERNORATES, normalizeGovernorate } from "@/lib/governorates";
 import { customerShippingFee } from "@/lib/orders/customer-shipping";
-import { aiConfigured, chat, logRun, parseJson } from "@/lib/ai/openrouter";
-import { aiSettingsOf } from "@/lib/ai/settings";
+import { aiConfigured, chatWithFallback, logRun, parseJson } from "@/lib/ai/openrouter";
+import { aiSettingsOf, isFreeModel } from "@/lib/ai/settings";
 
 /**
  * The address, read by the AI when a customer confirms on WhatsApp
@@ -34,7 +34,7 @@ export interface AddressVerdict {
     address: string;
 }
 
-const SYSTEM = `You check Egyptian delivery addresses for an online store's courier.
+export const ADDRESS_SYSTEM = `You check Egyptian delivery addresses for an online store's courier.
 A courier must be able to reach the door without calling. An address is COMPLETE when it has:
 1. the area / district / village name (المنطقة / الحي / القرية / الكمبوند), and
 2. EITHER a building or house number together with the floor (رقم العمارة/البيت + الدور),
@@ -61,16 +61,24 @@ async function ask(businessId: string, orderId: string, phone: string | null, ki
     const biz = await businessOf(businessId);
     const ai = aiSettingsOf(biz?.theme_config);
     if ((!ai.address_check && !force) || !aiConfigured()) return null;
-    const r = await chat({
-        model: ai.check_model, json: true, maxTokens: 2500, temperature: 0, timeoutMs: 15_000,
-        messages: [{ role: "system", content: SYSTEM }, { role: "user", content: user }],
-    });
+    // The customer is waiting on the confirmation: a free model gets 15 seconds, then the fallback.
+    const call = (model: string, fallback: string) => chatWithFallback({
+        model, json: true, maxTokens: 2500, temperature: 0, timeoutMs: isFreeModel(model) ? 15_000 : 20_000,
+        messages: [{ role: "system", content: ADDRESS_SYSTEM }, { role: "user", content: user }],
+    }, fallback);
+    let r = await call(ai.check_model, ai.fallback_model);
     if ("error" in r) {
         await logRun({ businessId, kind, orderId, phone, model: ai.check_model, ok: false, error: r.error });
         return null;
     }
-    const v = parseJson<Partial<AddressVerdict>>(r.message.content);
-    const ok = !!v && typeof v.complete === "boolean";
+    const valid = (x: Partial<AddressVerdict> | null) => !!x && typeof x.complete === "boolean";
+    let v = parseJson<Partial<AddressVerdict>>(r.message.content);
+    // An answer that is not the JSON asked for: the fallback, once.
+    if (!valid(v) && ai.fallback_model && r.model !== ai.fallback_model) {
+        const again = await call(ai.fallback_model, "");
+        if (!("error" in again)) { r = { ...again, cost: again.cost + r.cost }; v = parseJson<Partial<AddressVerdict>>(again.message.content); }
+    }
+    const ok = valid(v);
     const gov = v?.governorate ? normalizeGovernorate(String(v.governorate)) : null;
     const verdict: AddressVerdict | null = ok ? {
         complete: !!v!.complete,

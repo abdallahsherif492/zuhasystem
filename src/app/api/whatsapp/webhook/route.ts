@@ -91,6 +91,9 @@ async function trace(status: "success" | "error" | "info", message: string, deta
     await admin.from("integration_logs").insert({ business_id: businessId, integration_name: "WhatsApp", status, message, details }).then(() => undefined, () => undefined);
 }
 
+// A customer's «تأكيد» may wait on the AI reading the address (a free model up to 15 s, then the fallback).
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
     const raw = await request.text();
     if (!(await signedByMeta(raw, request.headers.get("x-hub-signature-256")))) {

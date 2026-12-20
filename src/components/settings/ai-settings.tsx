@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { AI_MODELS, aiSettingsOf, type AiSettings } from "@/lib/ai/settings";
+import { AI_MODELS, aiSettingsOf, isFreeModel, type AiSettings } from "@/lib/ai/settings";
 
 interface Status {
     configured: boolean;
@@ -96,6 +96,21 @@ export function AiSettingsCard() {
                 <CardContent className="space-y-3">
                     {status && !status.configured && (
                         <p className="rounded-md bg-red-50 p-3 text-sm text-red-700">مفتاح OpenRouter مش متسجل على السيرفر. ضيفه في Netlify باسم OPENROUTER_API_KEY واعمل deploy، وبعدها الـ AI يشتغل.</p>
+                    )}
+                    <div className="max-w-md space-y-1">
+                        <Label>لو الموديل المختار وقع أو اتأخر (المجاني بيحصله كده)</Label>
+                        <Select value={form.fallback_model || "none"} onValueChange={v => save({ ...form, fallback_model: v === "none" ? "" : v })}>
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                                {AI_MODELS.filter(m => !m.free).map(m => <SelectItem key={m.id} value={m.id}>يرد بداله {m.label}</SelectItem>)}
+                                <SelectItem value="none">ولا حاجة: يسيبه للمودريتور</SelectItem>
+                            </SelectContent>
+                        </Select>
+                    </div>
+                    {[form.check_model, sales.model].some(isFreeModel) && (
+                        <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-800">
+                            الموديلات المجانية: لحد 1000 طلب في اليوم، أبطأ، وساعات بتقع (وساعتها البديل اللي فوق بيرد). والشركات اللي بتشغّلها ممكن تستخدم الكلام اللي بيتبعتلها (أسماء وعناوين العملاء) في التدريب.
+                        </p>
                     )}
                     {status && (
                         <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6 text-sm">
