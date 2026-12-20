@@ -186,11 +186,13 @@ export function mapAccurateStatusToZuha(accurateStatusCode: string, accurateStat
     // Ignore PKR (طلب الشحن)
     if (accurateStatusCode === "PKR") return null;
     
-    // DEX, RTS, OTR are Returning
-    if (["DEX", "RTS", "OTR"].includes(accurateStatusCode)) return "Returning";
-    
-    // HTR is Hold To redeliver
-    if (accurateStatusCode === "HTR") return "Hold To redeliver";
+    // RTS, OTR are Returning
+    if (["RTS", "OTR"].includes(accurateStatusCode)) return "Returning";
+
+    // DEX «لم يتم التسليم» and HTR «انتظار لاعادة التوصيل»: the courier tried
+    // and the parcel has not gone back — a call can still save it. DEX used to
+    // count as Returning, which told the customer «طلبك راجع» too early.
+    if (accurateStatusCode === "DEX" || accurateStatusCode === "HTR") return "Hold To redeliver";
 
     // If there's no code or we don't know it, fallback to name matching for final states
     if (accurateStatusName) {

@@ -19,16 +19,41 @@ import { toast } from "sonner";
 import { format } from "date-fns";
 import { ago } from "@/components/orders/confirmation-attempts";
 import {
-    FOLLOW_TABS, FOLLOW_TONE, FollowupRecorder, OrderBrief, byUrgency, loadOrderBriefs, type OrderBriefData, dayLabel, followChip, followDueAt, followStateOf, isFailed, outcomeLabel,
+    FOLLOW_TONE, FollowupRecorder, OrderBrief, loadOrderBriefs, type OrderBriefData, dayLabel, followChip, followDueAt, followStateOf, isFailed, outcomeLabel,
     phoneNumbers, quickFollowup, todayStr, waLink, type Followup, type FollowState, type Issue,
 } from "@/components/logistics/shipping-followup";
 
-const BUCKETS = [
-    { key: "all", label: "الكل" },
-    { key: "returning", label: "قيد الإرجاع" },
-    { key: "hold", label: "مؤجل للتسليم" },
-    { key: "stale", label: "شحن متأخر" },
+/**
+ * Three lists, in the order they matter. «لم يتم التسليم» is the one a call
+ * still saves: the courier tried today and nothing has gone back yet.
+ * «مؤجل للتسليم» waits on a new day. The rest (going back, gone quiet) is
+ * below them, out of the way.
+ */
+type Tab = "not_delivered" | "hold" | "other";
+const TABS: { key: Tab; label: string; hint: string }[] = [
+    { key: "not_delivered", label: "لم يتم التسليم", hint: "المندوب حاول ومعرفش يسلّم — لسه ماترجعش، كلّم العميل دلوقتي" },
+    { key: "hold", label: "مؤجل للتسليم", hint: "مستني ميعاد تسليم جديد — اتأكد إن العميل موجود وعايزه" },
+    { key: "other", label: "راجع ومتأخر", hint: "راجع لينا أو الشحن واقف من أيام" },
 ];
+const tabOf = (r: Issue): Tab => r.bucket === "not_delivered" ? "not_delivered" : r.bucket === "hold" ? "hold" : "other";
+
+/** The courier reported something after our last call: it is news, and due now. */
+const isFresh = (r: Issue) => !!r.courier_state_at && (!r.last_followup || Date.parse(r.courier_state_at) > Date.parse(r.last_followup));
+/** Due now first, then needs a decision, then has a time, then waiting on delivery. */
+const STATE_RANK: Record<FollowState, number> = { today: 0, decide: 1, later: 2, delivering: 3 };
+const stateOf = (r: Issue, now: number): FollowState => isFresh(r) ? "today" : followStateOf(r, now);
+
+/** "من 5 دقايق", "من ساعتين", "من 3 أيام". */
+function since(iso: string | null | undefined, now: number) {
+    if (!iso) return null;
+    const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
+    if (m < 1) return "دلوقتي";
+    if (m < 60) return m === 1 ? "من دقيقة" : `من ${m} دقيقة`;
+    const h = Math.round(m / 60);
+    if (h < 24) return h === 1 ? "من ساعة" : h === 2 ? "من ساعتين" : `من ${h} ساعات`;
+    const d = Math.round(h / 24);
+    return d === 1 ? "من يوم" : d === 2 ? "من يومين" : `من ${d} أيام`;
+}
 
 /** Filter key for orders with no courier attached. */
 const NO_COURIER = "__none__";
@@ -52,8 +77,9 @@ export default function ShippingIssuesPage() {
     const [rows, setRows] = useState<Issue[]>([]);
     const [loading, setLoading] = useState(true);
     const [unavailable, setUnavailable] = useState(false);
-    const [bucket, setBucket] = useState("all");
-    const [tab, setTab] = useState<FollowState>("today");
+    const [tab, setTab] = useState<Tab>("not_delivered");
+    // When Telegraf was last asked (courier_watch, every 3 minutes in working hours).
+    const [watch, setWatch] = useState<{ checked_at: string; ok: boolean } | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
     // Worked out again each minute, so a retry whose time comes moves to "today".
     const [now, setNow] = useState(() => Date.now());
@@ -96,17 +122,19 @@ export default function ShippingIssuesPage() {
             // parcel — so it is worked out here rather than trusted.
             setRows(((data as Issue[]) || []).map(r => ({ ...r, reference: String(r.order_id).slice(0, 8) })));
         }
+        const { data: w } = await supabase.from("courier_watch").select("checked_at, ok").eq("business_id", activeBusiness.id).maybeSingle();
+        setWatch(w as { checked_at: string; ok: boolean } | null);
         if (!quiet) setLoading(false);
     }, [activeBusiness, staleDays]);
 
     useEffect(() => { load(); }, [load]);
 
-    // Several people work this list. Every minute while the page is visible,
+    // Several people work this list. Every 30 seconds while the page is visible,
     // and whenever someone comes back to the tab, it reloads quietly, so a
     // follow-up a colleague recorded moves the order to its tab here too.
     useEffect(() => {
         const refresh = () => { if (document.visibilityState === "visible") load(true); };
-        const timer = setInterval(refresh, 60_000);
+        const timer = setInterval(refresh, 30_000);
         document.addEventListener("visibilitychange", refresh);
         window.addEventListener("focus", refresh);
         return () => {
@@ -143,44 +171,44 @@ export default function ShippingIssuesPage() {
         setHistory(prev => ({ ...prev, [orderId]: (data as Followup[]) || [] }));
     }
 
-    // Every filter except the follow-up stage: the tabs count from this.
-    const base = useMemo(() => {
+    // The courier and the search: the tabs count from this.
+    const searched = useMemo(() => {
         const q = normalizeSearchText(query);
         return rows.filter(r => {
-            if (bucket !== "all" && r.bucket !== bucket) return false;
             if (courier !== "all" && (r.courier || NO_COURIER) !== courier) return false;
             if (!q) return true;
             const hay = normalizeSearchText(
                 `${r.reference} ${r.customer_name || ""} ${r.customer_phone || ""} ${r.governorate || ""} ${r.courier || ""} ${(briefs[r.order_id]?.items || []).map(i => i.name).join(" ")}`);
             return hay.includes(q);
         });
-    }, [rows, bucket, courier, query, briefs]);
+    }, [rows, courier, query, briefs]);
 
-    const byState = useMemo(() => {
-        const m: Record<FollowState, Issue[]> = { today: [], later: [], delivering: [], decide: [] };
-        for (const r of base) m[followStateOf(r, now)].push(r);
-        // Today: the parcel on its way back first, then the longest stuck.
-        // Later and delivering: whichever comes back first.
-        m.today.sort(byUrgency);
-        m.decide.sort(byUrgency);
+    const counts = useMemo(() => {
+        const c: Record<Tab, number> = { not_delivered: 0, hold: 0, other: 0 };
+        for (const r of searched) c[tabOf(r)]++;
+        return c;
+    }, [searched]);
+
+    // The open tab: who is due now first, and among them the newest word from
+    // the courier (the customer still remembers the delivery agent's call).
+    const base = useMemo(() => {
+        const at = (r: Issue) => (r.courier_state_at ? Date.parse(r.courier_state_at) : 0);
         const due = (r: Issue) => followDueAt(r) ?? Infinity;
-        m.later.sort((a, b) => due(a) - due(b));
-        m.delivering.sort((a, b) => due(a) - due(b));
-        return m;
-    }, [base, now]);
-    const counts = {
-        today: byState.today.length, later: byState.later.length,
-        delivering: byState.delivering.length, decide: byState.decide.length,
-    };
-    const filtered = byState[tab];
+        return searched.filter(r => tabOf(r) === tab).sort((a, b) =>
+            STATE_RANK[stateOf(a, now)] - STATE_RANK[stateOf(b, now)]
+            || at(b) - at(a)
+            || due(a) - due(b)
+            || Number(b.days_stuck) - Number(a.days_stuck));
+    }, [searched, tab, now]);
+    const filtered = base;
+    const dueNow = useMemo(() => base.filter(r => stateOf(r, now) === "today"), [base, now]);
 
-    /** Couriers present in the current bucket, with how many each is holding. */
+    /** Couriers among the stuck orders, with how many each is holding. */
     const couriers = useMemo(() => {
         const m = new Map<string, number>();
-        rows.filter(r => bucket === "all" || r.bucket === bucket)
-            .forEach(r => m.set(r.courier || NO_COURIER, (m.get(r.courier || NO_COURIER) || 0) + 1));
+        rows.forEach(r => m.set(r.courier || NO_COURIER, (m.get(r.courier || NO_COURIER) || 0) + 1));
         return [...m.entries()].sort((a, b) => b[1] - a[1]);
-    }, [rows, bucket]);
+    }, [rows]);
 
     /**
      * The sheet is every stuck order under the filters — same bucket, same
@@ -210,7 +238,7 @@ export default function ShippingIssuesPage() {
                 (data || []).forEach(o => extra.set(o.id, o));
             }
 
-            const bucketLabel = (b: string) => BUCKETS.find(x => x.key === b)?.label || b;
+            const bucketLabel = (b: string) => ({ not_delivered: "لم يتم التسليم", hold: "مؤجل للتسليم", returning: "قيد الإرجاع", stale: "شحن متأخر" } as Record<string, string>)[b] || b;
             const sheetRows = base.map(r => {
                 const o = extra.get(r.order_id) || {};
                 const info = o.customer_info || {};
@@ -222,6 +250,10 @@ export default function ShippingIssuesPage() {
                     "الحالة": r.status,
                     "نوع المشكلة": bucketLabel(r.bucket),
                     "عالق من (يوم)": r.days_stuck,
+                    "حالة شركة الشحن": r.courier_state_name || "",
+                    "سبب شركة الشحن": r.courier_reason || "",
+                    "المحاولات": r.courier_attempts ?? "",
+                    "ميعاد التسليم الجاي": r.courier_redeliver_on || "",
                     "شركة الشحن": r.courier || "",
                     "العميل": r.customer_name || "",
                     "موبايل 1": info.phone || r.customer_phone || "",
@@ -333,9 +365,13 @@ export default function ShippingIssuesPage() {
                         <LifeBuoy className="h-6 w-6 text-primary sm:h-7 sm:w-7" />
                         {t("مشاكل الشحن")}
                     </h1>
-                    {!loading && totals.count > 0 && (
+                    {!loading && (
                         <p className="mt-1 text-sm text-muted-foreground">
-                            {totals.count} أوردر عالق بقيمة <span dir="ltr" className="font-semibold text-foreground">{formatCurrency(totals.val)}</span>
+                            {totals.count > 0 && <>{totals.count} أوردر بقيمة <span dir="ltr" className="font-semibold text-foreground">{formatCurrency(totals.val)}</span> · </>}
+                            {/* How fresh the courier's word is, so nobody has to open Telegraf to check. */}
+                            {watch
+                                ? <span className={cn(!watch.ok && "text-red-600")}>{watch.ok ? "تيليجراف اتحدّث" : "تيليجراف وقع"} {since(watch.checked_at, now)}</span>
+                                : "تيليجراف بيتحدّث كل 3 دقايق"}
                         </p>
                     )}
                 </div>
@@ -353,37 +389,25 @@ export default function ShippingIssuesPage() {
                 </div>
             </div>
 
-            {/* The lists: what to do today, what has a time, what waits on the courier, what needs a decision. */}
-            <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0">
-                {FOLLOW_TABS.map(f => {
+            {/* Three lists; the first two are the ones a call still saves. */}
+            <div className="grid grid-cols-3 gap-2">
+                {TABS.map(f => {
                     const active = tab === f.key;
                     const n = counts[f.key];
                     return (
                         <button key={f.key} type="button" onClick={() => setTab(f.key)}
-                            className={cn("flex min-h-12 shrink-0 items-center gap-2 rounded-xl border px-4 text-sm font-semibold transition-colors",
-                                active ? "border-foreground bg-foreground text-background" : "bg-background hover:bg-muted")}>
-                            {f.label}
-                            <span className={cn("min-w-7 rounded-full px-2 py-0.5 text-center text-sm font-bold tabular-nums",
-                                active ? "bg-background/20" : f.key === "today" && n ? "bg-emerald-600 text-white" : f.key === "decide" && n ? "bg-red-600 text-white" : "bg-muted")}>{n}</span>
+                            className={cn("flex min-h-16 flex-col items-center justify-center gap-0.5 rounded-xl border-2 px-2 py-2 text-center transition-colors",
+                                active ? "border-foreground bg-foreground text-background" : "bg-background hover:bg-muted",
+                                !active && f.key === "not_delivered" && n > 0 && "border-red-400 dark:border-red-800")}>
+                            <span className="text-2xl font-black tabular-nums leading-none">{n}</span>
+                            <span className="text-sm font-semibold">{f.label}</span>
                         </button>
                     );
                 })}
             </div>
+            <p className="text-sm text-muted-foreground">{TABS.find(f => f.key === tab)?.hint}</p>
 
-            {/* Filters: the kind of problem, the courier, a search. */}
             <div className="space-y-2">
-                <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
-                    {BUCKETS.map(b => {
-                        const c = b.key === "all" ? rows.length : rows.filter(r => r.bucket === b.key).length;
-                        return (
-                            <button key={b.key} type="button" onClick={() => setBucket(b.key)}
-                                className={cn("h-10 shrink-0 rounded-full border px-3.5 text-sm font-medium",
-                                    bucket === b.key ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted")}>
-                                {b.label} <span className="opacity-70">({c})</span>
-                            </button>
-                        );
-                    })}
-                </div>
                 {couriers.length > 1 && (
                     <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
                         <button type="button" onClick={() => setCourier("all")}
@@ -406,23 +430,23 @@ export default function ShippingIssuesPage() {
                         <Input placeholder="رقم الأوردر أو العميل أو التليفون" value={query}
                                onChange={e => setQuery(e.target.value)} className="h-10 bg-background ps-8" />
                     </div>
-                    <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" title="الشحن يعتبر متأخر بعد كام يوم">
+                    {tab === "other" && <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" title="الشحن يعتبر متأخر بعد كام يوم">
                         متأخر بعد
                         <Input type="number" min={1} max={60} value={staleDays}
                                onChange={e => setStaleDays(Math.max(1, Number(e.target.value) || 5))}
                                className="h-10 w-14 bg-background" />
                         يوم
-                    </label>
+                    </label>}
                 </div>
             </div>
 
             {/* The one button for working the list: the most urgent order
                 due today, opened with its panel. On a phone, under the thumb. */}
-            {counts.today > 0 && (
+            {dueNow.length > 0 && (
                 <div className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 p-3 backdrop-blur sm:static sm:border-0 sm:bg-transparent sm:p-0">
-                    <Button onClick={() => { setTab("today"); openRecorder(byState.today[0]); }}
+                    <Button onClick={() => openRecorder(dueNow[0])}
                         className="h-14 w-full gap-2 text-base font-bold sm:h-12 sm:w-auto sm:px-8 [&_svg]:size-5">
-                        <PhoneCall />اللي عليه الدور ({counts.today})
+                        <PhoneCall />اللي عليه الدور ({dueNow.length})
                     </Button>
                 </div>
             )}
@@ -431,13 +455,14 @@ export default function ShippingIssuesPage() {
                 <div className="flex justify-center p-16"><Loader2 className="h-7 w-7 animate-spin text-muted-foreground" /></div>
             ) : filtered.length === 0 ? (
                 <div className="rounded-xl border border-dashed p-12 text-center text-sm text-muted-foreground">
-                    {tab === "today" ? "مفيش حاجة عليها الدور النهارده 👌" : "مفيش أوردرات هنا"}
+                    {tab === "not_delivered" ? "مفيش شحنات معرفتش تتسلّم دلوقتي 👌" : "مفيش أوردرات هنا"}
                 </div>
             ) : (
                 <div className="space-y-3">
                     {filtered.map(r => {
                         const open = expanded === r.order_id;
-                        const chip = followChip(r, now);
+                        const fresh = isFresh(r);
+                        const chip = fresh ? { state: "today" as FollowState, text: Number(r.followup_count) ? "جديد من شركة الشحن بعد آخر مكالمة" : "محدش كلّمه" } : followChip(r, now);
                         const phones = phoneNumbers(r.customer_phone);
                         const n = Number(r.followup_count) || 0;
                         return (
@@ -457,13 +482,25 @@ export default function ShippingIssuesPage() {
                                         <span className="shrink-0 text-lg font-bold tabular-nums" dir="ltr">{formatCurrency(Number(r.total_amount))}</span>
                                     </div>
 
+                                    {/* What the courier says, in its words: the reason is what the call is about. */}
+                                    <div className={cn("rounded-lg border px-3 py-2",
+                                        r.bucket === "not_delivered" ? "border-red-300 bg-red-50 dark:border-red-900 dark:bg-red-950/40"
+                                            : r.bucket === "hold" ? "border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/40"
+                                            : "bg-muted/40")}>
+                                        <p className="text-base font-bold">
+                                            {r.courier_reason || r.courier_state_name || ({ not_delivered: "لم يتم التسليم", hold: "مؤجل للتسليم", returning: "قيد الإرجاع", stale: "الشحن واقف" } as Record<string, string>)[r.bucket]}
+                                        </p>
+                                        <p className="mt-0.5 text-xs text-muted-foreground">
+                                            {[
+                                                r.courier_reason && r.courier_state_name,
+                                                r.courier_attempts ? `محاولة ${r.courier_attempts}` : null,
+                                                r.courier_state_at ? since(r.courier_state_at, now) : `${r.days_stuck} يوم`,
+                                                r.courier_redeliver_on && r.bucket !== "returning" ? `التسليم الجاي ${dayLabel(r.courier_redeliver_on)}` : null,
+                                                r.courier_agent ? `المندوب ${r.courier_agent}` : null,
+                                            ].filter(Boolean).join(" · ")}
+                                        </p>
+                                    </div>
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className={cn("rounded-full border px-2.5 py-0.5 text-xs font-semibold",
-                                            r.bucket === "returning" ? "border-red-300 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
-                                                : r.bucket === "hold" ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
-                                                : "border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300")}>
-                                            {BUCKETS.find(b => b.key === r.bucket)?.label ?? r.status} · {r.days_stuck} يوم
-                                        </span>
                                         <span className={cn("rounded-full border px-2.5 py-0.5 text-xs font-semibold", FOLLOW_TONE[chip.state])}>{chip.text}</span>
                                     </div>
 
@@ -479,7 +516,7 @@ export default function ShippingIssuesPage() {
                                     {activeBusiness && !manualWhatsApp && (
                                         <ShippingChatStatus state={chatStateOf(chatStates, r.customer_phone)} phone={phones[0] || r.customer_phone} now={now}
                                             businessId={activeBusiness.id} orderId={r.order_id}
-                                            kind={r.bucket === "hold" ? "hold" : r.bucket === "returning" ? "returning" : null} />
+                                            kind={r.bucket === "hold" || r.bucket === "not_delivered" ? "hold" : r.bucket === "returning" ? "returning" : null} />
                                     )}
 
                                     {phones.length === 0 ? (

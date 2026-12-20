@@ -28,7 +28,8 @@ export interface Issue {
     order_id: string;
     reference: string;
     status: string;
-    bucket: "returning" | "hold" | "stale";
+    /** not_delivered: Telegraf's DEX «لم يتم التسليم» — tried today, nothing gone back yet. */
+    bucket: "not_delivered" | "returning" | "hold" | "stale";
     customer_name: string | null;
     customer_phone: string | null;
     governorate: string | null;
@@ -40,6 +41,14 @@ export interface Issue {
     last_followup: string | null;
     last_outcome: string | null;
     next_action_at: string | null;
+    /** The courier's own word (20261221_courier_watch.sql), kept every few minutes. */
+    courier_state?: string | null;
+    courier_state_name?: string | null;
+    courier_reason?: string | null;
+    courier_attempts?: number | null;
+    courier_redeliver_on?: string | null;
+    courier_agent?: string | null;
+    courier_state_at?: string | null;
 }
 
 /** What was ordered and where it goes — what a customer on the phone asks about. */
@@ -238,7 +247,7 @@ export function followStateOf(r: Pick<Issue, "followup_count" | "last_outcome" |
 }
 
 /** Returning first (the parcel is on its way back), then held, then late; longest stuck first. */
-const BUCKET_RANK: Record<Issue["bucket"], number> = { returning: 0, hold: 1, stale: 2 };
+const BUCKET_RANK: Record<Issue["bucket"], number> = { not_delivered: 0, returning: 1, hold: 2, stale: 3 };
 export const byUrgency = (a: Issue, b: Issue) =>
     BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket] || Number(b.days_stuck) - Number(a.days_stuck);
 

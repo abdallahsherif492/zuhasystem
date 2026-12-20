@@ -1,0 +1,190 @@
+/**
+ * Telegraf's word on the shipments that still need a person, every few
+ * minutes (cron `courier-watch`, 20261221_courier_watch.sql).
+ *
+ * The full sync (orders/sync-actions.ts) pages through thousands of shipments
+ * and keeps only the status. This asks Telegraf for just its DEX «لم يتم
+ * التسليم», HTR «انتظار لاعادة التوصيل» and RTS «ارتجاع للراسل» lists — under a
+ * second each — and keeps on the order the reason, the attempts, the
+ * redelivery day and when we first saw it, so the sales team can call while
+ * the parcel is still out.
+ *
+ * Orders it saw as DEX/HTR last time and that left those lists are looked up
+ * one by one, so the card moves on (out again, delivered, going back).
+ */
+import { admin } from "@/lib/whatsapp/server";
+import { loginAccurate, mapAccurateStatusToZuha } from "./accurate";
+import { logBusinessAction } from "@/lib/logs/actions-logger";
+import { logIntegrationActivity } from "@/lib/logs/integration-logger";
+import { syncStatusToEasyOrders } from "@/lib/easyorders";
+
+const API = "https://system.telegraphex.com:8443/graphql";
+const FIELDS = "code refNumber status { code name } cancellationReason { name } attempts deliveryDate lastDeliveryAgent { name }";
+/** The lists asked for each run, and how many pages of 100 each may take. */
+const LISTS: [code: string, pages: number][] = [["DEX", 3], ["HTR", 3], ["RTS", 3]];
+/** Shipments that left the lists, looked up one by one per run. */
+const MAX_LOOKUPS = 25;
+const ACTIVE = ["Prepared", "Shipped", "Hold To redeliver", "Returning"];
+
+interface Shipment {
+    code: string;
+    refNumber: string | null;
+    status: { code: string; name: string };
+    cancellationReason: { name: string } | null;
+    attempts: number | null;
+    deliveryDate: string | null;
+    lastDeliveryAgent: { name: string } | null;
+}
+
+interface WatchedOrder {
+    id: string;
+    ref_code: string | null;
+    status: string;
+    customer_info: { name?: string } | null;
+    courier_state: string | null;
+    courier_reason: string | null;
+    courier_attempts: number | null;
+    courier_redeliver_on: string | null;
+    courier_agent: string | null;
+}
+
+export interface WatchResult { business: string; seen: number; changed: number; moved: number; error?: string; planned?: { ref: string; from: string; to: string | null; state: string | null; reason: string | null }[] }
+
+async function gql(token: string, query: string) {
+    const res = await fetch(API, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ query }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
+    });
+    const json = await res.json();
+    if (json.errors) throw new Error(json.errors[0]?.message || "Telegraf error");
+    return json.data;
+}
+
+async function list(token: string, statusCode: string, pages: number): Promise<Shipment[]> {
+    const out: Shipment[] = [];
+    for (let page = 1; page <= pages; page++) {
+        const d = await gql(token, `{ listShipments(first: 100, page: ${page}, input: { statusCode: ${statusCode} }) { data { ${FIELDS} } } }`);
+        const rows: Shipment[] = d?.listShipments?.data || [];
+        out.push(...rows);
+        if (rows.length < 100) break;
+    }
+    return out;
+}
+
+/** One shipment by our reference (its code is the reference uppercased; `search` finds older ones too). */
+async function lookup(token: string, ref: string): Promise<Shipment | null> {
+    const safe = ref.replace(/[^A-Za-z0-9-]/g, "");
+    if (!safe) return null;
+    const d = await gql(token, `{ listShipments(first: 5, input: { search: "${safe}" }) { data { ${FIELDS} } } }`);
+    const rows: Shipment[] = d?.listShipments?.data || [];
+    const want = safe.toLowerCase();
+    return rows.find(s => s.refNumber?.toLowerCase() === want || s.code?.toLowerCase() === want) ?? null;
+}
+
+const refOf = (o: Pick<WatchedOrder, "id" | "ref_code">) => (o.ref_code || o.id.slice(0, 8)).toLowerCase();
+const clean = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim() || null;
+
+/**
+ * The order status a courier state moves the order to — only the clear ones.
+ * The rest (pickup, warehouse, branch transfers) stay with the full sync.
+ */
+function statusFor(s: Shipment): string | null {
+    const code = s.status?.code;
+    if (code === "DEX" || code === "HTR" || code === "RTS" || code === "OTR") return mapAccurateStatusToZuha(code, s.status.name);
+    if (code === "OTD") return "Shipped";
+    if (code === "DTR") return "Delivered";
+    return null;
+}
+
+/** `dryRun`: works out the changes and writes nothing (used to test it on the live data). */
+export async function watchBusiness(businessId: string, cfg: { username: string; password: string }, dryRun = false): Promise<WatchResult> {
+    const token = await loginAccurate(cfg.username, cfg.password);
+    const lists = await Promise.all(LISTS.map(([code, pages]) => list(token, code, pages)));
+    const byRef = new Map<string, Shipment>();
+    for (const s of lists.flat()) {
+        if (s.refNumber) byRef.set(s.refNumber.toLowerCase(), s);
+        if (s.code) byRef.set(s.code.toLowerCase(), s);
+    }
+
+    const { data, error } = await admin.from("orders")
+        .select("id, ref_code, status, customer_info, courier_state, courier_reason, courier_attempts, courier_redeliver_on, courier_agent")
+        .eq("business_id", businessId)
+        .in("status", ACTIVE);
+    if (error) throw new Error(error.message);
+    const orders = (data || []) as WatchedOrder[];
+
+    // Seen last time in a list we watch, and gone from it now: where did it go?
+    const found = new Map<string, Shipment>();
+    for (const o of orders) { const s = byRef.get(refOf(o)); if (s) found.set(o.id, s); }
+    const left = orders.filter(o => !found.has(o.id) && ["DEX", "HTR", "RTS"].includes(o.courier_state || "")).slice(0, MAX_LOOKUPS);
+    const looked = await Promise.all(left.map(o => lookup(token, refOf(o)).catch(() => null)));
+    left.forEach((o, i) => { if (looked[i]) found.set(o.id, looked[i]!); });
+
+    let changed = 0;
+    const planned: NonNullable<WatchResult["planned"]> = [];
+    const now = new Date().toISOString();
+    for (const o of orders) {
+        const s = found.get(o.id);
+        if (!s) continue;
+        const next = {
+            courier_state: s.status?.code || null,
+            courier_state_name: clean(s.status?.name),
+            courier_reason: clean(s.cancellationReason?.name),
+            courier_attempts: s.attempts ?? null,
+            courier_redeliver_on: s.deliveryDate || null,
+            courier_agent: clean(s.lastDeliveryAgent?.name),
+        };
+        // A new failure (another state, another reason, another attempt) is news: its clock restarts.
+        const news = next.courier_state !== o.courier_state || next.courier_reason !== o.courier_reason || next.courier_attempts !== o.courier_attempts;
+        const detailChanged = news || next.courier_redeliver_on !== o.courier_redeliver_on || next.courier_agent !== o.courier_agent;
+        const status = statusFor(s);
+        const statusChanged = !!status && status !== o.status;
+        if (!detailChanged && !statusChanged) continue;
+
+        const patch: Record<string, unknown> = { ...next };
+        if (news) patch.courier_state_at = now;
+        if (statusChanged) patch.status = status;
+        if (dryRun) { planned.push({ ref: refOf(o), from: o.status, to: statusChanged ? status : null, state: next.courier_state, reason: next.courier_reason }); continue; }
+        const { error: upErr } = await admin.from("orders").update(patch).eq("business_id", businessId).eq("id", o.id);
+        if (upErr) { console.error("courier-watch update", o.id, upErr.message); continue; }
+        changed++;
+        if (statusChanged) {
+            logBusinessAction({
+                businessId,
+                userEmail: "System / Courier Watch",
+                actionType: "update_status",
+                entityType: "order",
+                entityId: o.id,
+                entityName: `Order #${o.id.slice(0, 8)} (${o.customer_info?.name || "Customer"})`,
+                changes: [{ field: "Status", old_value: o.status, new_value: status }],
+                metadata: { courier_state: next.courier_state, courier_reason: next.courier_reason },
+            });
+            syncStatusToEasyOrders(o.id, status!, businessId).catch(e => console.error("courier-watch EasyOrders", e));
+        }
+    }
+    return { business: businessId, seen: found.size, changed, moved: left.length, ...(dryRun ? { planned } : {}) };
+}
+
+/** Every business with Telegraf switched on; records each run in courier_watch. */
+export async function runCourierWatch(): Promise<WatchResult[]> {
+    const { data } = await admin.from("businesses").select("id, theme_config");
+    const out: WatchResult[] = [];
+    for (const b of data || []) {
+        const cfg = (b.theme_config as { integrations?: { shipping?: { telegraph?: { enabled?: boolean; username?: string; password?: string } } } } | null)?.integrations?.shipping?.telegraph;
+        if (!cfg?.enabled || !cfg.username || !cfg.password) continue;
+        try {
+            const r = await watchBusiness(b.id, { username: cfg.username, password: cfg.password });
+            out.push(r);
+            await admin.from("courier_watch").upsert({ business_id: b.id, checked_at: new Date().toISOString(), ok: true, error: null, counts: r });
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            out.push({ business: b.id, seen: 0, changed: 0, moved: 0, error: msg });
+            await admin.from("courier_watch").upsert({ business_id: b.id, checked_at: new Date().toISOString(), ok: false, error: msg.slice(0, 300) });
+            logIntegrationActivity(b.id, "Telegraph", "error", `Courier watch failed: ${msg}`);
+        }
+    }
+    return out;
+}
