@@ -1,0 +1,90 @@
+import { admin } from "@/lib/whatsapp/server";
+
+/**
+ * Calls to the AI through OpenRouter (an OpenAI-style chat API in front of
+ * many models). The key is OPENROUTER_API_KEY, on the server only. Every call
+ * is written to ai_runs with what it cost, so the owner sees the spend.
+ *
+ * A failure never throws into the caller's work: chat() returns null and the
+ * caller carries on the way it did before the AI (the moderator takes it).
+ */
+
+export interface ToolCall { id: string; type: "function"; function: { name: string; arguments: string } }
+export interface ChatMessage {
+    role: "system" | "user" | "assistant" | "tool";
+    content: string | null;
+    tool_calls?: ToolCall[];
+    tool_call_id?: string;
+    /** The model's reasoning, given back with its tool calls (OpenRouter keeps the thread). */
+    reasoning_details?: unknown;
+}
+export interface ToolDef { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } }
+
+export interface ChatResult { message: ChatMessage; inputTokens: number; outputTokens: number; cost: number; model: string }
+
+export const aiConfigured = () => !!process.env.OPENROUTER_API_KEY;
+
+export async function chat(opts: {
+    model: string; messages: ChatMessage[]; tools?: ToolDef[]; json?: boolean; maxTokens?: number; timeoutMs?: number; temperature?: number;
+}): Promise<ChatResult | { error: string }> {
+    const key = process.env.OPENROUTER_API_KEY;
+    if (!key) return { error: "OPENROUTER_API_KEY مش متسجل على السيرفر" };
+    try {
+        const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${key}`,
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://www.e-commerx.com",
+                "X-Title": "e-commerx",
+            },
+            body: JSON.stringify({
+                model: opts.model,
+                messages: opts.messages,
+                ...(opts.tools?.length ? { tools: opts.tools } : {}),
+                ...(opts.json ? { response_format: { type: "json_object" } } : {}),
+                max_tokens: opts.maxTokens ?? 800,
+                temperature: opts.temperature ?? 0.3,
+                usage: { include: true },
+            }),
+            signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
+        });
+        const body = await res.json().catch(() => null) as {
+            choices?: { message?: ChatMessage }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number }; model?: string; error?: { message?: string };
+        } | null;
+        if (!res.ok || !body?.choices?.[0]?.message) return { error: body?.error?.message || `OpenRouter ${res.status}` };
+        return {
+            message: body.choices[0].message,
+            inputTokens: body.usage?.prompt_tokens || 0,
+            outputTokens: body.usage?.completion_tokens || 0,
+            cost: Number(body.usage?.cost) || 0,
+            model: body.model || opts.model,
+        };
+    } catch (e) {
+        return { error: e instanceof Error ? e.message : String(e) };
+    }
+}
+
+/** The first JSON object in a reply (models sometimes wrap it in ```json). */
+export function parseJson<T>(text: string | null | undefined): T | null {
+    if (!text) return null;
+    const start = text.indexOf("{"), end = text.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try { return JSON.parse(text.slice(start, end + 1)) as T; } catch { return null; }
+}
+
+export interface RunLog {
+    businessId: string; kind: "address_check" | "address_fill" | "sales";
+    orderId?: string | null; phone?: string | null; model?: string;
+    inputTokens?: number; outputTokens?: number; cost?: number;
+    ok: boolean; error?: string | null; summary?: string | null;
+}
+
+export async function logRun(r: RunLog) {
+    const { error } = await admin.from("ai_runs").insert({
+        business_id: r.businessId, kind: r.kind, order_id: r.orderId ?? null, customer_phone: r.phone ?? null, model: r.model ?? null,
+        input_tokens: r.inputTokens ?? 0, output_tokens: r.outputTokens ?? 0, cost: r.cost ?? 0,
+        ok: r.ok, error: r.error ? r.error.slice(0, 500) : null, summary: r.summary ? r.summary.slice(0, 500) : null,
+    });
+    if (error) console.error("ai run log", error.message);
+}

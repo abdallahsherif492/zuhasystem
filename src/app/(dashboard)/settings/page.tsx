@@ -25,6 +25,8 @@ import Image from "next/image";
 import { IntegrationLogs } from "@/components/settings/integration-logs";
 import { SubscriptionSettings } from "@/components/settings/subscription-settings";
 import { IntegrationInstructions } from "@/components/settings/integration-instructions";
+import { AiSettingsCard } from "@/components/settings/ai-settings";
+import { CustomerShippingSettingsCard } from "@/components/settings/customer-shipping-settings";
 import { WaybillSettingsCard } from "@/components/settings/waybill-settings";
 import { CancellationReviewSettingsCard } from "@/components/settings/cancellation-review-settings";
 
@@ -423,6 +425,7 @@ export default function SettingsPage() {
                     <TabsTrigger value="theme">{t("Theme & Appearance")}</TabsTrigger>
                     <TabsTrigger value="shipping">{t("Shipping Companies")}</TabsTrigger>
                     <TabsTrigger value="platforms">{t("Order Platforms")}</TabsTrigger>
+                    <TabsTrigger value="ai">🤖 الذكاء الاصطناعي</TabsTrigger>
                     <TabsTrigger value="tools">{t("Tools")}</TabsTrigger>
                     <TabsTrigger value="inventory">{t("Inventory")}</TabsTrigger>
                     <TabsTrigger value="waybill">{t("Waybill")}</TabsTrigger>
@@ -596,6 +599,7 @@ export default function SettingsPage() {
 
                 {/* Shipping Companies Tab */}
                 <TabsContent value="shipping" className="space-y-4">
+                    <CustomerShippingSettingsCard />
                     <Card>
                         <CardHeader>
                             <CardTitle>{t("Shipping Companies")}</CardTitle>
@@ -1434,6 +1438,10 @@ export default function SettingsPage() {
                 </TabsContent>
 
                 {/* Tools Tab */}
+                <TabsContent value="ai" className="space-y-4">
+                    <AiSettingsCard />
+                </TabsContent>
+
                 <TabsContent value="tools" className="space-y-4">
                     <Card>
                         <CardHeader>

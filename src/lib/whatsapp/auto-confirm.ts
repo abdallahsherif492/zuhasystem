@@ -9,6 +9,7 @@ import { notifyTeamOfShippingReply, teamReady } from "@/lib/whatsapp/team-alerts
 import { supplierFeedReply } from "@/lib/whatsapp/supplier-feed";
 import { prepayProof, startPrepay } from "@/lib/whatsapp/prepay";
 import { CANCEL_CHOICES, CONFIRM_TEMPLATES, INSPECT_BEFORE_RECEIPT, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
+import { addressReply, applyGovernorate, checkOrderAddress, markAsked } from "@/lib/ai/address-check";
 
 /**
  * What a customer's answer to the confirmation message does.
@@ -52,7 +53,7 @@ async function orderAskedAbout(businessId: string, phone: string, contextId: str
 
 async function waitingOrder(businessId: string, orderId: string) {
     const { data } = await admin.from("orders")
-        .select("id, status, tags, customer_info, order_items(variant_id, quantity, unmapped_name)")
+        .select("id, status, tags, shipping_cost, customer_info, order_items(variant_id, quantity, unmapped_name)")
         .eq("business_id", businessId).eq("id", orderId).maybeSingle();
     return data && String(data.status).toLowerCase() === "waiting" ? data : null;
 }
@@ -156,6 +157,22 @@ async function builtIn(businessId: string, m: Incoming) {
         await note(orderId, "العميل داس «تعديل الطلب» على الواتساب: شوف الشات وعدّل الأوردر قبل التأكيد.");
         await say(businessId, m.customer_phone, "أكيد 👌 اكتبلنا هنا تحب تغيّر إيه (المنتج، العدد، العنوان أو رقم التليفون)، وهنعدّله ونأكدلك على طول.", orderId);
         return;
+    }
+
+    // The customer's answer to the AI's question about the address (lib/ai/address-check.ts):
+    // merged into the order, which is then confirmed if nothing else needs a person.
+    if (text && !listId && !YES.test(text)) {
+        const orderId = await orderAskedAbout(businessId, m.customer_phone, m.context_id);
+        if (orderId) {
+            let filled: Awaited<ReturnType<typeof addressReply>> = "none";
+            try { filled = await addressReply(businessId, m.customer_phone, orderId); } catch (e) { console.error("ai address reply", e); }
+            if (filled === "filled") {
+                const { count: prepaying } = await admin.from("whatsapp_prepay").select("id", { count: "exact", head: true }).eq("order_id", orderId);
+                await confirm(businessId, m, settings, !!prepaying, true);
+                return;
+            }
+            if (filled !== "none") return;
+        }
     }
 
     // Words after «سبب تاني» (within 2 hours): the reason, kept on the order.
@@ -297,7 +314,7 @@ async function refusalFee(businessId: string, orderId: string): Promise<{ amount
  * confirm. `prepay`: the customer pays ahead, so no deposit is asked and the
  * payment message (prepay.ts) takes the place of «تم تأكيد طلبك» and the offer.
  */
-async function confirm(businessId: string, m: Incoming, s: WhatsAppSettings, prepay = false): Promise<"confirmed" | "review" | "none"> {
+async function confirm(businessId: string, m: Incoming, s: WhatsAppSettings, prepay = false, afterAddress = false): Promise<"confirmed" | "review" | "none"> {
     const orderId = await orderAskedAbout(businessId, m.customer_phone, m.context_id);
     if (!orderId) return "none";
     // Only an answer to a confirmation template counts as confirming.
@@ -314,7 +331,23 @@ async function confirm(businessId: string, m: Incoming, s: WhatsAppSettings, pre
     const unmapped = items.filter(i => !i.variant_id);
     const lowRate = !prepay && deliveryRateOf(order.customer_info) === "low";
     const words = String(info.address || "").split(/\s+/).filter(w => /[\p{L}]{2,}/u.test(w)).length;
-    const shortAddress = words < s.min_address_words;
+    let shortAddress = words < s.min_address_words;
+    let addressQuestion = "ممكن تبعتلنا العنوان بالتفصيل؟ (المنطقة، الشارع، رقم العمارة، الدور، وعلامة مميزة) عشان المندوب يوصلك بسهولة 🌸";
+    let byAi = false;
+    // The AI reads the address and the governorate (Settings → «الذكاء الاصطناعي»).
+    // No verdict (off, no key, the model down): the word count above, as before.
+    const govNotes: string[] = [];
+    try {
+        const v = afterAddress ? null : await checkOrderAddress(businessId, order, phone);
+        if (v) {
+            byAi = true;
+            shortAddress = !v.complete;
+            if (v.question) addressQuestion = v.question;
+            const gov = await applyGovernorate(businessId, order, v.governorate);
+            if (gov.note) govNotes.push(gov.note);
+        }
+    } catch (e) { console.error("ai address check", e); }
+    if (afterAddress) shortAddress = false;
     const mismatch = JSON.stringify(order.tags || "").includes("total-mismatch");
     const digits = String(info.phone || phone).replace(/\D/g, "").slice(-10);
     const { count: otherOpen } = await admin.from("orders").select("id", { count: "exact", head: true })
@@ -322,25 +355,38 @@ async function confirm(businessId: string, m: Incoming, s: WhatsAppSettings, pre
         .in("status", ["Waiting", "waiting", "Pending", "pending", "Processing", "processing", "Prepared", "prepared"]);
 
     const reasons: string[] = [];
+    // After the AI filled the address, what was asked the first time is not asked again.
     if (unmapped.length) {
         reasons.push("منتج مش متربط");
         const list = unmapped.map(i => `• ${i.unmapped_name || "منتج"} (عدد ${i.quantity || 1})`).join("\n");
-        await say(businessId, phone, `شكراً لتأكيدك 🌸 بس عشان نتأكد إن كل حاجة مظبوطة، طلبك فيه:\n${list}\nصح كده؟`, orderId);
+        if (!afterAddress) await say(businessId, phone, `شكراً لتأكيدك 🌸 بس عشان نتأكد إن كل حاجة مظبوطة، طلبك فيه:\n${list}\nصح كده؟`, orderId);
     }
     if (lowRate) {
         reasons.push("محتاج ديبوزت");
-        await say(businessId, phone, `بستأذنك بس نبعت ديبوزت بسيط لتأكيد الأوردر ${s.deposit_amount} جنيه ❤️\n\nعلى رقم انستا باي\n${s.deposit_instapay}\n\nأو محفظة كاش\n${s.deposit_wallet}\n\nوابعتلنا صورة التحويل هنا.`, orderId);
+        if (!afterAddress) await say(businessId, phone, `بستأذنك بس نبعت ديبوزت بسيط لتأكيد الأوردر ${s.deposit_amount} جنيه ❤️\n\nعلى رقم انستا باي\n${s.deposit_instapay}\n\nأو محفظة كاش\n${s.deposit_wallet}\n\nوابعتلنا صورة التحويل هنا.`, orderId);
     }
     if (shortAddress) {
         reasons.push("العنوان ناقص");
-        await say(businessId, phone, "ممكن تبعتلنا العنوان بالتفصيل؟ (المنطقة، الشارع، رقم العمارة، الدور، وعلامة مميزة) عشان المندوب يوصلك بسهولة 🌸", orderId);
+        if (byAi) {
+            // Asked by the AI: the answer is merged into the order (addressReply).
+            await reply(businessId, phone, { type: "text", text: { body: addressQuestion } }, addressQuestion, orderId, { kind: "ai_address" });
+            await markAsked(businessId, orderId, order.tags);
+        } else {
+            await say(businessId, phone, addressQuestion, orderId);
+        }
     }
+    if (govNotes.length) reasons.push("المحافظة اتصلحت وسعر الشحن مختلف");
     if (mismatch) reasons.push("الإجمالي مش مظبوط");
     if ((otherOpen || 0) > 0) reasons.push("عنده أوردر تاني مفتوح");
 
     if (reasons.length) {
-        await note(orderId, `رد «تأكيد» على الواتساب، محتاج مراجعة: ${reasons.join("، ")}`);
-        if (!unmapped.length && !lowRate && !shortAddress && !prepay) {
+        await note(orderId, [
+            afterAddress ? `الـ AI كمّل العنوان من رد العميل، ولسه محتاج مراجعة: ${reasons.join("، ")}` : `رد «تأكيد» على الواتساب، محتاج مراجعة: ${reasons.join("، ")}`,
+            ...govNotes,
+        ].join("\n"));
+        if (afterAddress) {
+            if (!prepay) await say(businessId, phone, "تمام، العنوان وصلنا ✅ هنراجع طلبك ونكلمك لو محتاجين أي حاجة 🌸", orderId);
+        } else if (!unmapped.length && !lowRate && !shortAddress && !prepay) {
             await say(businessId, phone, "شكراً! استلمنا تأكيدك ✅ وهنراجع طلبك ونكلمك لو محتاجين أي تفاصيل.", orderId);
         }
         return "review";

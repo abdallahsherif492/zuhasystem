@@ -1110,7 +1110,7 @@ function Bubble({ m, tail, businessId, me, quoted, reaction, onReply }: {
                     {!m.body && !media && !header && m.type !== "location" && <p className="italic text-muted-foreground">{m.type === "unsupported" ? UNSUPPORTED_NOTE : preview(m)}</p>}
                     <span className="mt-0.5 flex items-center justify-end gap-1 text-[11px] text-[#667781] dark:text-[#8696a0]">
                         {m.order_id && <span className="font-mono" dir="ltr">#{orderRef(m.order_id)}</span>}
-                        {out && m.sent_by && <span>{m.sent_by === "system" ? "تلقائي" : m.sent_by.toLowerCase() === me ? "انت" : teamName(m.sent_by)} ·</span>}
+                        {out && m.sent_by && <span>{m.sent_by === "system" ? "تلقائي" : m.sent_by === "ai" ? "🤖 AI" : m.sent_by.toLowerCase() === me ? "انت" : teamName(m.sent_by)} ·</span>}
                         {time(m.sent_at)}
                         {out && <Ticks status={m.status} />}
                     </span>

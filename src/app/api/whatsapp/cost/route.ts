@@ -87,7 +87,7 @@ export async function GET(request: Request) {
                 }
             } else {
                 d.sent.service++;
-                if (m.sent_by && m.sent_by !== "system") d.byHand++;
+                if (m.sent_by && m.sent_by !== "system" && m.sent_by !== "ai") d.byHand++;
             }
             days.set(date, d);
         }

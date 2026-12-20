@@ -33,18 +33,8 @@ export async function POST(req: Request) {
         // Read raw body text for HMAC validation and parsing
         const rawBody = await req.text();
 
-        // 1. Log incoming request to database (best effort)
-        let parsedPayloadForLog = null;
-        try {
-            parsedPayloadForLog = rawBody ? JSON.parse(rawBody) : null;
-        } catch(e) {
-            parsedPayloadForLog = { raw: rawBody };
-        }
-
-        await supabase.from('webhook_logs').insert({
-            headers: requestHeaders,
-            payload: parsedPayloadForLog
-        });
+        // (Every request used to be written to webhook_logs, a table that was
+        // never created: ~4,000 refused writes a day. Nothing reads it.)
 
         console.log(`[Shopify Webhook Debug] Received request. Topic: ${topic}, Shop: ${shopHeader}`);
 

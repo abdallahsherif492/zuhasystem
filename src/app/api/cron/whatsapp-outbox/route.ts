@@ -10,6 +10,7 @@ import { cancelSilentLastChance } from "@/lib/whatsapp/silent-cancel";
 import { sendDueShiftStarts } from "@/lib/whatsapp/team-alerts";
 import { sendWorkloadAlerts, type WorkloadResult } from "@/lib/whatsapp/workload-alerts";
 import { warmProductPictures } from "@/lib/whatsapp/media-cache";
+import { runSalesReplies } from "@/lib/ai/sales-agent";
 
 /**
  * Sends the queued WhatsApp messages (lib/whatsapp/outbox.ts).
@@ -55,8 +56,10 @@ export async function POST(request: Request) {
     const { data } = await admin.from("app_hooks").select("secret").eq("name", "whatsapp_outbox").maybeSingle();
     if (!data?.secret || data.secret !== key) return NextResponse.json({ error: "bad key" }, { status: 401 });
     // The supplier products' task finished a run (supplier_feed insert, 20261207).
-    const body = await request.json().catch(() => null) as { supplier_feed?: boolean } | null;
+    const body = await request.json().catch(() => null) as { supplier_feed?: boolean; ai_sales?: boolean } | null;
     if (body?.supplier_feed) return NextResponse.json({ feed: await sendSupplierFeeds() });
+    // A chat nobody answered for the AI's delay (ai_sales_tick, 20261220): «البائع الذكي».
+    if (body?.ai_sales) return NextResponse.json({ ai: await runSalesReplies() });
     const r = await processOutbox();
     return NextResponse.json(r, { status: r.ok ? 200 : 500 });
 }

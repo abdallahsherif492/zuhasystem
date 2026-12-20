@@ -1,5 +1,6 @@
 "use client";
 
+import { customerShippingFee } from "@/lib/orders/customer-shipping";
 import { activeCatalog } from "@/lib/products";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -190,12 +191,10 @@ export default function NewOrderPage() {
             setShippingCost(0);
             return;
         }
-        if (customerGov === "Cairo" || customerGov === "Giza") {
-            setShippingCost(45);
-        } else {
-            setShippingCost(80);
-        }
-    }, [customerGov]);
+        // Settings → Shipping → «أسعار الشحن على العميل» (the store's EasyOrders prices).
+        const fee = customerShippingFee(activeBusiness?.theme_config, customerGov);
+        if (fee !== null) setShippingCost(fee);
+    }, [customerGov, activeBusiness?.theme_config]);
 
     async function fetchProducts() {
         if (!activeBusiness) return;
