@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { normalizeGovernorate } from "@/lib/governorates";
+import { governorateArabic, normalizeGovernorate } from "@/lib/governorates";
 import { governorateFromAddress } from "@/lib/egypt-places";
 
 /**
@@ -89,16 +89,26 @@ const TELEGRAPH_GOV: Record<string, string | null> = {
     "Luxor": "الاقصر", "Qena": "قنا", "North Sinai": null, "Sohag": "سوهاج",
 };
 
-/** The customer's governorate as Telegraph names it, or null. */
+/** Names other couriers' lists use for a governorate (Engez: «مرسي مطروح», «سيناء»). */
+const OTHER_GOV: Record<string, string[]> = {
+    "Matrouh": ["مرسي مطروح"], "North Sinai": ["سيناء"], "South Sinai": ["سيناء"], "Red Sea": ["البحر الاحمر"], "New Cairo": ["القاهرة"],
+};
+
+/** The customer's governorate as the courier's list names it (key of `book`, spelled exactly), or null. */
 export function telegraphGovernorate(raw: unknown, book: AreaBook): string | null {
     const s = String(raw ?? "").trim();
     if (!s) return null;
     if (book[s]) return s;
-    const byNorm = Object.keys(book).find(g => norm(g) === norm(s));
+    const find = (name: string | null | undefined) => (name ? Object.keys(book).find(g => g === name || norm(g) === norm(name)) ?? null : null);
+    const byNorm = find(s);
     if (byNorm) return byNorm;
     const en = normalizeGovernorate(s);
-    const g = en ? TELEGRAPH_GOV[en] : null;
-    return g && book[g] ? g : null;
+    if (!en) return null;
+    for (const name of [TELEGRAPH_GOV[en], governorateArabic(en), ...(OTHER_GOV[en] || [])]) {
+        const g = find(name);
+        if (g) return g;
+    }
+    return null;
 }
 
 /**
@@ -230,8 +240,11 @@ function placeIn(gov: string | null, address: unknown, book: AreaBook): Place {
     };
 
     // The governorate's own name as an area («الجيزة») only when nothing more
-    // precise is there («الدقي، الجيزة» is الدقي).
-    const inGov = found.filter(f => f.gov === gov);
+    // precise is there («الدقي، الجيزة» is الدقي). A list that files the
+    // outskirts apart (Engez: «أطراف القاهرة والجيزة» for التجمع, أكتوبر, زايد…)
+    // counts them as the customer's own governorate.
+    const near = (g: string) => g === gov || (!!gov && /^اطراف /.test(norm(g)) && norm(g).includes(bare(norm(gov))));
+    const inGov = found.filter(f => near(f.gov));
     const precise = inGov.filter(f => norm(f.area) !== norm(f.gov));
     const same = best(precise.length ? precise : inGov);
 
@@ -240,16 +253,17 @@ function placeIn(gov: string | null, address: unknown, book: AreaBook): Place {
     // bare street name («شارع التحرير» in Qena), and never when the address
     // names the customer's own governorate and not that one.
     const strong = (f: typeof found[number]) => !f.street && (names(f.gov) || f.alias || (f.area.includes(" ") && f.len >= 7));
-    const elsewhere = best(found.filter(f => f.gov !== gov && strong(f) && !(names(gov) && !names(f.gov))));
+    const elsewhere = best(found.filter(f => !near(f.gov) && strong(f) && !(names(gov) && !names(f.gov))));
     const moved = (f: typeof found[number]) => ({ gov: f.gov, area: f.area, certainty: "check" as const,
         why: gov ? `العميل اختار ${gov}، والعنوان فيه «${f.area}»` : "المحافظة اتحددت من العنوان" });
 
     if (same) {
         if (elsewhere && !elsewhere.ambiguous && elsewhere.pick.len > same.pick.len && !same.pick.alias) return moved(elsewhere.pick);
-        if (same.ambiguous) return { gov, area: same.pick.area, certainty: "check", why: "العنوان فيه أكتر من منطقة" };
-        if (same.pick.alias) return { gov, area: same.pick.area, certainty: "check", why: "اسم المنطقة في العنوان مكتوب بشكل تاني" };
-        if (same.pick.street) return { gov, area: same.pick.area, certainty: "check", why: `«${same.pick.area}» ممكن تكون اسم شارع` };
-        return { gov, area: same.pick.area, certainty: "sure" };
+        const at = same.pick.gov;
+        if (same.ambiguous) return { gov: at, area: same.pick.area, certainty: "check", why: "العنوان فيه أكتر من منطقة" };
+        if (same.pick.alias) return { gov: at, area: same.pick.area, certainty: "check", why: "اسم المنطقة في العنوان مكتوب بشكل تاني" };
+        if (same.pick.street) return { gov: at, area: same.pick.area, certainty: "check", why: `«${same.pick.area}» ممكن تكون اسم شارع` };
+        return { gov: at, area: same.pick.area, certainty: "sure" };
     }
     if (elsewhere && !elsewhere.ambiguous) return moved(elsewhere.pick);
     if (gov) {
@@ -340,6 +354,9 @@ export interface SheetRow {
     amount: number;
     notes: string;
     sender: string;
+    /** Engez only: the products line and the number of pieces. */
+    items?: string;
+    pieces?: number;
 }
 
 const XML_BAD = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
@@ -366,6 +383,15 @@ function rowValues(r: SheetRow, serial: number): Record<string, string | number>
 
 /** One file per chunk, each the template with these orders in it. */
 export async function buildTelegraphFiles(template: ArrayBuffer | Uint8Array, rows: SheetRow[], max = TELEGRAPH_MAX_PER_FILE): Promise<Uint8Array[]> {
+    return buildSheetFiles(template, rows, rowValues, max);
+}
+
+/**
+ * The orders written into a courier's template, chunk by chunk: row 2 is the
+ * pattern (its cell styles), every other empty row the template carries is
+ * dropped, and the dropdowns are cut to the rows written.
+ */
+export async function buildSheetFiles(template: ArrayBuffer | Uint8Array, rows: SheetRow[], valuesOf: (r: SheetRow, serial: number) => Record<string, string | number>, max: number): Promise<Uint8Array[]> {
     const out: Uint8Array[] = [];
     let at = 0;
     for (const size of chunkSizes(rows.length, max)) {
@@ -376,15 +402,17 @@ export async function buildTelegraphFiles(template: ArrayBuffer | Uint8Array, ro
         const path = "xl/worksheets/sheet1.xml";
         let x = await zip.file(path)!.async("string");
         const row2 = x.match(/<row r="2"[^>]*>[\s\S]*?<\/row>/);
-        if (!row2) throw new Error("قالب تليغراف مش سليم (مفيش صف 2).");
+        if (!row2) throw new Error("قالب الشحن مش سليم (مفيش صف 2).");
         const rowAttrs = row2[0].match(/^<row r="2"([^>]*)>/)![1];
         const styleOf: Record<string, string> = {};
         for (const m of row2[0].matchAll(/<c r="([A-Z]+)2"( s="\d+")?/g)) styleOf[m[1]] = m[2] || "";
+        const cols = COLS.filter(c => c in styleOf);
+        const lastCol = cols[cols.length - 1] || "A";
         const last = chunk.length + 1;
         const rowsXml = chunk.map((r, i) => {
             const n = i + 2;
-            const vals = rowValues(r, i + 1);
-            const cells = COLS.map(c => {
+            const vals = valuesOf(r, i + 1);
+            const cells = cols.map(c => {
                 const s = styleOf[c] ?? "";
                 const val = vals[c];
                 if (val === undefined || val === "") return `<c r="${c}${n}"${s}/>`;
@@ -393,13 +421,49 @@ export async function buildTelegraphFiles(template: ArrayBuffer | Uint8Array, ro
             }).join("");
             return `<row r="${n}"${rowAttrs}>${cells}</row>`;
         }).join("");
-        x = x.replace(row2[0], rowsXml);
-        x = x.replace(/<dimension ref="[^"]+"/, `<dimension ref="A1:AC${last}"`);
+        // The template's own empty rows below (styles only) would clash with the ones written.
+        x = x.replace(/<row r="(\d+)"[^>]*?(?:\/>|>[\s\S]*?<\/row>)/g, (m, n) => (Number(n) > 2 ? "" : m));
+        x = x.replace(row2[0], () => rowsXml);
+        x = x.replace(/<dimension ref="[^"]+"/, `<dimension ref="A1:${lastCol}${last}"`);
         x = x.replace(/sqref="([A-Z]+)2:\1\d+"/g, (_m, c) => `sqref="${c}2:${c}${last}"`);
         x = x.replace(/<xm:sqref>([^<]+)<\/xm:sqref>/g, (_m, refs: string) =>
             `<xm:sqref>${refs.replace(/([A-Z]+)2:\1\d+/g, (_r, c) => `${c}2:${c}${last}`)}</xm:sqref>`);
+        // The selection pointed far below (A100 in Engez's): back to the first order.
+        x = x.replace(/activeCell="[A-Z]+\d+" sqref="[A-Z]+\d+(?::[A-Z]+\d+)?"/, 'activeCell="A2" sqref="A2"');
         zip.file(path, x, { createFolders: false });
         out.push(await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }));
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// Engez («انجز»): its own upload template (public/templates/engez-shipments.xlsx)
+// ---------------------------------------------------------------------------
+
+export const ENGEZ_TEMPLATE_URL = "/templates/engez-shipments.xlsx";
+/** Orders per file: the template has 499 rows; well under, to be safe. */
+export const ENGEZ_MAX_PER_FILE = 100;
+const ENGEZ_SERVICE: Record<ShipmentKind, string> = { normal: "تسليم و تحصيل", exchange: "استبدال", return: "جلب مرتجع" };
+
+/** The hidden «Lists» sheet: city in column B, its area in column C, one pair a row. */
+export function readEngezBook(rows: unknown[][]): AreaBook {
+    const book: AreaBook = {};
+    for (const row of rows) {
+        const city = String(row?.[1] ?? ""), area = String(row?.[2] ?? "");
+        if (!city.trim() || !area.trim()) continue;
+        const list = (book[city] ||= []);
+        if (!list.includes(area)) list.push(area);
+    }
+    return book;
+}
+
+/** One order in Engez's columns (A name … R sub-sender), as the first sheet was filled by hand. */
+export function engezValues(r: SheetRow): Record<string, string | number> {
+    const v: Record<string, string | number> = {
+        A: cellText(r.name), B: r.gov, C: r.area, D: cellText(r.address), E: r.phone, H: r.ref,
+        J: cellText(r.items || r.contents), K: r.pieces || 1, L: cellText(r.contents), M: r.amount,
+        P: ENGEZ_SERVICE[r.kind], Q: cellText(r.notes), R: cellText(r.sender),
+    };
+    if (r.phone2) v.F = r.phone2;
+    return v;
 }

@@ -181,7 +181,7 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
                     ]
                 },
                 { title: t("WhatsApp"), href: "/whatsapp", icon: MessageCircle },
-                { title: "طلبات الاسترجاع", href: "/requests", icon: RotateCcw },
+                { title: "طلبات الاسترجاع والتعويض", href: "/requests", icon: RotateCcw },
                 { title: t("Customers"), href: "/customers", icon: Users },
                 { title: t("Support"), href: "/support", icon: Ticket },
             ]

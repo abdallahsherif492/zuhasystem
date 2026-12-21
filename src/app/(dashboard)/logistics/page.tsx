@@ -128,6 +128,7 @@ function LogisticsContent() {
     const [turboIds, setTurboIds] = useState<string[]>([]);
     // «سحب شيت تليغراف»: the selected orders in Telegraph's upload sheet.
     const [telegraphIds, setTelegraphIds] = useState<string[] | null>(null);
+    const [sheetCourier, setSheetCourier] = useState<"telegraph" | "engez">("telegraph");
     const { startAction, completeAction, failAction } = useActionFeedback();
     const searchParams = useSearchParams();
     const router = useRouter();
@@ -865,8 +866,12 @@ function LogisticsContent() {
                                 </Button>
                             )}
                             <Button size="sm" variant="outline" className="h-8 gap-1.5 border-sky-300 bg-white text-sky-700 hover:bg-sky-50"
-                                onClick={() => setTelegraphIds(filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id).concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id))))}>
+                                onClick={() => { setSheetCourier("telegraph"); setTelegraphIds(filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id).concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id)))); }}>
                                 <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت تليغراف", "Telegraph sheet")}
+                            </Button>
+                            <Button size="sm" variant="outline" className="h-8 gap-1.5 border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50"
+                                onClick={() => { setSheetCourier("engez"); setTelegraphIds(filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id).concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id)))); }}>
+                                <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت انجز", "Engez sheet")}
                             </Button>
                             <Button size="sm" variant="outline" className="h-8 gap-1.5 bg-white" disabled={exporting}
                                 onClick={async () => {
@@ -1029,7 +1034,7 @@ function LogisticsContent() {
 
             {activeBusiness && (
                 <TelegraphSheetDialog open={!!telegraphIds} onOpenChange={o => { if (!o) setTelegraphIds(null); }}
-                    businessId={activeBusiness.id} businessName={activeBusiness.name} orderIds={telegraphIds ?? EMPTY_IDS} />
+                    businessId={activeBusiness.id} businessName={activeBusiness.name} orderIds={telegraphIds ?? EMPTY_IDS} courier={sheetCourier} />
             )}
 
             {turboEnabled && activeBusiness && (

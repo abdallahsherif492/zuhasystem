@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { signedUrls } from "@/lib/requests/media";
 import {
-    KIND_AR, STATUS_AR, egp, isUnread, piecesText,
+    KIND_AR, STATUS_AR, WAREHOUSE_SHARE, egp, isUnread, piecesText,
     type OrderRequest, type RequestKind, type RequestMessage, type RequestStatus,
 } from "@/lib/requests/shared";
 import { MediaStrip } from "@/components/requests/media-strip";
@@ -34,6 +34,7 @@ const KIND_TONE: Record<RequestKind, string> = {
     exchange: "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200",
     complete: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200",
     refund_missing: "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
+    compensation: "bg-stone-200 text-stone-800 dark:bg-stone-800 dark:text-stone-100",
 };
 const STATUS_TONE: Record<RequestStatus, string> = {
     open: "text-amber-700 dark:text-amber-400",
@@ -59,6 +60,7 @@ const localPhone = (p: string | null) => {
 /** Where an accepted request stands, in a few words. */
 function stage(r: Pick<OrderRequest, "kind" | "status" | "refund_due" | "refunded_at" | "received_at" | "courier_error" | "courier_code">): string | null {
     if (r.status !== "accepted") return null;
+    if (r.kind === "compensation") return Number(r.refund_due) > 0 && !r.refunded_at ? `مستني التعويض ${egp(Number(r.refund_due))}` : null;
     if (r.kind === "return" && r.courier_error && !r.courier_code) return "⚠️ ماتبعتش لتليغراف";
     if ((r.kind === "return" || r.kind === "exchange") && !r.received_at) return "مستني المرتجع يوصل";
     if (Number(r.refund_due) > 0 && !r.refunded_at) return `باقي تحويل ${egp(Number(r.refund_due))}`;
@@ -137,7 +139,7 @@ function Requests() {
         <div dir="rtl" className="space-y-4 pb-24">
             <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                    <h1 className="text-2xl font-bold">طلبات الاسترجاع والاستبدال</h1>
+                    <h1 className="text-2xl font-bold">طلبات الاسترجاع والاستبدال والتعويض</h1>
                     <p className="text-sm text-muted-foreground">
                         {owner ? "الطلبات اللي التيم قدمها: اقبل أو ارفض أو اسأل عليها." : "كل الطلبات المتقدمة وحالتها. الطلب الجديد بيتقدم من الأوردر نفسه أو من شات العميلة."}
                     </p>
@@ -312,7 +314,7 @@ function RequestDetail({ businessId, id, me, owner, owners, onBack, onChanged, o
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                     <div>
-                        <p className="mb-1 text-xs font-semibold text-muted-foreground">{r.kind === "complete" || r.kind === "refund_missing" ? "الناقص" : "راجع"}</p>
+                        <p className="mb-1 text-xs font-semibold text-muted-foreground">{r.kind === "complete" || r.kind === "refund_missing" ? "الناقص" : r.kind === "compensation" ? "اتكسر أو ضاع" : "راجع"}</p>
                         <ul className="space-y-0.5 text-sm">
                             {r.items.map(i => <li key={i.order_item_id}>{i.name} <span className="text-muted-foreground">×{i.qty} · {egp(i.price)}</span></li>)}
                         </ul>
@@ -337,11 +339,12 @@ function RequestDetail({ businessId, id, me, owner, owners, onBack, onChanged, o
 
             {r.status === "open" && owner && (
                 <div className="flex flex-wrap gap-2">
-                    <Button onClick={() => setDialog("accept")}>اقبل الطلب</Button>
-                    <Button variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/10" onClick={() => setDialog("reject")}>ارفض</Button>
+                    <Button onClick={() => setDialog("accept")}>{r.kind === "compensation" ? "شركة الشحن وافقت" : "اقبل الطلب"}</Button>
+                    <Button variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/10" onClick={() => setDialog("reject")}>{r.kind === "compensation" ? "شركة الشحن رفضت" : "ارفض"}</Button>
                 </div>
             )}
-            {r.status === "open" && !owner && <p className="text-sm text-muted-foreground">مستني رد الأونر. لو عندك تفاصيل زيادة اكتبها في المحادثة تحت.</p>}
+            {r.status === "open" && !owner && <p className="text-sm text-muted-foreground">{r.kind === "compensation" ? "ارفع الطلب لشركة الشحن بالصور، واكتب ردهم في المحادثة تحت. الأونر بيسجّل المبلغ اللي وافقوا عليه." : "مستني رد الأونر. لو عندك تفاصيل زيادة اكتبها في المحادثة تحت."}</p>}
+            {r.kind === "compensation" && r.status === "open" && owner && <p className="text-sm text-muted-foreground">لما شركة الشحن ترد على التعويض، سجّل ردها من هنا.</p>}
 
             {(r.status === "accepted" || r.status === "done") && d && (
                 <section className="space-y-2 rounded-xl border p-4 text-sm">
@@ -358,7 +361,8 @@ function RequestDetail({ businessId, id, me, owner, owners, onBack, onChanged, o
                         {/* With a transfer the order's total turns negative once she is paid: that is not the courier's. */}
                         {made && d.refund_method !== "transfer" && Number(made.total_amount) < 0 && <li>المندوب يسلّمها {egp(-Number(made.total_amount))}</li>}
                         {made && Number(made.total_amount) > 0 && <li>المندوب يحصّل {egp(Number(made.total_amount))}</li>}
-                        {Number(r.refund_due) > 0 && <li>تحويل {egp(Number(r.refund_due))} {r.refunded_at ? `اتعمل من ${r.refund_treasury}` : "بعد ما المرتجع يوصلنا"}</li>}
+                        {r.kind === "compensation" && Number(r.refund_due) > 0 && <li>التعويض {egp(Number(r.refund_due))} {r.refunded_at ? `وصل في ${r.refund_treasury}` : "لسه ماوصلش"} · نصيب المخزن {Math.round(WAREHOUSE_SHARE * 100)}%: {egp(Number(r.refund_due) * WAREHOUSE_SHARE)}</li>}
+                        {r.kind !== "compensation" && Number(r.refund_due) > 0 && <li>تحويل {egp(Number(r.refund_due))} {r.refunded_at ? `اتعمل من ${r.refund_treasury}` : "بعد ما المرتجع يوصلنا"}</li>}
                         {r.kind === "refund_missing" && r.refunded_at && <li>اتحوّلها {egp(d.refund_amount)} من {r.refund_treasury}</li>}
                         {r.courier_code && <li>تليغراف: <bdi className="font-mono">{r.courier_code}</bdi></li>}
                         {r.received_at && <li>المرتجع وصل {r.received_intact ? "سليم ورجع المخزن" : "تالف أو ناقص"} ({teamName(r.received_by)})</li>}
@@ -377,13 +381,14 @@ function RequestDetail({ businessId, id, me, owner, owners, onBack, onChanged, o
                     )}
                     <div className="flex flex-wrap gap-2 pt-1">
                         {canReceive && <Button size="sm" onClick={() => setDialog("receive")}>وصلنا المرتجع</Button>}
-                        {owesRefund && r.received_at && owner && <Button size="sm" onClick={() => setDialog("refund")}>سجّل التحويل ({egp(Number(r.refund_due))})</Button>}
-                        {owesRefund && !r.received_at && <span className="text-xs text-muted-foreground">التحويل بيتسجل بعد ما المرتجع يوصلنا.</span>}
+                        {owesRefund && r.kind === "compensation" && owner && <Button size="sm" onClick={() => setDialog("refund")}>التعويض وصل ({egp(Number(r.refund_due))})</Button>}
+                        {owesRefund && r.kind !== "compensation" && r.received_at && owner && <Button size="sm" onClick={() => setDialog("refund")}>سجّل التحويل ({egp(Number(r.refund_due))})</Button>}
+                        {owesRefund && r.kind !== "compensation" && !r.received_at && <span className="text-xs text-muted-foreground">التحويل بيتسجل بعد ما المرتجع يوصلنا.</span>}
                     </div>
                 </section>
             )}
             {r.status === "rejected" && d && (
-                <p className="rounded-xl border p-4 text-sm">اترفض{r.decided_by ? ` من ${teamName(r.decided_by)}` : ""}{d.note ? `: ${d.note}` : "."}</p>
+                <p className="rounded-xl border p-4 text-sm">{r.kind === "compensation" ? "شركة الشحن رفضت التعويض" : "اترفض"}{r.decided_by ? ` من ${teamName(r.decided_by)}` : ""}{d.note ? `: ${d.note}` : "."}</p>
             )}
 
             <RequestThread businessId={businessId} requestId={r.id} me={me} owners={owners} messages={messages} signed={signed}

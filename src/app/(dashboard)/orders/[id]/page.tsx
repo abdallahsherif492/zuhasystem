@@ -19,7 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Loader2, ArrowLeft, Printer, Save, Edit, PlusCircle, Trash2, Check, ChevronsUpDown, Search, RotateCcw } from "lucide-react";
 import { RequestForm } from "@/components/requests/request-form";
-import { DELIVERED_STATUSES } from "@/lib/requests/shared";
+import { DELIVERED_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
 import {
     Table,
     TableBody,
@@ -585,9 +585,9 @@ export default function OrderDetailsPage() {
                         </>
                     ) : (
                         <>
-                            {DELIVERED_STATUSES.has(String(order.status || "").toLowerCase()) && (
+                            {SHIPPED_STATUSES.has(String(order.status || "").toLowerCase()) && (
                                 <Button variant="outline" onClick={() => setRequestOpen(true)}>
-                                    <RotateCcw className="mr-2 h-4 w-4" /> استرجاع / استبدال
+                                    <RotateCcw className="mr-2 h-4 w-4" /> {DELIVERED_STATUSES.has(String(order.status || "").toLowerCase()) ? "استرجاع / استبدال / تعويض" : "طلب تعويض"}
                                 </Button>
                             )}
                             <Button variant="outline" onClick={() => window.open(`/orders/${order.id}/invoice`, '_blank')}>

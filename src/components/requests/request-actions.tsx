@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { normalizeGovernorate } from "@/lib/governorates";
 import { treasuries } from "@/lib/accounting/order-deposits";
 import {
-    KIND_AR, acceptMessage, egp, moneyOf, piecesText, rejectMessage, requestRef, suggested,
+    KIND_AR, WAREHOUSE_SHARE, acceptMessage, egp, moneyOf, piecesText, rejectMessage, requestRef, suggested,
     type OrderRequest,
 } from "@/lib/requests/shared";
 
@@ -58,12 +58,12 @@ function Money({ id, label, value, onChange, hint }: { id: string; label: string
     );
 }
 
-function Treasury({ businessId, value, onChange }: { businessId: string; value: string; onChange: (v: string) => void }) {
+function Treasury({ businessId, value, onChange, label = "الخزنة اللي الفلوس طلعت منها" }: { businessId: string; value: string; onChange: (v: string) => void; label?: string }) {
     const [list, setList] = useState<{ id: string; name: string }[]>([]);
     useEffect(() => { treasuries(businessId).then(setList); }, [businessId]);
     return (
         <div className="space-y-1">
-            <p className="text-sm font-semibold">الخزنة اللي الفلوس طلعت منها</p>
+            <p className="text-sm font-semibold">{label}</p>
             <Select value={value} onValueChange={onChange}>
                 <SelectTrigger className="w-64"><SelectValue placeholder="اختار الخزنة" /></SelectTrigger>
                 <SelectContent>{list.map(t => <SelectItem key={t.id} value={t.name}>{t.name}</SelectItem>)}</SelectContent>
@@ -87,10 +87,51 @@ function MessageBox({ value, onChange, send, onSend, edited, onReset }: { value:
     );
 }
 
-/** «اقبل الطلب»: who pays the shipping, how the money goes back, the message. */
-export function AcceptDialog({ open, onOpenChange, businessId, request: r, governorate, onDone }: {
-    open: boolean; onOpenChange: (o: boolean) => void; businessId: string; request: OrderRequest; governorate: string | null; onDone: () => void;
-}) {
+type AcceptProps = { open: boolean; onOpenChange: (o: boolean) => void; businessId: string; request: OrderRequest; governorate: string | null; onDone: () => void };
+
+/** «اقبل الطلب»: a compensation has its own (the courier's answer); the rest, below. */
+export function AcceptDialog(props: AcceptProps) {
+    return props.request.kind === "compensation" ? <CompensationAcceptDialog {...props} /> : <CustomerAcceptDialog {...props} />;
+}
+
+/** «شركة الشحن وافقت»: the amount they agreed to pay. */
+function CompensationAcceptDialog({ open, onOpenChange, businessId, request: r, onDone }: AcceptProps) {
+    const [amount, setAmount] = useState(Math.round(Number(r.items_value) || 0));
+    const [note, setNote] = useState("");
+    const [busy, setBusy] = useState(false);
+    const submit = async () => {
+        if (amount <= 0) { toast.error("اكتب مبلغ التعويض."); return; }
+        setBusy(true);
+        const j = await post({ business_id: businessId, id: r.id, action: "accept", refund_amount: amount, note });
+        setBusy(false);
+        if (!j) return;
+        toast.success(`اتسجل إن شركة الشحن وافقت على ${egp(amount)}.`);
+        onOpenChange(false);
+        onDone();
+    };
+    return (
+        <Dialog open={open} onOpenChange={o => !busy && onOpenChange(o)}>
+            <DialogContent dir="rtl" className="max-w-md">
+                <DialogHeader className="pr-8 text-start">
+                    <DialogTitle>شركة الشحن وافقت على التعويض</DialogTitle>
+                    <DialogDescription>{piecesText(r.items)} · قيمتهم زي ما اتباعوا {egp(r.items_value)}. الفلوس بتتسجل في الخزنة لما توصل.</DialogDescription>
+                </DialogHeader>
+                <div className="space-y-3">
+                    <Money id="comp-amount" label="المبلغ اللي وافقوا عليه" value={amount} onChange={setAmount}
+                        hint={`نصيب المخزن ${Math.round(WAREHOUSE_SHARE * 100)}%: ${egp(amount * WAREHOUSE_SHARE)}`} />
+                    <Textarea value={note} onChange={e => setNote(e.target.value)} rows={2} placeholder="ملاحظة (اختياري): هيتخصم من التسوية، هيتحوّل، رقم الشكوى…" />
+                    <div className="flex justify-end gap-2">
+                        <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>رجوع</Button>
+                        <Button onClick={submit} disabled={busy}>{busy && <Loader2 className="me-1.5 h-4 w-4 animate-spin" />}سجّل الموافقة</Button>
+                    </div>
+                </div>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+/** Who pays the shipping, how the money goes back, the message. */
+function CustomerAcceptDialog({ open, onOpenChange, businessId, request: r, governorate, onDone }: AcceptProps) {
     const k = r.kind;
     const [payer, setPayer] = useState<Payer | null>(k === "complete" ? "company" : null);
     const [fee, setFee] = useState(0);
@@ -245,7 +286,8 @@ export function RejectDialog({ open, onOpenChange, businessId, request: r, onDon
     const [reason, setReason] = useState("");
     const [message, setMessage] = useState("");
     const [edited, setEdited] = useState(false);
-    const [send, setSend] = useState(true);
+    const comp = r.kind === "compensation";
+    const [send, setSend] = useState(!comp);
     const [busy, setBusy] = useState(false);
     const shown = edited ? message : rejectMessage(r.kind, r, r.order_id.slice(0, 8), reason);
     const submit = async () => {
@@ -253,7 +295,7 @@ export function RejectDialog({ open, onOpenChange, businessId, request: r, onDon
         const j = await post({ business_id: businessId, id: r.id, action: "reject", reason, message: shown, send_message: send });
         setBusy(false);
         if (!j) return;
-        toast.success("الطلب اترفض.");
+        toast.success(comp ? "اتسجل إن شركة الشحن رفضت التعويض." : "الطلب اترفض.");
         if (send && !j.sent) toast.warning("رسالة الواتساب ماوصلتش للعميلة: ابعتلها من الشات.");
         onOpenChange(false);
         onDone();
@@ -262,15 +304,15 @@ export function RejectDialog({ open, onOpenChange, businessId, request: r, onDon
         <Dialog open={open} onOpenChange={o => !busy && onOpenChange(o)}>
             <DialogContent dir="rtl" className="max-w-lg">
                 <DialogHeader className="pr-8 text-start">
-                    <DialogTitle>رفض طلب {KIND_AR[r.kind]}</DialogTitle>
-                    <DialogDescription>السبب بيتكتب في الطلب للتيم، وفي الرسالة للعميلة لو سبته.</DialogDescription>
+                    <DialogTitle>{comp ? "شركة الشحن رفضت التعويض" : `رفض طلب ${KIND_AR[r.kind]}`}</DialogTitle>
+                    <DialogDescription>{comp ? "السبب بيتكتب في الطلب للتيم. العميلة مابيتبعتلهاش حاجة." : "السبب بيتكتب في الطلب للتيم، وفي الرسالة للعميلة لو سبته."}</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
-                    <Textarea value={reason} onChange={e => setReason(e.target.value)} rows={3} placeholder="ليه؟ مثلاً: عدّى وقت الاسترجاع، أو القطعة مستعملة" />
-                    <MessageBox value={shown} onChange={v => { setMessage(v); setEdited(true); }} send={send} onSend={setSend} edited={edited} onReset={() => setEdited(false)} />
+                    <Textarea value={reason} onChange={e => setReason(e.target.value)} rows={3} placeholder={comp ? "قالوا إيه؟" : "ليه؟ مثلاً: القطعة مستعملة"} />
+                    {!comp && <MessageBox value={shown} onChange={v => { setMessage(v); setEdited(true); }} send={send} onSend={setSend} edited={edited} onReset={() => setEdited(false)} />}
                     <div className="flex justify-end gap-2">
                         <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>رجوع</Button>
-                        <Button variant="destructive" onClick={submit} disabled={busy}>{busy && <Loader2 className="me-1.5 h-4 w-4 animate-spin" />}ارفض الطلب</Button>
+                        <Button variant="destructive" onClick={submit} disabled={busy}>{busy && <Loader2 className="me-1.5 h-4 w-4 animate-spin" />}{comp ? "سجّل الرفض" : "ارفض الطلب"}</Button>
                     </div>
                 </div>
             </DialogContent>
@@ -284,7 +326,8 @@ export function RefundDialog({ open, onOpenChange, businessId, request: r, onDon
 }) {
     const [amount, setAmount] = useState(Math.round(Number(r.refund_due) || 0));
     const [treasury, setTreasury] = useState("");
-    const [send, setSend] = useState(true);
+    const comp = r.kind === "compensation";
+    const [send, setSend] = useState(!comp);
     const [busy, setBusy] = useState(false);
     const submit = async () => {
         if (!treasury) { toast.error("اختار الخزنة."); return; }
@@ -292,7 +335,7 @@ export function RefundDialog({ open, onOpenChange, businessId, request: r, onDon
         const j = await post({ business_id: businessId, id: r.id, action: "refund", treasury, amount, send_message: send });
         setBusy(false);
         if (!j) return;
-        toast.success(`التحويل ${egp(amount)} اتسجل، والطلب خلص.`);
+        toast.success(comp ? `التعويض ${egp(amount)} اتسجل في ${treasury}، والطلب خلص.` : `التحويل ${egp(amount)} اتسجل، والطلب خلص.`);
         onOpenChange(false);
         onDone();
     };
@@ -300,16 +343,17 @@ export function RefundDialog({ open, onOpenChange, businessId, request: r, onDon
         <Dialog open={open} onOpenChange={o => !busy && onOpenChange(o)}>
             <DialogContent dir="rtl" className="max-w-md">
                 <DialogHeader className="pr-8 text-start">
-                    <DialogTitle>تسجيل التحويل للعميلة</DialogTitle>
-                    <DialogDescription>{r.wallet ? `حوّل على ${r.wallet}، وبعدين سجّله هنا.` : "مفيش رقم محفظة في الطلب: خده منها في الشات."}</DialogDescription>
+                    <DialogTitle>{comp ? "التعويض وصل" : "تسجيل التحويل للعميلة"}</DialogTitle>
+                    <DialogDescription>{comp ? "بيتسجل إيراد في الخزنة اللي الفلوس دخلتها." : r.wallet ? `حوّل على ${r.wallet}، وبعدين سجّله هنا.` : "مفيش رقم محفظة في الطلب: خده منها في الشات."}</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
-                    <Money id="ref-amount" label="المبلغ اللي اتحوّل" value={amount} onChange={setAmount} />
-                    <Treasury businessId={businessId} value={treasury} onChange={setTreasury} />
-                    <label className="flex items-center gap-2 text-sm"><Checkbox checked={send} onCheckedChange={c => setSend(!!c)} />ابعتلها على الواتساب إن الفلوس اتحولت</label>
+                    <Money id="ref-amount" label={comp ? "المبلغ اللي وصل" : "المبلغ اللي اتحوّل"} value={amount} onChange={setAmount}
+                        hint={comp ? `نصيب المخزن ${Math.round(WAREHOUSE_SHARE * 100)}%: ${egp(amount * WAREHOUSE_SHARE)}` : undefined} />
+                    <Treasury businessId={businessId} value={treasury} onChange={setTreasury} label={comp ? "الخزنة اللي الفلوس دخلتها" : undefined} />
+                    {!comp && <label className="flex items-center gap-2 text-sm"><Checkbox checked={send} onCheckedChange={c => setSend(!!c)} />ابعتلها على الواتساب إن الفلوس اتحولت</label>}
                     <div className="flex justify-end gap-2">
                         <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>رجوع</Button>
-                        <Button onClick={submit} disabled={busy}>{busy && <Loader2 className="me-1.5 h-4 w-4 animate-spin" />}سجّل التحويل</Button>
+                        <Button onClick={submit} disabled={busy}>{busy && <Loader2 className="me-1.5 h-4 w-4 animate-spin" />}{comp ? "سجّل التعويض" : "سجّل التحويل"}</Button>
                     </div>
                 </div>
             </DialogContent>

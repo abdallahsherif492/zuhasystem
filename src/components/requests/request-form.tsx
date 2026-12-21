@@ -40,12 +40,14 @@ const KINDS: { kind: RequestKind; about: string }[] = [
     { kind: "exchange", about: "ترجّع قطع وتاخد غيرها" },
     { kind: "complete", about: "نبعتلها القطعة اللي كانت ناقصة من الطرد" },
     { kind: "refund_missing", about: "نحوّلها تمن القطعة اللي كانت ناقصة" },
+    { kind: "compensation", about: "الشحنة اتكسرت أو ضاعت مع شركة الشحن، ونطلب تمنها منهم" },
 ];
 const DETAILS_HINT: Record<RequestKind, string> = {
     return: "إيه سبب الاسترجاع؟ وحالة القطع إيه (مفتوحة، مستعملة، فيها عيب)؟",
     exchange: "ليه عايزة تبدّل؟ وعايزة إيه بالظبط بدالها (مقاس، لون، موديل)؟",
     complete: "إيه اللي وصلها ناقص بالظبط؟ واتأكدت إزاي (فتحت الطرد قدام المندوب، صورت)؟",
     refund_missing: "إيه اللي وصلها ناقص بالظبط؟ وليه عايزة الفلوس بدل ما نبعتها؟",
+    compensation: "إيه اللي اتكسر أو ضاع؟ واتعرف إمتى (وصل المخزن مكسور، العميلة استلمته مكسور)؟ رقم البوليصة ومين المندوب لو معروف.",
 };
 
 /** The Arabic name the customer knows (as on the waybill), else the catalogue's; with the variant. */
@@ -91,6 +93,8 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
             ]);
             if (gone) return;
             setOrder((o.data as unknown as OrderRow) || null);
+            // Not delivered: a compensation is the only request it can take.
+            if (o.data) { const g = eligibility(o.data as unknown as OrderRow); if (g.kinds.length === 1) setKind(g.kinds[0]); }
             setOpenRequest(r.data?.id || null);
             setLoading(false);
         })();
@@ -127,12 +131,13 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
     };
 
     const submit = async () => {
-        if (!order || !kind || !gate?.ok) return;
+        if (!order || !kind || !gate?.ok || !gate.kinds.includes(kind)) return;
         if (!items.length) { toast.error(`اختار ${ITEMS_LABEL[kind]}.`); return; }
         if (kind === "exchange" && !replacement.length) { toast.error("اختار هتاخد إيه بدالها."); return; }
         const short = replacement.find(x => x.qty > (x.stock ?? Infinity));
         if (short) { toast.error(`مفيش مخزون كفاية من ${short.name}.`); return; }
         if (details.trim().length < 5) { toast.error("اكتب تفاصيل الطلب."); return; }
+        if (kind === "compensation" && !files.length && !fromChat.size) { toast.error("ضيف صور المنتج والكرتونة والبوليصة."); return; }
         const id = crypto.randomUUID();
         try {
             const media: RequestMedia[] = [];
@@ -147,7 +152,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
                 id, business_id: businessId, order_id: order.id, kind,
                 items, replacement: kind === "exchange" ? replacement.map(({ variant_id, name, qty, price, cost }) => ({ variant_id, name, qty, price, cost })) : [],
                 items_value: itemsValue, details: details.trim(), media,
-                wallet: wallet.trim() || null, customer_name: ci.name || null,
+                wallet: kind === "compensation" ? null : wallet.trim() || null, customer_name: ci.name || null,
                 customer_phone: egyptMobile(ci.phone) || ci.phone || null,
                 delivered_at: order.status_changed_at, created_by: me,
             });
@@ -155,7 +160,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
                 if (media.some(m => m.path)) await supabase.storage.from("order-requests").remove(media.filter(m => m.path).map(m => m.path!));
                 throw new Error(error.code === "23505" ? "فيه طلب مفتوح على الأوردر ده خلاص." : error.message);
             }
-            toast.success("الطلب اتقدم، والأونر هيرد عليه في «طلبات الاسترجاع».", {
+            toast.success(kind === "compensation" ? "طلب التعويض اتقدم. ارفعه لشركة الشحن، والأونر يسجّل ردهم في «طلبات الاسترجاع»." : "الطلب اتقدم، والأونر هيرد عليه في «طلبات الاسترجاع».", {
                 action: { label: "افتحه", onClick: () => { window.location.href = `/requests?id=${id}`; } },
             });
             onCreated?.(id);
@@ -172,7 +177,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
         <Dialog open={open} onOpenChange={o => { if (!busy) onOpenChange(o); }}>
             <DialogContent dir="rtl" className="max-h-[92dvh] max-w-2xl overflow-y-auto">
                 <DialogHeader className="pr-8 text-start">
-                    <DialogTitle>طلب استرجاع أو استبدال</DialogTitle>
+                    <DialogTitle>{gate?.delivered === false ? "طلب تعويض من شركة الشحن" : "طلب استرجاع أو استبدال أو تعويض"}</DialogTitle>
                     <DialogDescription>
                         {order ? <>أوردر <bdi className="font-mono font-semibold">#{(order.ref_code || order.id.slice(0, 8)).toUpperCase()}</bdi> · {ci.name || "بدون اسم"} · <bdi dir="ltr">{ci.phone}</bdi></> : "…"}
                     </DialogDescription>
@@ -192,13 +197,13 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
                 {!loading && order && !openRequest && gate?.ok && (
                     <div className="space-y-5">
                         <p className="text-xs text-muted-foreground">
-                            {gate.days === 0 ? "اتسلم النهارده" : `اتسلم من ${gate.days} يوم`} · {ci.address}{ci.governorate ? `، ${ci.governorate}` : ""}
+                            {gate.delivered ? (gate.days === 0 ? "اتسلم النهارده" : `اتسلم من ${gate.days} يوم`) : `حالته ${order.status}`} · {ci.address}{ci.governorate ? `، ${ci.governorate}` : ""}
                         </p>
 
                         <fieldset className="space-y-2">
                             <legend className="mb-2 text-sm font-semibold">نوع الطلب</legend>
                             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                {KINDS.map(k => (
+                                {KINDS.filter(k => gate.kinds.includes(k.kind)).map(k => (
                                     <button key={k.kind} type="button" onClick={() => setKind(k.kind)} aria-pressed={kind === k.kind}
                                         className={cn("rounded-lg border p-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                             kind === k.kind ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/60")}>
@@ -289,7 +294,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
                                     </div>
                                 </div>
 
-                                {kind !== "complete" && (
+                                {kind !== "complete" && kind !== "compensation" && (
                                     <div className="space-y-2">
                                         <label htmlFor="req-wallet" className="text-sm font-semibold">رقم المحفظة أو انستا باي <span className="font-normal text-muted-foreground">(لو الفلوس هترجع تحويل)</span></label>
                                         <Input id="req-wallet" value={wallet} onChange={e => setWallet(e.target.value)} dir="ltr" className="text-start" placeholder="01xxxxxxxxx أو name@instapay" />

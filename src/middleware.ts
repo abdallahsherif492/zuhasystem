@@ -1,6 +1,28 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
+/**
+ * Each call to the database gets 4 seconds, then one more try on a fresh
+ * connection. The database sits behind a tunnel whose entry points sometimes
+ * hang (Tailscale, 20 Dec): a hung call used to hold the page until Netlify
+ * killed it («edge function timed out»); a second try usually lands on a
+ * working entry point.
+ */
+const ATTEMPT_MS = 4000
+const quickFetch: typeof fetch = async (input, init) => {
+    for (let attempt = 1; ; attempt++) {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), ATTEMPT_MS)
+        try {
+            return await fetch(input, { ...init, signal: controller.signal })
+        } catch (e) {
+            if (attempt >= 2 || init?.signal?.aborted) throw e
+        } finally {
+            clearTimeout(timer)
+        }
+    }
+}
+
 export async function middleware(request: NextRequest) {
     try {
         let response = NextResponse.next({
@@ -30,6 +52,7 @@ export async function middleware(request: NextRequest) {
             supabaseUrl || "",
             supabaseKey || "",
             {
+                global: { fetch: quickFetch },
                 cookies: {
                     getAll() {
                         return request.cookies.getAll()
@@ -58,7 +81,16 @@ export async function middleware(request: NextRequest) {
         // getUser() is safe on the server
         const {
             data: { user },
+            error: authError,
         } = await supabase.auth.getUser()
+
+        // The database did not answer (not "signed out"): let the page load
+        // instead of throwing the user out to /login. The page reads its data
+        // as the signed-in user, which the database checks on every read.
+        if (!user && authError?.name === 'AuthRetryableFetchError') {
+            console.warn('Middleware: auth check unreachable, letting the page through:', authError.message)
+            return response
+        }
 
         // 3. Define Protected Logic
         const isLoginPage = request.nextUrl.pathname.startsWith('/login')

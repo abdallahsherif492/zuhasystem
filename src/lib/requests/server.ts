@@ -4,7 +4,7 @@ import { renderTemplate } from "@/lib/whatsapp/templates";
 import { normalizeGovernorate } from "@/lib/governorates";
 import { sendReturnShipment, type TelegraphConfig } from "@/lib/shipping/telegraph-api";
 import {
-    KIND_AR, MEDIA_KEEP_DAYS, egp, firstName, moneyOf, oneLine, piecesText, requestRef,
+    KIND_AR, MEDIA_KEEP_DAYS, WAREHOUSE_SHARE, egp, firstName, moneyOf, oneLine, piecesText, requestRef,
     type Decision, type OrderRequest, type RequestKind,
 } from "@/lib/requests/shared";
 
@@ -17,7 +17,7 @@ import {
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
 const HOUR = 3_600_000;
-const ORDER_TYPE: Record<RequestKind, string> = { return: "return", exchange: "replacement", complete: "completion", refund_missing: "refund" };
+const ORDER_TYPE: Record<Exclude<RequestKind, "compensation">, string> = { return: "return", exchange: "replacement", complete: "completion", refund_missing: "refund" };
 const today = () => new Date(Date.now() + 2 * HOUR).toISOString().slice(0, 10);
 const localOf = (phone: string) => { const to = waNumber(phone); return /^20(1\d{9})$/.test(to) ? `0${to.slice(2)}` : phone; };
 
@@ -97,6 +97,7 @@ export async function acceptRequest(businessId: string, id: string, email: strin
     const r = await loadRequest(businessId, id);
     if (!r) return { ok: false, error: "الطلب مش موجود." };
     if (r.status !== "open") return { ok: false, error: "الطلب ده اتقرر قبل كده." };
+    if (r.kind === "compensation") return acceptCompensation(r, email, input);
     const needsPayer = r.kind === "return" || r.kind === "exchange" || r.kind === "complete";
     if (needsPayer && !input.shipping_payer) return { ok: false, error: "اختار الشحن على مين." };
     const d: Decision = {
@@ -161,7 +162,7 @@ export async function acceptRequest(businessId: string, id: string, email: strin
         business_id: businessId,
         customer_id: original.customer_id,
         customer_info: original.customer_info,
-        order_type: ORDER_TYPE[r.kind],
+        order_type: ORDER_TYPE[r.kind as Exclude<RequestKind, "compensation">],
         status: "Pending",
         channel: original.channel,
         tags: [`طلب ${KIND_AR[r.kind]}`],
@@ -270,6 +271,54 @@ async function sendToCourier(businessId: string, r: OrderRequest, orderId: strin
     }
 }
 
+/**
+ * «اقبل» on a compensation: what the courier agreed to pay (no order, no
+ * message to the customer). The money is recorded when it arrives («refund»).
+ */
+async function acceptCompensation(r: OrderRequest, email: string, input: AcceptInput)
+    : Promise<Result<{ orderId: string; ref: string; courier: null; sent: null }>> {
+    const amount = Math.max(0, Math.round(Number(input.refund_amount) || 0));
+    if (amount <= 0) return { ok: false, error: "اكتب مبلغ التعويض اللي شركة الشحن وافقت عليه." };
+    const now = new Date().toISOString();
+    const d: Decision = {
+        shipping_payer: null, shipping_fee: 0, refund_method: null, refund_amount: amount, collect: 0, still_have: false,
+        note: String(input.note || "").trim(), message: "", send_message: false,
+    };
+    const { data: taken } = await admin.from("order_requests").update({ status: "accepted", decided_by: email, decided_at: now, decision: d, refund_due: amount, updated_at: now })
+        .eq("id", r.id).eq("status", "open").select("id");
+    if (!taken?.length) return { ok: false, error: "زميلك رد على الطلب قبلك." };
+    await event(r, email, [
+        `✅ شركة الشحن وافقت على تعويض ${egp(amount)}.`,
+        `نصيب المخزن ${Math.round(WAREHOUSE_SHARE * 100)}%: ${egp(amount * WAREHOUSE_SHARE)} لما الفلوس توصل.`,
+        d.note ? `ملاحظة: ${d.note}` : "",
+    ].filter(Boolean).join("\n"));
+    return { ok: true, orderId: r.order_id, ref: r.order_id.slice(0, 8), courier: null, sent: null };
+}
+
+/** «التعويض وصل»: the courier's money into a treasury (a revenue), and the request is done. */
+async function compensationArrived(r: OrderRequest, email: string, treasury: string, amountIn?: number): Promise<Result<{ sent: null }>> {
+    if (r.status !== "accepted" || !(Number(r.refund_due) > 0)) return { ok: false, error: "مفيش تعويض مستني." };
+    if (r.refunded_at) return { ok: false, error: "التعويض اتسجل قبل كده." };
+    if (!treasury) return { ok: false, error: "اختار الخزنة." };
+    const amount = Math.round(Number(amountIn) > 0 ? Number(amountIn) : Number(r.refund_due));
+    const now = new Date().toISOString();
+    const { data: taken } = await admin.from("order_requests").update({ refunded_at: now, refund_treasury: treasury, updated_at: now })
+        .eq("id", r.id).is("refunded_at", null).select("id");
+    if (!taken?.length) return { ok: false, error: "التعويض اتسجل قبل كده." };
+    // Not tied to the order: it is not a collection from the customer.
+    const { error } = await admin.from("transactions").insert({
+        business_id: r.business_id, transaction_date: today(), type: "revenue", category: "Other", amount, account_name: treasury,
+        description: `تعويض من شركة الشحن عن ${piecesText(r.items)} — الأوردر #${r.order_id.slice(0, 8)}`.replace(/\s+/g, " ").trim(),
+    });
+    if (error) {
+        await admin.from("order_requests").update({ refunded_at: null, refund_treasury: null }).eq("id", r.id);
+        return { ok: false, error: "التعويض ماتسجلش في الخزنة، جرّب تاني." };
+    }
+    await admin.from("order_requests").update({ status: "done", closed_at: now }).eq("id", r.id);
+    await event(r, email, `💰 التعويض وصل: ${egp(amount)} في ${treasury}.\nنصيب المخزن ${Math.round(WAREHOUSE_SHARE * 100)}%: ${egp(amount * WAREHOUSE_SHARE)}.`);
+    return { ok: true, sent: null };
+}
+
 /** «ابعت لتليغراف تاني»: after the address was fixed, or Telegraph was down. */
 export async function retryCourier(businessId: string, id: string, email: string): Promise<Result> {
     const r = await loadRequest(businessId, id);
@@ -289,11 +338,11 @@ export async function rejectRequest(businessId: string, id: string, email: strin
     const r = await loadRequest(businessId, id);
     if (!r) return { ok: false, error: "الطلب مش موجود." };
     const now = new Date().toISOString();
-    const decision = { note: String(input.reason || "").trim(), message: String(input.message || "").trim(), send_message: input.send_message !== false };
+    const decision = { note: String(input.reason || "").trim(), message: String(input.message || "").trim(), send_message: r.kind !== "compensation" && input.send_message !== false };
     const { data: taken } = await admin.from("order_requests").update({ status: "rejected", decided_by: email, decided_at: now, decision, closed_at: now, updated_at: now })
         .eq("id", r.id).eq("status", "open").select("id");
     if (!taken?.length) return { ok: false, error: "الطلب ده اتقرر قبل كده." };
-    await event(r, email, `❌ الطلب اترفض.${decision.note ? `\nالسبب: ${decision.note}` : ""}`);
+    await event(r, email, `❌ ${r.kind === "compensation" ? "شركة الشحن رفضت التعويض" : "الطلب اترفض"}.${decision.note ? `\nالسبب: ${decision.note}` : ""}`);
     const { data: o } = await admin.from("orders").select("id, customer_info").eq("id", r.order_id).maybeSingle();
     const sent = decision.send_message
         ? await tellCustomer(businessId, r.customer_phone, decision.message, r.kind, r.order_id.slice(0, 8), r.customer_name || (o?.customer_info as { name?: string } | null)?.name || null, r.order_id)
@@ -340,6 +389,7 @@ export async function receiveRequest(businessId: string, id: string, email: stri
 export async function refundRequest(businessId: string, id: string, email: string, treasury: string, amountIn?: number, send = true)
     : Promise<Result<{ sent: "text" | "template" | null }>> {
     const r = await loadRequest(businessId, id);
+    if (r?.kind === "compensation") return compensationArrived(r, email, treasury, amountIn);
     if (!r || r.status !== "accepted" || !r.new_order_id || !(Number(r.refund_due) > 0)) return { ok: false, error: "مفيش تحويل مستني." };
     if (r.refunded_at) return { ok: false, error: "التحويل اتسجل قبل كده." };
     if (!r.received_at) return { ok: false, error: "التحويل بيتسجل بعد ما المرتجع يوصلنا." };

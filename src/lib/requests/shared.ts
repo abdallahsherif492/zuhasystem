@@ -4,7 +4,7 @@
  * server (api/order-requests). No database calls here.
  */
 
-export type RequestKind = "return" | "exchange" | "complete" | "refund_missing";
+export type RequestKind = "return" | "exchange" | "complete" | "refund_missing" | "compensation";
 export type RequestStatus = "open" | "accepted" | "rejected" | "done";
 
 export const KIND_AR: Record<RequestKind, string> = {
@@ -12,6 +12,7 @@ export const KIND_AR: Record<RequestKind, string> = {
     exchange: "استبدال",
     complete: "استكمال قطعة ناقصة",
     refund_missing: "استرداد مبلغ قطعة ناقصة",
+    compensation: "تعويض من شركة الشحن",
 };
 /** What the pieces chosen are, per kind. */
 export const ITEMS_LABEL: Record<RequestKind, string> = {
@@ -19,6 +20,7 @@ export const ITEMS_LABEL: Record<RequestKind, string> = {
     exchange: "القطع اللي هتتبدل",
     complete: "القطع الناقصة",
     refund_missing: "القطع الناقصة",
+    compensation: "القطع اللي اتكسرت أو ضاعت",
 };
 export const STATUS_AR: Record<RequestStatus, string> = {
     open: "مستني رد",
@@ -27,8 +29,8 @@ export const STATUS_AR: Record<RequestStatus, string> = {
     done: "خلص",
 };
 
-/** A request can be made up to this many days after the order was delivered. */
-export const WINDOW_DAYS = 7;
+/** Share of a courier's compensation that goes to the warehouse team. */
+export const WAREHOUSE_SHARE = 0.1;
 /** What the customer is told, by default (the owner can edit each message). */
 export const PICKUP_TEXT = "خلال 2–4 أيام عمل";
 export const TRANSFER_TEXT = "خلال يومين من وصول المرتجع لينا";
@@ -37,6 +39,10 @@ export const MEDIA_KEEP_DAYS = 60;
 export const VIDEO_MAX_MB = 25;
 
 export const DELIVERED_STATUSES = new Set(["delivered", "collected", "paid", "completed"]);
+/** Statuses of an order the courier has had in hand: a compensation can be asked for on these. */
+export const SHIPPED_STATUSES = new Set([...DELIVERED_STATUSES, "shipped", "hold to redeliver", "returning", "returned", "lost", "damaged"]);
+/** The kinds that need the order delivered (the customer has it). */
+export const CUSTOMER_KINDS: RequestKind[] = ["return", "exchange", "complete", "refund_missing"];
 
 export interface RequestItem { order_item_id: string; variant_id: string | null; name: string; qty: number; price: number; cost: number }
 export interface ReplacementItem { variant_id: string; name: string; qty: number; price: number; cost: number }
@@ -114,17 +120,20 @@ export const orderRefOf = (o: { id: string; ref_code?: string | null }) => o.ref
 /** The ref of the order a request makes: re-<original>, re-<original>-2 for the second, … */
 export const requestRef = (originalId: string, earlier: number) => `re-${originalId.slice(0, 8)}${earlier > 0 ? `-${earlier + 1}` : ""}`;
 
-/** Whether a request can be made on this order now, and since when it was delivered. */
-export function eligibility(o: { status: string | null; status_changed_at?: string | null; created_at: string }, now = Date.now()): { ok: boolean; days: number | null; why?: string } {
-    if (!DELIVERED_STATUSES.has(String(o.status || "").toLowerCase().trim())) {
-        return { ok: false, days: null, why: "الطلب بيتقدم على أوردر اتسلم بس." };
-    }
+/**
+ * Which requests this order can take, and since when it was delivered. No time
+ * limit (the owner's choice, 2026-12-21): a delivered order takes every kind,
+ * however long ago; an order still with the courier or back from it takes only
+ * a compensation.
+ */
+export function eligibility(o: { status: string | null; status_changed_at?: string | null; created_at: string }, now = Date.now()): { ok: boolean; days: number | null; kinds: RequestKind[]; delivered: boolean; why?: string } {
+    const st = String(o.status || "").toLowerCase().trim();
+    const delivered = DELIVERED_STATUSES.has(st);
     const at = Date.parse(o.status_changed_at || o.created_at);
     const days = Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / DAY)) : null;
-    if (days !== null && days > WINDOW_DAYS) {
-        return { ok: false, days, why: `عدّى ${days} يوم من التسليم، والطلب بيتقدم خلال ${WINDOW_DAYS} أيام بس.` };
-    }
-    return { ok: true, days };
+    if (delivered) return { ok: true, days, delivered, kinds: [...CUSTOMER_KINDS, "compensation"] };
+    if (SHIPPED_STATUSES.has(st)) return { ok: true, days, delivered, kinds: ["compensation"] };
+    return { ok: false, days: null, delivered, kinds: [], why: "الاسترجاع والاستبدال بيتقدموا على أوردر اتسلم، والتعويض على أوردر اتشحن." };
 }
 
 /** What she paid for one piece: its price less its share of the order's discount. */
@@ -162,6 +171,7 @@ export function moneyOf(kind: RequestKind, r: { items_value: number; replacement
         return { total: 0, refund_due: 0, refund_now: 0, fee };
     }
     if (kind === "complete") return { total: collect, refund_due: 0, refund_now: 0, fee };
+    if (kind === "compensation") return { total: 0, refund_due: refund, refund_now: 0, fee: 0 };
     return { total: -refund, refund_due: 0, refund_now: refund, fee };
 }
 
@@ -175,6 +185,7 @@ export function suggested(kind: RequestKind, r: { items_value: number; replaceme
         return diff >= 0 ? { refund_amount: 0, collect: diff } : { refund_amount: -diff, collect: 0 };
     }
     if (kind === "complete") return { refund_amount: 0, collect: f };
+    if (kind === "compensation") return { refund_amount: v, collect: 0 };
     return { refund_amount: v, collect: 0 };
 }
 

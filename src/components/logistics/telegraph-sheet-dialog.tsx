@@ -15,10 +15,32 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { arabicProductLabel } from "@/lib/orders/product-label";
 import { safeLocal } from "@/lib/safe-storage";
 import {
-    KIND_LABEL, TELEGRAPH_TEMPLATE_URL, buildTelegraphFiles, cellText, chunkSizes, collectAmount, egyptMobile,
-    isReturnItem, kindOf, norm, phonesOf, placeOf, readAreaBook, returnAmountFromNotes,
+    ENGEZ_MAX_PER_FILE, ENGEZ_TEMPLATE_URL, KIND_LABEL, TELEGRAPH_MAX_PER_FILE, TELEGRAPH_TEMPLATE_URL, buildSheetFiles, buildTelegraphFiles,
+    cellText, chunkSizes, collectAmount, egyptMobile, engezValues,
+    isReturnItem, kindOf, norm, phonesOf, placeOf, readAreaBook, readEngezBook, returnAmountFromNotes,
     type AreaBook, type Certainty, type SheetRow, type ShipmentKind,
 } from "@/lib/shipping/telegraph-sheet";
+
+/** The couriers whose upload sheet the system fills, and what differs between them. */
+export type SheetCourier = "telegraph" | "engez";
+const COURIER: Record<SheetCourier, {
+    title: string; url: string; listSheet: string; readBook: (rows: unknown[][]) => AreaBook; max: number;
+    senderLabel: string; file: string; notes: (orderNotes: string) => string;
+    build: (template: ArrayBuffer, rows: SheetRow[], max: number) => Promise<Uint8Array[]>;
+}> = {
+    telegraph: {
+        title: "شيت تليغراف", url: TELEGRAPH_TEMPLATE_URL, listSheet: "الأقاليم", readBook: readAreaBook, max: TELEGRAPH_MAX_PER_FILE,
+        senderLabel: "الراسل الفرعي (كودكم عند تليغراف)", file: "telegraph",
+        notes: n => (n.trim() ? `${n} | قابل للكسر` : "قابل للكسر"),
+        build: (t, rows, max) => buildTelegraphFiles(t, rows, max),
+    },
+    engez: {
+        title: "شيت انجز", url: ENGEZ_TEMPLATE_URL, listSheet: "Lists", readBook: readEngezBook, max: ENGEZ_MAX_PER_FILE,
+        senderLabel: "اسم الراسل الفرعي عند انجز", file: "engez",
+        notes: n => [cellText(n), "قابل للكسر - مسموح بفتح الشحنة - الشحن على المستلم"].filter(Boolean).join(" | "),
+        build: (t, rows, max) => buildSheetFiles(t, rows, engezValues, max),
+    },
+};
 
 /**
  * «سحب شيت تليغراف»: the selected orders in Telegraph's own upload sheet.
@@ -47,6 +69,8 @@ interface OrderData {
 interface Row {
     id: string; ref: string; status: string; include: boolean;
     name: string; address: string; notes: string; contents: string; itemsText: string;
+    /** The products' Arabic names (Engez's «الوصف») and the number of pieces. */
+    arLabels: string; pieces: number;
     gov: string | null; area: string | null; placeCertainty: Certainty; placeWhy?: string;
     phoneRaw: string; phone: string; phone2: string | null; phone2Dropped: boolean;
     kind: ShipmentKind; kindFromText: boolean;
@@ -63,6 +87,12 @@ function itemsText(o: OrderData): string {
         const ar = arabicProductLabel(i.variant?.product?.description);
         return `${name}${v}${ar ? ` (${ar})` : ""} x${Number(i.quantity) || 1}`;
     }).join(" + ");
+}
+
+function piecesOf(o: OrderData): { arLabels: string; pieces: number } {
+    const lines = (o.items || []).filter(i => !isReturnItem(i.variant?.product?.name || i.unmapped_name));
+    const labels = [...new Set(lines.map(i => arabicProductLabel(i.variant?.product?.description) || i.variant?.product?.name || i.unmapped_name || "منتج"))];
+    return { arLabels: labels.join("، "), pieces: Math.max(1, lines.reduce((s, i) => s + Math.max(0, Number(i.quantity) || 0), 0)) };
 }
 
 function contentsFor(kind: ShipmentKind, items: string, notes: string): string {
@@ -94,6 +124,7 @@ function toRow(o: OrderData, book: AreaBook): Row {
     return {
         id: o.id, ref: o.ref_code || o.id.slice(0, 8), status: String(o.status || ""), include: true,
         name: cellText(ci.name), address: cellText(ci.address), notes, itemsText: items,
+        ...piecesOf(o),
         contents: contentsFor(kind, items, notes),
         gov: place.gov, area: place.area, placeCertainty: place.certainty, placeWhy: place.why,
         phoneRaw: phones.typed, phone: phones.phone || phones.typed, phone2: phones.phone2,
@@ -128,9 +159,11 @@ function download(name: string, bytes: Uint8Array) {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessName, orderIds }: {
-    open: boolean; onOpenChange: (open: boolean) => void; businessId: string; businessName: string; orderIds: string[];
+export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessName, orderIds, courier = "telegraph" }: {
+    open: boolean; onOpenChange: (open: boolean) => void; businessId: string; businessName: string; orderIds: string[]; courier?: SheetCourier;
 }) {
+    const cfg = COURIER[courier];
+    const senderKey = courier === "telegraph" ? `telegraph-sender:${businessId}` : `${courier}-sender:${businessId}`;
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [template, setTemplate] = useState<ArrayBuffer | null>(null);
@@ -147,17 +180,17 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
         if (!open) return;
         let gone = false;
         setLoading(true); setError(null); setRows([]); setFiles([]); setShowAll(false); setLimit(100);
-        setSender(safeLocal.get(`telegraph-sender:${businessId}`) || SENDER_DEFAULT[businessId] || businessName);
+        setSender(safeLocal.get(senderKey) || (courier === "telegraph" ? SENDER_DEFAULT[businessId] : null) || (businessId === "96e0b0f1-2a87-4b2d-90ba-cc5e9d9ce363" ? "Zuha Store" : businessName));
         (async () => {
             try {
-                const res = await fetch(TELEGRAPH_TEMPLATE_URL, { cache: "no-store" });
-                if (!res.ok) throw new Error("قالب تليغراف ماتحمّلش.");
+                const res = await fetch(cfg.url, { cache: "no-store" });
+                if (!res.ok) throw new Error(`قالب ${cfg.title} ماتحمّلش.`);
                 const buf = await res.arrayBuffer();
                 const XLSX = await import("xlsx");
                 const wb = XLSX.read(buf, { type: "array" });
-                const areasSheet = wb.Sheets["الأقاليم"];
-                if (!areasSheet) throw new Error("قالب تليغراف مش سليم (مفيش صفحة الأقاليم).");
-                const areaBook = readAreaBook(XLSX.utils.sheet_to_json(areasSheet, { header: 1, defval: "" }) as unknown[][]);
+                const areasSheet = wb.Sheets[cfg.listSheet];
+                if (!areasSheet) throw new Error(`قالب ${cfg.title} مش سليم (مفيش صفحة المناطق).`);
+                const areaBook = cfg.readBook(XLSX.utils.sheet_to_json(areasSheet, { header: 1, defval: "" }) as unknown[][]);
                 const data: OrderData[] = [];
                 for (let i = 0; i < orderIds.length; i += 100) {
                     const read = (extra: string) => supabase.from("orders")
@@ -180,7 +213,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
             }
         })();
         return () => { gone = true; };
-    }, [open, businessId, businessName, orderIds]);
+    }, [open, businessId, businessName, orderIds, cfg, courier, senderKey]);
 
     const govs = useMemo(() => Object.keys(book), [book]);
     const checked = useMemo(() => rows.map(r => ({ r, problems: problemsOf(r, book) })), [rows, book]);
@@ -189,7 +222,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
     const toCheck = included.filter(x => !x.problems.some(p => p.level === "block") && x.problems.length > 0);
     const visible = showAll ? checked : checked.filter(x => x.problems.length > 0 || !x.r.include);
     const total = included.reduce((s, x) => s + (Number(x.r.amount) || 0), 0);
-    const sizes = chunkSizes(included.length);
+    const sizes = chunkSizes(included.length, cfg.max);
 
     const patch = (id: string, change: Partial<Row>) => setRows(prev => prev.map(r => r.id === id ? { ...r, ...change } : r));
     const setKind = (r: Row, kind: ShipmentKind) => {
@@ -202,18 +235,19 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
     const build = async () => {
         if (!template || blocked.length || !included.length) return;
         const who = cellText(sender);
-        if (!who) { toast.error("اكتب الراسل الفرعي (كودكم عند تليغراف)."); return; }
+        if (!who) { toast.error(`اكتب ${cfg.senderLabel}.`); return; }
         setBuilding(true);
         try {
-            safeLocal.set(`telegraph-sender:${businessId}`, who);
+            safeLocal.set(senderKey, who);
             const sheetRows: SheetRow[] = included.map(({ r }) => ({
                 ref: r.ref, kind: r.kind, name: r.name, gov: r.gov!, area: r.area!, phone: egyptMobile(r.phone)!, phone2: r.phone2,
                 address: r.address, contents: r.contents, amount: Number(r.amount),
-                notes: r.notes.trim() ? `${r.notes} | قابل للكسر` : "قابل للكسر", sender: who,
+                notes: cfg.notes(r.notes), sender: who, items: r.itemsText, pieces: r.pieces,
+                ...(courier === "engez" ? { contents: r.kind === "normal" ? r.arLabels || r.contents : r.contents } : {}),
             }));
-            const out = await buildTelegraphFiles(template, sheetRows);
+            const out = await cfg.build(template, sheetRows, cfg.max);
             const day = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
-            const base = `telegraph-${(businessName || "orders").replace(/[\\/:*?"<>|]+/g, "").replace(/\s+/g, "-")}-${day}`;
+            const base = `${cfg.file}-${(businessName || "orders").replace(/[\\/:*?"<>|]+/g, "").replace(/\s+/g, "-")}-${day}`;
             const named = out.map((bytes, i) => ({ name: out.length > 1 ? `${base}-part${i + 1}.xlsx` : `${base}.xlsx`, bytes, count: sizes[i] }));
             setFiles(named);
             for (const [i, f] of named.entries()) {
@@ -232,9 +266,9 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
         <Dialog open={open} onOpenChange={o => { if (!building) onOpenChange(o); }}>
             <DialogContent dir="rtl" className="max-h-[94dvh] w-[calc(100vw-1rem)] max-w-6xl overflow-y-auto p-4 sm:p-6">
                 <DialogHeader className="ps-8 text-start">
-                    <DialogTitle className="flex items-center gap-2"><FileSpreadsheet className="h-5 w-5 text-sky-600" />شيت تليغراف</DialogTitle>
+                    <DialogTitle className="flex items-center gap-2"><FileSpreadsheet className="h-5 w-5 text-sky-600" />{cfg.title}</DialogTitle>
                     <DialogDescription>
-                        كل أوردر بمحافظته ومنطقته من قايمة تليغراف، والمبلغ اللي المندوب هيحصّله (الإجمالي ناقص المدفوع).
+                        كل أوردر بمحافظته ومنطقته من قايمة {courier === "engez" ? "انجز" : "تليغراف"}، والمبلغ اللي المندوب هيحصّله (الإجمالي ناقص المدفوع).
                         راجع اللي متعلّم عليه، والشيت مش هيتحمّل وفيه أوردر ناقصه حاجة.
                     </DialogDescription>
                 </DialogHeader>
@@ -247,7 +281,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                     <div className="space-y-3">
                         <div className="flex flex-wrap items-end gap-3">
                             <label className="space-y-1">
-                                <span className="block text-xs font-semibold text-muted-foreground">الراسل الفرعي (كودكم عند تليغراف)</span>
+                                <span className="block text-xs font-semibold text-muted-foreground">{cfg.senderLabel}</span>
                                 <Input value={sender} onChange={e => setSender(e.target.value)} className="h-9 w-44" dir="ltr" />
                             </label>
                             <div className="flex flex-wrap gap-2 text-sm">

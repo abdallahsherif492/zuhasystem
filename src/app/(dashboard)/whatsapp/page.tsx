@@ -23,7 +23,7 @@ import { OrderEditDialog } from "@/components/whatsapp/order-edit-dialog";
 import { PrepayReviews } from "@/components/whatsapp/prepay-reviews";
 import { MyMessageCount } from "@/components/whatsapp/my-message-count";
 import { RequestForm, type ChatMedia } from "@/components/requests/request-form";
-import { DELIVERED_STATUSES } from "@/lib/requests/shared";
+import { DELIVERED_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
 import { isOwnerRole } from "@/lib/whatsapp/roles";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -824,8 +824,8 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                                     )}
                                     <div className="mt-1 flex flex-wrap gap-1.5">
                                         <button type="button" onClick={() => setEditing(o.id)} className="rounded-md border px-2.5 py-1 text-xs font-semibold hover:bg-muted">عدّل الأوردر</button>
-                                        {DELIVERED_STATUSES.has(String(o.status || "").toLowerCase()) && (
-                                            <button type="button" onClick={() => setRequestFor(o.id)} className="rounded-md border px-2.5 py-1 text-xs font-semibold hover:bg-muted">استرجاع / استبدال</button>
+                                        {SHIPPED_STATUSES.has(String(o.status || "").toLowerCase()) && (
+                                            <button type="button" onClick={() => setRequestFor(o.id)} className="rounded-md border px-2.5 py-1 text-xs font-semibold hover:bg-muted">{DELIVERED_STATUSES.has(String(o.status || "").toLowerCase()) ? "استرجاع / استبدال / تعويض" : "طلب تعويض"}</button>
                                         )}
                                     </div>
                                     {waiting && (
