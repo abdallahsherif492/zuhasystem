@@ -35,7 +35,7 @@ interface OrderRow {
 interface CatalogVariant { id: string; title: string | null; sale_price: number; cost_price: number | null; stock_qty: number | null; track_inventory: boolean | null; archived?: boolean | null }
 interface CatalogProduct { id: string; name: string; image_url: string | null; description: string | null; archived?: boolean | null; variants: CatalogVariant[] }
 
-const KINDS: { kind: RequestKind; about: string }[] = [
+export const KINDS: { kind: RequestKind; about: string }[] = [
     { kind: "return", about: "العميلة ترجّع قطع وتاخد فلوسها" },
     { kind: "exchange", about: "ترجّع قطع وتاخد غيرها" },
     { kind: "complete", about: "نبعتلها القطعة اللي كانت ناقصة من الطرد" },
@@ -317,7 +317,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
 }
 
 /** For an exchange: what she gets instead, from the catalogue, with what is in stock. */
-function ReplacementPicker({ businessId, value, onChange, sameAs, returnedValue }: {
+export function ReplacementPicker({ businessId, value, onChange, sameAs, returnedValue }: {
     businessId: string; value: (ReplacementItem & { stock?: number })[]; onChange: (v: (ReplacementItem & { stock?: number })[]) => void;
     sameAs: RequestItem[]; returnedValue: number;
 }) {

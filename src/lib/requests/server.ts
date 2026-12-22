@@ -4,8 +4,8 @@ import { renderTemplate } from "@/lib/whatsapp/templates";
 import { normalizeGovernorate } from "@/lib/governorates";
 import { sendReturnShipment, type TelegraphConfig } from "@/lib/shipping/telegraph-api";
 import {
-    KIND_AR, MEDIA_KEEP_DAYS, WAREHOUSE_SHARE, egp, firstName, moneyOf, oneLine, piecesText, requestRef,
-    type Decision, type OrderRequest, type RequestKind,
+    KIND_AR, MEDIA_KEEP_DAYS, WAREHOUSE_SHARE, egp, eligibility, firstName, moneyOf, oneLine, piecesText, requestRef,
+    type Decision, type OrderRequest, type ReplacementItem, type RequestKind,
 } from "@/lib/requests/shared";
 
 /**
@@ -89,7 +89,58 @@ function telegraphOf(themeConfig: unknown): (TelegraphConfig & { shippingCompany
     return c?.enabled && c.username && c.password ? c : null;
 }
 
-export type AcceptInput = Pick<Decision, "shipping_payer" | "shipping_fee" | "refund_method" | "refund_amount" | "collect" | "still_have" | "note" | "message" | "send_message" | "treasury">;
+/** The kind changed (changeKind) after this answer's form was opened: its amounts are for the old one. */
+const staleKind = (r: OrderRequest, kind: unknown) => !!kind && kind !== r.kind;
+const STALE_KIND = "نوع الطلب اتغيّر وانت فاتح الشاشة. اقفلها وافتحها تاني.";
+
+/**
+ * «غيّر نوع الطلب»: the owner turns an open request into another kind (an
+ * exchange into a return, …). The pieces, the details and the pictures stay;
+ * an exchange needs what she gets instead. Nothing is sent to the customer.
+ */
+export async function changeKind(businessId: string, id: string, email: string, input: { kind?: string; replacement?: { variant_id?: string; qty?: number; name?: string }[] }): Promise<Result<{ kind: RequestKind }>> {
+    const kind = input.kind as RequestKind;
+    if (!KIND_AR[kind]) return { ok: false, error: "اختار النوع الجديد." };
+    const r = await loadRequest(businessId, id);
+    if (!r) return { ok: false, error: "الطلب مش موجود." };
+    if (r.status !== "open") return { ok: false, error: "الطلب ده اتقرر قبل كده، نوعه مابيتغيرش." };
+    if (r.kind === kind) return { ok: false, error: `الطلب ${KIND_AR[kind]} أصلًا.` };
+    const { data: o } = await admin.from("orders").select("status, status_changed_at, created_at").eq("business_id", businessId).eq("id", r.order_id).maybeSingle();
+    if (!o) return { ok: false, error: "الأوردر الأصلي مش موجود." };
+    if (!eligibility(o).kinds.includes(kind)) return { ok: false, error: `الأوردر حالته ${o.status}، فمينفعش يبقى ${KIND_AR[kind]}.` };
+
+    // Prices and costs from the catalogue; the same piece again at what she paid for it.
+    const replacement: ReplacementItem[] = [];
+    if (kind === "exchange") {
+        const want = new Map<string, { qty: number; name: string }>();
+        for (const x of Array.isArray(input.replacement) ? input.replacement : []) {
+            const qty = Math.floor(Number(x?.qty) || 0);
+            if (x?.variant_id && qty > 0) want.set(String(x.variant_id), { qty: (want.get(String(x.variant_id))?.qty || 0) + qty, name: String(x.name || "").trim().slice(0, 200) });
+        }
+        if (!want.size) return { ok: false, error: "اختار هتاخد إيه بدالها." };
+        const { data: vs } = await admin.from("variants").select("id, sale_price, cost_price, stock_qty, track_inventory, products!inner(name, business_id)")
+            .eq("products.business_id", businessId).in("id", [...want.keys()]);
+        if ((vs || []).length !== want.size) return { ok: false, error: "فيه منتج من البدايل مش موجود، اختاره تاني." };
+        for (const v of vs || []) {
+            const { qty, name } = want.get(v.id)!;
+            const shown = name || (v.products as unknown as { name: string }).name;
+            if (v.track_inventory !== false && (Number(v.stock_qty) || 0) < qty) return { ok: false, error: `مفيش مخزون كفاية من ${shown}.` };
+            replacement.push({ variant_id: v.id, name: shown, qty, price: r.items.find(i => i.variant_id === v.id)?.price ?? (Number(v.sale_price) || 0), cost: Number(v.cost_price) || 0 });
+        }
+    }
+
+    const { data: taken } = await admin.from("order_requests").update({ kind, replacement, updated_at: new Date().toISOString() })
+        .eq("id", r.id).eq("status", "open").eq("kind", r.kind).select("id");
+    if (!taken?.length) return { ok: false, error: "الطلب اتغيّر من حد تاني. حدّث الصفحة." };
+    await event(r, email, [
+        `🔁 نوع الطلب اتغيّر من ${KIND_AR[r.kind]} لـ ${KIND_AR[kind]}.`,
+        r.kind === "exchange" && r.replacement?.length ? `كانت هتاخد: ${piecesText(r.replacement)}.` : "",
+        replacement.length ? `هتاخد بدالها: ${piecesText(replacement)}.` : "",
+    ].filter(Boolean).join("\n"));
+    return { ok: true, kind };
+}
+
+export type AcceptInput = { kind?: RequestKind } & Pick<Decision, "shipping_payer" | "shipping_fee" | "refund_method" | "refund_amount" | "collect" | "still_have" | "note" | "message" | "send_message" | "treasury">;
 
 /** «اقبل»: the new order, the money, the courier (a return), the message. */
 export async function acceptRequest(businessId: string, id: string, email: string, input: AcceptInput)
@@ -97,6 +148,7 @@ export async function acceptRequest(businessId: string, id: string, email: strin
     const r = await loadRequest(businessId, id);
     if (!r) return { ok: false, error: "الطلب مش موجود." };
     if (r.status !== "open") return { ok: false, error: "الطلب ده اتقرر قبل كده." };
+    if (staleKind(r, input.kind)) return { ok: false, error: STALE_KIND };
     if (r.kind === "compensation") return acceptCompensation(r, email, input);
     const needsPayer = r.kind === "return" || r.kind === "exchange" || r.kind === "complete";
     if (needsPayer && !input.shipping_payer) return { ok: false, error: "اختار الشحن على مين." };
@@ -129,7 +181,7 @@ export async function acceptRequest(businessId: string, id: string, email: strin
     // Taken: a second owner answering at the same time is told.
     const now = new Date().toISOString();
     const { data: taken } = await admin.from("order_requests").update({ status: "accepted", decided_by: email, decided_at: now, decision: d, updated_at: now })
-        .eq("id", r.id).eq("status", "open").select("id");
+        .eq("id", r.id).eq("status", "open").eq("kind", r.kind).select("id");
     if (!taken?.length) return { ok: false, error: "زميلك رد على الطلب قبلك." };
     const release = () => admin.from("order_requests").update({ status: "open", decided_by: null, decided_at: null, decision: null }).eq("id", r.id);
 
@@ -285,7 +337,7 @@ async function acceptCompensation(r: OrderRequest, email: string, input: AcceptI
         note: String(input.note || "").trim(), message: "", send_message: false,
     };
     const { data: taken } = await admin.from("order_requests").update({ status: "accepted", decided_by: email, decided_at: now, decision: d, refund_due: amount, updated_at: now })
-        .eq("id", r.id).eq("status", "open").select("id");
+        .eq("id", r.id).eq("status", "open").eq("kind", r.kind).select("id");
     if (!taken?.length) return { ok: false, error: "زميلك رد على الطلب قبلك." };
     await event(r, email, [
         `✅ شركة الشحن وافقت على تعويض ${egp(amount)}.`,
@@ -333,14 +385,15 @@ export async function retryCourier(businessId: string, id: string, email: string
 }
 
 /** «رفض»: with the reason, told to the customer. */
-export async function rejectRequest(businessId: string, id: string, email: string, input: { reason?: string; message?: string; send_message?: boolean })
+export async function rejectRequest(businessId: string, id: string, email: string, input: { kind?: string; reason?: string; message?: string; send_message?: boolean })
     : Promise<Result<{ sent: "text" | "template" | null }>> {
     const r = await loadRequest(businessId, id);
     if (!r) return { ok: false, error: "الطلب مش موجود." };
+    if (staleKind(r, input.kind)) return { ok: false, error: STALE_KIND };
     const now = new Date().toISOString();
     const decision = { note: String(input.reason || "").trim(), message: String(input.message || "").trim(), send_message: r.kind !== "compensation" && input.send_message !== false };
     const { data: taken } = await admin.from("order_requests").update({ status: "rejected", decided_by: email, decided_at: now, decision, closed_at: now, updated_at: now })
-        .eq("id", r.id).eq("status", "open").select("id");
+        .eq("id", r.id).eq("status", "open").eq("kind", r.kind).select("id");
     if (!taken?.length) return { ok: false, error: "الطلب ده اتقرر قبل كده." };
     await event(r, email, `❌ ${r.kind === "compensation" ? "شركة الشحن رفضت التعويض" : "الطلب اترفض"}.${decision.note ? `\nالسبب: ${decision.note}` : ""}`);
     const { data: o } = await admin.from("orders").select("id, customer_info").eq("id", r.order_id).maybeSingle();

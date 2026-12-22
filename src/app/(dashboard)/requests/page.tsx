@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, ExternalLink, Loader2, MessageCircle, RotateCcw, Search, Truck } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, ExternalLink, Loader2, MessageCircle, RotateCcw, Search, Truck } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { useResync } from "@/hooks/use-resync";
@@ -19,7 +19,7 @@ import {
 } from "@/lib/requests/shared";
 import { MediaStrip } from "@/components/requests/media-strip";
 import { RequestThread } from "@/components/requests/request-thread";
-import { AcceptDialog, ReceiveDialog, RefundDialog, RejectDialog, retryCourier } from "@/components/requests/request-actions";
+import { AcceptDialog, ChangeKindDialog, ReceiveDialog, RefundDialog, RejectDialog, otherKinds, retryCourier } from "@/components/requests/request-actions";
 
 type Filter = "open" | "accepted" | "done" | "rejected" | "all";
 const FILTERS: { key: Filter; label: string }[] = [
@@ -229,7 +229,7 @@ function RequestDetail({ businessId, id, me, owner, owners, onBack, onChanged, o
     const [original, setOriginal] = useState<OrderLite | null>(null);
     const [made, setMade] = useState<OrderLite | null>(null);
     const [signed, setSigned] = useState<Map<string, string>>(new Map());
-    const [dialog, setDialog] = useState<"accept" | "reject" | "refund" | "receive" | null>(null);
+    const [dialog, setDialog] = useState<"accept" | "reject" | "kind" | "refund" | "receive" | null>(null);
     const [retrying, setRetrying] = useState(false);
     const signedRef = useRef<Map<string, string>>(new Map());
     const readRef = useRef<string | null>(null);
@@ -341,6 +341,7 @@ function RequestDetail({ businessId, id, me, owner, owners, onBack, onChanged, o
                 <div className="flex flex-wrap gap-2">
                     <Button onClick={() => setDialog("accept")}>{r.kind === "compensation" ? "شركة الشحن وافقت" : "اقبل الطلب"}</Button>
                     <Button variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/10" onClick={() => setDialog("reject")}>{r.kind === "compensation" ? "شركة الشحن رفضت" : "ارفض"}</Button>
+                    {otherKinds(r, original?.status).length > 0 && <Button variant="outline" onClick={() => setDialog("kind")}><ArrowLeftRight className="me-1.5 h-4 w-4" />غيّر نوع الطلب</Button>}
                 </div>
             )}
             {r.status === "open" && !owner && <p className="text-sm text-muted-foreground">{r.kind === "compensation" ? "ارفع الطلب لشركة الشحن بالصور، واكتب ردهم في المحادثة تحت. الأونر بيسجّل المبلغ اللي وافقوا عليه." : "مستني رد الأونر. لو عندك تفاصيل زيادة اكتبها في المحادثة تحت."}</p>}
@@ -396,6 +397,7 @@ function RequestDetail({ businessId, id, me, owner, owners, onBack, onChanged, o
 
             {dialog === "accept" && <AcceptDialog open onOpenChange={o => !o && setDialog(null)} businessId={businessId} request={r} governorate={ci.governorate || null} onDone={changed} />}
             {dialog === "reject" && <RejectDialog open onOpenChange={o => !o && setDialog(null)} businessId={businessId} request={r} onDone={changed} />}
+            {dialog === "kind" && <ChangeKindDialog open onOpenChange={o => !o && setDialog(null)} businessId={businessId} request={r} orderStatus={original?.status || null} onDone={changed} />}
             {dialog === "refund" && <RefundDialog open onOpenChange={o => !o && setDialog(null)} businessId={businessId} request={r} onDone={changed} />}
             {dialog === "receive" && <ReceiveDialog open onOpenChange={o => !o && setDialog(null)} businessId={businessId} request={r} onDone={changed} />}
         </div>

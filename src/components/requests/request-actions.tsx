@@ -14,9 +14,10 @@ import { cn } from "@/lib/utils";
 import { normalizeGovernorate } from "@/lib/governorates";
 import { treasuries } from "@/lib/accounting/order-deposits";
 import {
-    KIND_AR, WAREHOUSE_SHARE, acceptMessage, egp, moneyOf, piecesText, rejectMessage, requestRef, suggested,
-    type OrderRequest,
+    KIND_AR, WAREHOUSE_SHARE, acceptMessage, egp, eligibility, moneyOf, piecesText, rejectMessage, requestRef, suggested,
+    type OrderRequest, type ReplacementItem, type RequestKind,
 } from "@/lib/requests/shared";
+import { KINDS, ReplacementPicker } from "@/components/requests/request-form";
 
 type Payer = "company" | "customer";
 type Method = "courier" | "transfer";
@@ -102,7 +103,7 @@ function CompensationAcceptDialog({ open, onOpenChange, businessId, request: r, 
     const submit = async () => {
         if (amount <= 0) { toast.error("اكتب مبلغ التعويض."); return; }
         setBusy(true);
-        const j = await post({ business_id: businessId, id: r.id, action: "accept", refund_amount: amount, note });
+        const j = await post({ business_id: businessId, id: r.id, action: "accept", kind: r.kind, refund_amount: amount, note });
         setBusy(false);
         if (!j) return;
         toast.success(`اتسجل إن شركة الشحن وافقت على ${egp(amount)}.`);
@@ -188,7 +189,7 @@ function CustomerAcceptDialog({ open, onOpenChange, businessId, request: r, gove
         if (k === "refund_missing" && !treasury) { toast.error("اختار الخزنة."); return; }
         setBusy(true);
         const j = await post({
-            business_id: businessId, id: r.id, action: "accept",
+            business_id: businessId, id: r.id, action: "accept", kind: k,
             shipping_payer: payer, shipping_fee: fee, refund_method: needsMethod ? method : k === "refund_missing" ? "transfer" : null,
             refund_amount: k === "exchange" && !exchangeOwesHer ? 0 : refundShown,
             collect: k === "exchange" && exchangeOwesHer ? 0 : collectShown,
@@ -279,6 +280,62 @@ function CustomerAcceptDialog({ open, onOpenChange, businessId, request: r, gove
     );
 }
 
+/** The kinds an open request can be changed to: what its order allows, less what it is. */
+export const otherKinds = (r: OrderRequest, orderStatus: string | null | undefined): RequestKind[] =>
+    eligibility({ status: orderStatus || null, created_at: r.created_at }).kinds.filter(k => k !== r.kind);
+
+/** «غيّر نوع الطلب»: the owner turns an open request into another kind, before answering it. */
+export function ChangeKindDialog({ open, onOpenChange, businessId, request: r, orderStatus, onDone }: {
+    open: boolean; onOpenChange: (o: boolean) => void; businessId: string; request: OrderRequest; orderStatus: string | null; onDone: () => void;
+}) {
+    const [kind, setKind] = useState<RequestKind | null>(null);
+    const [replacement, setReplacement] = useState<(ReplacementItem & { stock?: number })[]>([]);
+    const [busy, setBusy] = useState(false);
+    const kinds = otherKinds(r, orderStatus);
+    const submit = async () => {
+        if (!kind) return;
+        if (kind === "exchange" && !replacement.length) { toast.error("اختار هتاخد إيه بدالها."); return; }
+        const short = kind === "exchange" ? replacement.find(x => x.qty > (x.stock ?? Infinity)) : undefined;
+        if (short) { toast.error(`مفيش مخزون كفاية من ${short.name}.`); return; }
+        setBusy(true);
+        const j = await post({ business_id: businessId, id: r.id, action: "kind", kind, replacement: kind === "exchange" ? replacement.map(({ variant_id, qty, name }) => ({ variant_id, qty, name })) : [] });
+        setBusy(false);
+        if (!j) return;
+        toast.success(`الطلب بقى ${KIND_AR[kind]}. راجعه واقبله أو ارفضه.`);
+        onOpenChange(false);
+        onDone();
+    };
+    return (
+        <Dialog open={open} onOpenChange={o => !busy && onOpenChange(o)}>
+            <DialogContent dir="rtl" className="max-h-[92dvh] max-w-lg overflow-y-auto">
+                <DialogHeader className="pr-8 text-start">
+                    <DialogTitle>تغيير نوع الطلب</DialogTitle>
+                    <DialogDescription>الطلب دلوقتي {KIND_AR[r.kind]}: {piecesText(r.items)}. القطع والتفاصيل والصور هيفضلوا زي ما هم، والعميلة مش هيتبعتلها حاجة.</DialogDescription>
+                </DialogHeader>
+                <div className="space-y-4">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {KINDS.filter(x => kinds.includes(x.kind)).map(x => (
+                            <button key={x.kind} type="button" onClick={() => setKind(x.kind)} aria-pressed={kind === x.kind}
+                                className={cn("rounded-lg border p-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                    kind === x.kind ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/60")}>
+                                <span className="block text-sm font-semibold">{KIND_AR[x.kind]}</span>
+                                <span className="block text-xs text-muted-foreground">{x.about}</span>
+                            </button>
+                        ))}
+                    </div>
+                    {kind === "exchange" && <ReplacementPicker businessId={businessId} value={replacement} onChange={setReplacement} sameAs={r.items} returnedValue={Number(r.items_value) || 0} />}
+                    {r.kind === "exchange" && kind && !!r.replacement.length && <p className="text-xs text-muted-foreground">البديل ({piecesText(r.replacement)}) هيتشال من الطلب، وهيفضل مكتوب في المحادثة.</p>}
+                    {(kind === "return" || kind === "refund_missing") && !r.wallet && <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">مفيش رقم محفظة في الطلب: لو الفلوس هترجع تحويل، اطلبه منها في الشات.</p>}
+                    <div className="flex justify-end gap-2">
+                        <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>رجوع</Button>
+                        <Button onClick={submit} disabled={busy || !kind}>{busy && <Loader2 className="me-1.5 h-4 w-4 animate-spin" />}{kind ? `خليه ${KIND_AR[kind]}` : "اختار النوع"}</Button>
+                    </div>
+                </div>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
 /** «ارفض»: the reason, and what the customer is told. */
 export function RejectDialog({ open, onOpenChange, businessId, request: r, onDone }: {
     open: boolean; onOpenChange: (o: boolean) => void; businessId: string; request: OrderRequest; onDone: () => void;
@@ -292,7 +349,7 @@ export function RejectDialog({ open, onOpenChange, businessId, request: r, onDon
     const shown = edited ? message : rejectMessage(r.kind, r, r.order_id.slice(0, 8), reason);
     const submit = async () => {
         setBusy(true);
-        const j = await post({ business_id: businessId, id: r.id, action: "reject", reason, message: shown, send_message: send });
+        const j = await post({ business_id: businessId, id: r.id, action: "reject", kind: r.kind, reason, message: shown, send_message: send });
         setBusy(false);
         if (!j) return;
         toast.success(comp ? "اتسجل إن شركة الشحن رفضت التعويض." : "الطلب اترفض.");
