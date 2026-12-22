@@ -8,7 +8,7 @@ import { cellText, egyptMobile, type AreaBook, type ShipmentKind } from "@/lib/s
 import { logIntegrationActivity } from "@/lib/logs/integration-logger";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 
-/** Orders sent to a courier by API (Engez, Kangaroo) from the logistics page, and taken back. Every action checks the caller is a member of the business. */
+/** Orders sent to a courier by API (Telegraph, Engez, Kangaroo) from the logistics page, and taken back. Every action checks the caller is a member of the business. */
 
 async function ready(businessId: string, courier: SendCourier): Promise<{ email: string; api: CourierSender }> {
     const who = await memberOf(businessId);

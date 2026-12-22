@@ -4,9 +4,10 @@
  */
 import { cancelAtEngez, engezOf, engezOrderId, engezPlaces, sendToEngez } from "./engez";
 import { cancelAtKangaroo, kangarooCityId, kangarooOf, KANGAROO_BOOK, sendToKangaroo } from "./kangaroo";
+import { cancelAtTelegraph, sendToTelegraph, telegraphAreas, type TelegraphConfig } from "./telegraph-api";
 import type { AreaBook, ShipmentKind } from "./telegraph-sheet";
 
-export type SendCourier = "engez" | "kangaroo";
+export type SendCourier = "telegraph" | "engez" | "kangaroo";
 
 export interface CourierShipment {
     /** The number the courier knows the order by. */
@@ -38,7 +39,7 @@ export interface CourierPlaces {
 export interface CourierSender {
     /** «انجز» in messages, and its name in the logs. */
     ar: string;
-    log: "Engez" | "Kangaroo";
+    log: "Telegraph" | "Engez" | "Kangaroo";
     shippingCompanyId: string | null;
     /** Kinds it does not take, and what to tell the user. */
     refuses?: Partial<Record<ShipmentKind, string>>;
@@ -51,10 +52,23 @@ export interface CourierSender {
     cancel: (waybill: string) => Promise<{ ok: boolean; message?: string }>;
 }
 
-export const COURIER_AR: Record<SendCourier, string> = { engez: "انجز", kangaroo: "كانجارو" };
+export const COURIER_AR: Record<SendCourier, string> = { telegraph: "تليغراف", engez: "انجز", kangaroo: "كانجارو" };
 
 /** The courier as this business set it up, or null when it is off or its login is missing. */
 export function courierSender(courier: SendCourier, themeConfig: unknown): CourierSender | null {
+    if (courier === "telegraph") {
+        const c = (themeConfig as { integrations?: { shipping?: { telegraph?: TelegraphConfig & { shippingCompanyId?: string } } } } | null)?.integrations?.shipping?.telegraph;
+        if (!c?.enabled || !c.username || !c.password) return null;
+        return {
+            ar: COURIER_AR.telegraph, log: "Telegraph", shippingCompanyId: c.shippingCompanyId || null, orderId: ref => ref, burnsNumbers: false,
+            places: async () => {
+                const p = await telegraphAreas(c);
+                return { book: p.book, areaOf: (gov, area) => { const id = p.idOf(gov, area); return id ? { id, cost: null } : null; } };
+            },
+            send: s => sendToTelegraph(c, s),
+            cancel: w => cancelAtTelegraph(c, w),
+        };
+    }
     if (courier === "engez") {
         const c = engezOf(themeConfig);
         if (!c?.enabled || !c.username || !c.password) return null;

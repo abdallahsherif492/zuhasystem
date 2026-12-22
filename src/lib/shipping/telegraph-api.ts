@@ -1,9 +1,11 @@
-import { egyptMobile, placeOf, telegraphGovernorate, type AreaBook } from "@/lib/shipping/telegraph-sheet";
+import type { CourierSent, CourierShipment } from "@/lib/shipping/courier-senders";
+import { egyptMobile, placeOf, telegraphGovernorate, type AreaBook, type ShipmentKind } from "@/lib/shipping/telegraph-sheet";
 
 /**
  * Telegraph's own API (the «Accurate» GraphQL at system.telegraphex.com), for
- * the shipments that skip the sheet: a return made from a customer's request
- * («طلبات الاسترجاع») goes to the courier the moment it is accepted.
+ * the shipments that skip the sheet: the orders sent from the logistics page
+ * («ارسال لشركة الشحن»), and a return made from a customer's request
+ * («طلبات الاسترجاع»), which goes to the courier the moment it is accepted.
  *
  * What a store's account may use (tried 2026-12-09): login, listZonesDropdown
  * (parentId null = the governorates, parentId N = its areas), saveShipment,
@@ -79,7 +81,7 @@ export async function telegraphPlace(token: string, rawGov: unknown, address: un
         for (let i = 0; i < govs.length; i += 8) await Promise.all(govs.slice(i, i + 8).map(g => load(g.name)));
         found = pick() || found;
     }
-    if (!found) throw new Error(own ? "مش عارف المنطقة من العنوان: اكتب المنطقة في عنوان العميلة وابعت تاني" : "المحافظة مش معروفة عند تليغراف: عدّل محافظة العميلة وابعت تاني");
+    if (!found) throw new Error(own ? "مش عارف المنطقة من العنوان: اكتب المنطقة في عنوان العميلة (زي «الدقي» أو «مدينة سوهاج») وابعت تاني" : "المحافظة مش معروفة عند تليغراف: عدّل محافظة العميلة وابعت تاني");
     const zone = govs.find(g => g.name === found!.gov)!;
     return { zoneId: zone.id, subzoneId: found.area.id, gov: found.gov, area: found.area.name, sure: found.place.certainty === "sure", why: found.place.why };
 }
@@ -134,6 +136,93 @@ export async function sendReturnShipment(config: TelegraphConfig, s: ReturnShipm
     const d = await gql<{ saveShipment: { id: number; code: string } }>(
         "mutation($input: ShipmentInput!) { saveShipment(input: $input) { id code } }", { input }, token);
     return { ...d.saveShipment, place };
+}
+
+// ---------------------------------------------------------------------------
+// Orders from the logistics page
+// ---------------------------------------------------------------------------
+
+type Areas = { book: AreaBook; idOf: (gov: string, area: string) => string | null };
+let areasKept: { at: number; areas: Areas } | null = null;
+
+/** Every governorate and its areas (30 small requests, kept for six hours: the list is the same for every store). */
+export async function telegraphAreas(config: TelegraphConfig): Promise<Areas> {
+    if (areasKept && Date.now() - areasKept.at < 6 * 3600_000) return areasKept.areas;
+    const token = await telegraphToken(config);
+    const govs = (await zones(token, null)).filter(g => g.name.trim() !== "المكتب");
+    const book: AreaBook = {};
+    const ids = new Map<string, string>();
+    for (let i = 0; i < govs.length; i += 10) {
+        const part = govs.slice(i, i + 10);
+        const lists = await Promise.all(part.map(g => zones(token, g.id)));
+        part.forEach((g, n) => {
+            const areas = lists[n].filter(a => a.name.trim() !== "المكتب");
+            if (!areas.length) return;
+            book[g.name] = [...new Set(areas.map(a => a.name))];
+            for (const a of areas) if (!ids.has(`${g.name}|${a.name}`)) ids.set(`${g.name}|${a.name}`, `${g.id}:${a.id}`);
+        });
+    }
+    if (!ids.size) throw new Error("تليغراف مارجّعش قايمة المناطق. جرّب تاني.");
+    const areas: Areas = { book, idOf: (gov, area) => ids.get(`${gov}|${area}`) ?? null };
+    areasKept = { at: Date.now(), areas };
+    return areas;
+}
+
+/** As in the sheet: whole parcel, parcel for parcel, pick up from the customer. */
+const SERVICE: Record<ShipmentKind, { id: number; type: string }> = { normal: { id: 1, type: "FDP" }, exchange: { id: 2, type: "PTP" }, return: { id: 4, type: "RTS" } };
+
+const oneByCode = (token: string, code: string) =>
+    gql<{ shipment: { id: number; code: string; refNumber: string | null; deletable: boolean | null; status: { code: string; name: string } | null } | null }>(
+        "query($c: String!) { shipment(code: $c) { id code refNumber deletable status { code name } } }", { c: code }, token)
+        // A code it does not have (or another store's) answers «unauthorized».
+        .then(d => d.shipment, () => null);
+
+/** The orders, five at a time. One that fails does not stop the others. The code is the order's own number. */
+export async function sendToTelegraph(config: TelegraphConfig, shipments: CourierShipment[]): Promise<CourierSent[]> {
+    const token = await telegraphToken(config);
+    const one = async (s: CourierShipment): Promise<CourierSent> => {
+        const code = s.ref.toUpperCase();
+        // Already there (uploaded in a sheet, or sent when the answer was lost): never a second parcel.
+        const there = await oneByCode(token, code);
+        if (there) return { ref: s.ref, ok: true, waybill: there.code, existed: true };
+        const [zoneId, subzoneId] = s.areaId.split(":").map(Number);
+        const service = SERVICE[s.kind];
+        try {
+            const d = await gql<{ saveShipment: { id: number; code: string } }>(
+                "mutation($input: ShipmentInput!) { saveShipment(input: $input) { id code } }",
+                { input: {
+                    code, refNumber: s.ref, serviceId: service.id, typeCode: service.type,
+                    priceTypeCode: "INCLD", paymentTypeCode: "COLC", openableCode: "N", piecesCount: 1, weight: 1, price: s.amount,
+                    // The parcel the courier brings back; asked for on an exchange.
+                    ...(s.kind === "exchange" ? { returnPiecesCount: 1 } : {}),
+                    senderName: s.sender, recipientName: s.name.slice(0, 120), recipientMobile: s.phone,
+                    ...(s.phone2 && s.phone2 !== s.phone ? { recipientPhone: s.phone2 } : {}),
+                    recipientAddress: s.address.slice(0, 250), recipientZoneId: zoneId, recipientSubzoneId: subzoneId,
+                    description: (s.kind === "normal" ? s.items || s.contents : s.contents).slice(0, 250), notes: s.notes.slice(0, 250),
+                } }, token);
+            return { ref: s.ref, ok: true, waybill: d.saveShipment.code, existed: false };
+        } catch (e) {
+            // No answer is not a refusal: it may have been created.
+            const now = await oneByCode(token, code);
+            if (now) return { ref: s.ref, ok: true, waybill: now.code, existed: false };
+            return { ref: s.ref, ok: false, message: e instanceof Error && e.name !== "TimeoutError" ? e.message : "تليغراف ماردش. ابعته تاني، مش هيتكرر." };
+        }
+    };
+    const out: CourierSent[] = [];
+    for (let i = 0; i < shipments.length; i += 5) out.push(...await Promise.all(shipments.slice(i, i + 5).map(one)));
+    return out;
+}
+
+/** Takes a shipment back, while the courier has not picked it up. */
+export async function cancelAtTelegraph(config: TelegraphConfig, waybill: string): Promise<{ ok: boolean; message?: string }> {
+    const token = await telegraphToken(config);
+    const s = await oneByCode(token, waybill);
+    if (!s) return { ok: false, message: "البوليصة مش موجودة عندهم" };
+    if (s.deletable === false) return { ok: false, message: `الشحنة بقت «${s.status?.name || "معاهم"}» ومش بتتلغي من هنا. كلّمهم.` };
+    try {
+        await gql("mutation($id: Int!) { deleteShipment(id: $id) }", { id: s.id }, token);
+        return { ok: true };
+    } catch (e) { return { ok: false, message: e instanceof Error ? e.message : "تليغراف رفض الإلغاء" }; }
 }
 
 /** Removes a shipment the store created (used to take back a test). */

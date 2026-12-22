@@ -30,9 +30,11 @@ const NO_OPENING = "غير مسموح بفتح الشحنة أو المعاين�
 const withNotes = (n: string, ...rest: string[]) => [cellText(n), rest.join(" - ")].filter(Boolean).join(" | ");
 const COURIER: Record<SheetCourier, {
     title: string; name: string; url: string; max: number;
+    /** Its colour on the banner and the button, so nobody sends to the wrong courier. */
+    banner: string; button: string;
     /** Its areas: read from a sheet of the template, or kept in the code. */
     areas: { listSheet: string; readBook: (rows: unknown[][]) => AreaBook } | { book: AreaBook };
-    /** Whether this waybill number is one it gave (Engez) or takes (Kangaroo: the order's own). */
+    /** Whether this waybill number is one it gave (Engez) or takes (Telegraph and Kangaroo: the order's own). */
     isIts?: (waybill: string, ref: string) => boolean;
     /** Kinds it does not take. */
     refuses?: Partial<Record<ShipmentKind, string>>;
@@ -40,12 +42,14 @@ const COURIER: Record<SheetCourier, {
     build: (template: ArrayBuffer, rows: SheetRow[], max: number) => Promise<Uint8Array[]>;
 }> = {
     telegraph: {
+        banner: "bg-sky-600", button: "bg-sky-600 hover:bg-sky-700", isIts: (w, ref) => w.toLowerCase() === ref.toLowerCase(),
         title: "شيت تليغراف", name: "تليغراف", url: TELEGRAPH_TEMPLATE_URL, areas: { listSheet: "الأقاليم", readBook: readAreaBook }, max: TELEGRAPH_MAX_PER_FILE,
         senderLabel: "الراسل الفرعي (كودكم عند تليغراف)", file: "telegraph",
         notes: n => withNotes(n, "قابل للكسر", NO_OPENING),
         build: (t, rows, max) => buildTelegraphFiles(t, rows, max),
     },
     engez: {
+        banner: "bg-emerald-700", button: "bg-emerald-700 hover:bg-emerald-800",
         title: "شيت انجز", name: "انجز", url: ENGEZ_TEMPLATE_URL, areas: { listSheet: "Lists", readBook: readEngezBook }, max: ENGEZ_MAX_PER_FILE,
         isIts: w => /^NZ\d+$/i.test(w),
         senderLabel: "اسم الراسل الفرعي عند انجز", file: "engez",
@@ -53,6 +57,7 @@ const COURIER: Record<SheetCourier, {
         build: (t, rows, max) => buildSheetFiles(t, rows, engezValues, max),
     },
     kangaroo: {
+        banner: "bg-amber-700", button: "bg-amber-700 hover:bg-amber-800",
         title: "شيت كانجارو", name: "كانجارو", url: KANGAROO_TEMPLATE_URL, areas: { book: KANGAROO_BOOK }, max: KANGAROO_MAX_PER_FILE,
         isIts: (w, ref) => w.toLowerCase() === ref.toLowerCase(),
         refuses: { return: "كانجارو مالهاش خدمة استرجاع من العميل، ابعته مع شركة تانية" },
@@ -91,6 +96,7 @@ interface OrderData {
     ref_code?: string | null;
     /** The courier's own number, once the order was sent to it. */
     courier_code?: string | null;
+    shipping_company_id?: string | null;
     customer_info: { name?: string; phone?: string; phone2?: string; address?: string; governorate?: string; raw_easyorders_gov?: string } | null;
     items: { quantity: number | null; unmapped_name: string | null; variant: { title: string | null; product: { id: string; name: string | null; description: string | null } | null } | null }[];
 }
@@ -107,6 +113,10 @@ interface Row {
     collect: number; fromNotes: number | null;
     /** Already at a courier under this number: shown, and never sent again. */
     sent: string | null;
+    /** The shipping company on the order. */
+    company: string | null;
+    /** In a sheet: it already has a waybill, so the sheet would be a second parcel. */
+    hasWaybill?: string | null;
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
@@ -160,7 +170,7 @@ function toRow(o: OrderData, book: AreaBook): Row {
         gov: place.gov, area: place.area, placeCertainty: place.certainty, placeWhy: place.why,
         phoneRaw: phones.typed, phone: phones.phone || phones.typed, phone2: phones.phone2,
         phone2Dropped: !!String(ci.phone2 || "").trim() && !egyptMobile(ci.phone2) && !phones.phone2,
-        kind, kindFromText: fromText, amount, amountWhy, collect, fromNotes, sent: o.courier_code || null,
+        kind, kindFromText: fromText, amount, amountWhy, collect, fromNotes, sent: o.courier_code || null, company: o.shipping_company_id || null,
     };
 }
 
@@ -168,6 +178,7 @@ type Problem = { level: "block" | "check"; text: string };
 function problemsOf(r: Row, book: AreaBook, refuses?: Partial<Record<ShipmentKind, string>>): Problem[] {
     const p: Problem[] = [];
     if (r.sent) return p;
+    if (r.hasWaybill) p.push({ level: "check", text: `متبعت قبل كده برقم ${r.hasWaybill}، لو نزل في الشيت هيتشحن مرتين` });
     const refused = refuses?.[r.kind];
     if (refused) p.push({ level: "block", text: refused });
     if (!r.gov || !book[r.gov]) p.push({ level: "block", text: "اختار المحافظة" });
@@ -193,8 +204,10 @@ function download(name: string, bytes: Uint8Array) {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessName, orderIds, courier = "telegraph", send = false, onSent, onShip }: {
+export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessName, orderIds, courier = "telegraph", companyId, send = false, onSent, onShip }: {
     open: boolean; onOpenChange: (open: boolean) => void; businessId: string; businessName: string; orderIds: string[]; courier?: SheetCourier;
+    /** The courier's row in the shipping companies, as Settings has it. */
+    companyId?: string;
     /** Send them to the courier by API instead of downloading its sheet. */
     send?: boolean;
     onSent?: () => void;
@@ -228,7 +241,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
             try {
                 let buf: ArrayBuffer | null = null;
                 let areaBook: AreaBook;
-                if (send && courier !== "telegraph") {
+                if (send) {
                     const got = await courierBookAction(businessId, courier);
                     if (got.error) throw new Error(got.error);
                     areaBook = got.book;
@@ -250,7 +263,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                     const read = (extra: string) => supabase.from("orders")
                         .select(`id, status, total_amount, paid_amount, payment_status, notes, order_type${extra}, customer_info, items:order_items(quantity, unmapped_name, variant:variants(title, product:products(id, name, description)))`)
                         .eq("business_id", businessId).in("id", orderIds.slice(i, i + 100));
-                    let { data: part, error: e } = await read(", ref_code, courier_code");
+                    let { data: part, error: e } = await read(", ref_code, courier_code, shipping_company_id");
                     if (e) ({ data: part, error: e } = await read(""));
                     if (e) throw e;
                     data.push(...((part || []) as unknown as OrderData[]));
@@ -259,7 +272,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                 if (gone) return;
                 setTemplate(buf);
                 setBook(areaBook);
-                setRows(orderIds.map(id => byId.get(id)).filter((o): o is OrderData => !!o).map(o => toRow(o, areaBook)).map(r => (send ? { ...r, include: !r.sent } : { ...r, sent: null })));
+                setRows(orderIds.map(id => byId.get(id)).filter((o): o is OrderData => !!o).map(o => toRow(o, areaBook)).map(r => (send ? { ...r, include: !r.sent } : { ...r, sent: null, hasWaybill: r.sent, include: !r.sent })));
             } catch (e) {
                 if (!gone) setError(e instanceof Error ? e.message : "حصلت مشكلة، جرّب تاني.");
             } finally {
@@ -288,7 +301,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
     };
 
     const sendAll = async () => {
-        if (blocked.length || !included.length || courier === "telegraph") return;
+        if (blocked.length || !included.length) return;
         const who = cellText(sender);
         if (!who) { toast.error(`اكتب ${cfg.senderLabel}.`); return; }
         safeLocal.set(senderKey, who);
@@ -313,7 +326,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
         setResults(prev => [...prev.filter(p => !all.some(a => a.orderId === p.orderId)), ...all]);
         const ok = new Map(all.filter(a => a.ok).map(a => [a.orderId, a.waybill!]));
         // Sent ones leave the list; the ones that failed stay in it to be fixed and sent again.
-        setRows(prev => prev.map(r => (ok.has(r.id) ? { ...r, sent: ok.get(r.id)!, include: false } : r)));
+        setRows(prev => prev.map(r => (ok.has(r.id) ? { ...r, sent: ok.get(r.id)!, include: false, company: companyId || r.company } : r)));
         if (failure) toast.error(failure);
         const bad = all.length - ok.size;
         if (bad) toast.error(`${bad} أوردر ماتبعتش، السبب مكتوب جنب كل واحد`);
@@ -321,7 +334,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
     };
 
     const cancelOne = async (r: Row) => {
-        if (courier === "telegraph" || !window.confirm(`نلغي بوليصة ${r.sent} عند ${cfg.name}؟ الأوردر ${r.ref} هيرجع ينفع يتبعت تاني.`)) return;
+        if (!window.confirm(`نلغي بوليصة ${r.sent} عند ${cfg.name}؟ الأوردر ${r.ref} هيرجع ينفع يتبعت تاني.`)) return;
         setCancelling(r.id);
         const res = await courierCancelAction(businessId, courier, r.id).catch(() => ({ ok: false, error: "الموقع ماردش، جرّب تاني." }));
         setCancelling(null);
@@ -379,10 +392,16 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
         <Dialog open={open} onOpenChange={o => { if (!building) onOpenChange(o); }}>
             <DialogContent dir="rtl" className="max-h-[94dvh] w-[calc(100vw-1rem)] max-w-6xl overflow-y-auto p-4 sm:p-6">
                 <DialogHeader className="ps-8 text-start">
-                    <DialogTitle className="flex items-center gap-2">{send ? <><Send className="h-5 w-5 text-emerald-600" />إرسال ل{cfg.name}</> : <><FileSpreadsheet className="h-5 w-5 text-sky-600" />{cfg.title}</>}</DialogTitle>
+                    <DialogTitle className={cn("flex items-center gap-3 rounded-lg px-4 py-3 text-white", cfg.banner)}>
+                        {send ? <Send className="h-6 w-6 shrink-0" /> : <FileSpreadsheet className="h-6 w-6 shrink-0" />}
+                        <span className="flex flex-col gap-1">
+                            <span className="text-sm font-medium leading-tight">{send ? "إرسال مباشر لشركة الشحن" : "شيت لشركة الشحن"}</span>
+                            <span className="text-2xl font-bold leading-tight">{cfg.name}</span>
+                        </span>
+                    </DialogTitle>
                     <DialogDescription>
                         كل أوردر بمحافظته ومنطقته من قايمة {cfg.name}، والمبلغ اللي المندوب هيحصّله (الإجمالي ناقص المدفوع).
-                        {send ? `راجع اللي متعلّم عليه، وبعدها ابعتهم مرة واحدة. ${courier === "kangaroo" ? "رقم البوليصة هو رقم الأوردر." : `كل أوردر بياخد رقم بوليصته من ${cfg.name} على طول.`}` : "راجع اللي متعلّم عليه، والشيت مش هيتحمّل وفيه أوردر ناقصه حاجة."}
+                        {send ? `راجع اللي متعلّم عليه، وبعدها ابعتهم مرة واحدة. ${courier !== "engez" ? "رقم البوليصة هو رقم الأوردر." : `كل أوردر بياخد رقم بوليصته من ${cfg.name} على طول.`}` : "راجع اللي متعلّم عليه، والشيت مش هيتحمّل وفيه أوردر ناقصه حاجة."}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -445,7 +464,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                                             <span className="font-mono text-sm font-bold" dir="ltr">{r.ref}</span>
                                             <span className="font-semibold">{r.name || "—"}</span>
                                             <span className="text-sm text-emerald-800 dark:text-emerald-300">متبعت برقم <bdi className="font-mono font-bold">{r.sent}</bdi></span>
-                                            {cfg.isIts?.(r.sent, r.ref) && (
+                                            {cfg.isIts?.(r.sent, r.ref) && (!companyId || r.company === companyId) && (
                                                 <Button size="sm" variant="ghost" className="ms-auto h-8 gap-1.5 text-red-700 hover:text-red-800" disabled={!!cancelling || building} onClick={() => cancelOne(r)}>
                                                     {cancelling === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <XCircle className="h-3.5 w-3.5" />}الغي البوليصة
                                                 </Button>
@@ -525,13 +544,13 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                         {!send && sizes.length > 1 && <> · هيتقسم على {sizes.length} ملفات ({sizes.join(" + ")})</>}
                     </p>
                     {send ? (
-                        <Button onClick={sendAll} disabled={loading || !!error || building || blocked.length > 0 || included.length === 0} className="min-w-40 gap-2 bg-emerald-600 hover:bg-emerald-700">
+                        <Button onClick={sendAll} disabled={loading || !!error || building || blocked.length > 0 || included.length === 0} className={cn("min-w-40 gap-2 text-white", cfg.button)}>
                             {building ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                             {building ? `بيتبعت… ${progress} من ${included.length}` : blocked.length > 0 ? `كمّل ${blocked.length} أوردر الأول` : `ابعت ${included.length} ل${cfg.name}`}
                         </Button>
-                    ) : <Button onClick={build} disabled={loading || !!error || building || blocked.length > 0 || included.length === 0} className="min-w-40 gap-2">
+                    ) : <Button onClick={build} disabled={loading || !!error || building || blocked.length > 0 || included.length === 0} className={cn("min-w-40 gap-2 text-white", cfg.button)}>
                         {building ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                        {blocked.length > 0 ? `كمّل ${blocked.length} أوردر الأول` : "حمّل الشيت"}
+                        {blocked.length > 0 ? `كمّل ${blocked.length} أوردر الأول` : `حمّل شيت ${cfg.name}`}
                     </Button>}
                 </DialogFooter>
             </DialogContent>

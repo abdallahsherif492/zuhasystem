@@ -31,7 +31,8 @@ import { Input } from "@/components/ui/input";
 import { DateRangePicker } from "@/components/date-range-picker";
 import { subDays, format } from "date-fns";
 
-import { FilterX, Upload, X, ScanLine, Check, Send, FileSpreadsheet } from "lucide-react";
+import { FilterX, Upload, X, ScanLine, Check } from "lucide-react";
+import { CourierMenus } from "@/components/logistics/courier-menus";
 import Papa from "papaparse";
 import { Checkbox } from "@/components/ui/checkbox";
 import { MultiSelect, Option } from "@/components/ui/multi-select";
@@ -129,12 +130,15 @@ function LogisticsContent() {
     // «سحب شيت تليغراف»: the selected orders in Telegraph's upload sheet.
     const [telegraphIds, setTelegraphIds] = useState<string[] | null>(null);
     const [sheetCourier, setSheetCourier] = useState<SheetCourier>("telegraph");
-    // «ابعت لانجز» / «ابعت لكانجارو»: the same review, then the orders go by API.
+    // «ارسال لشركة الشحن»: the same review, then the orders go by API.
+    const telegraphConfig = activeBusiness?.theme_config?.integrations?.shipping?.telegraph;
+    const telegraphEnabled = !!(telegraphConfig?.enabled && telegraphConfig?.username && telegraphConfig?.password);
     const engezConfig = activeBusiness?.theme_config?.integrations?.shipping?.engez;
     const engezEnabled = !!(engezConfig?.enabled && engezConfig?.username && engezConfig?.password);
     const kangarooConfig = activeBusiness?.theme_config?.integrations?.shipping?.kangaroo;
     const kangarooEnabled = !!(kangarooConfig?.enabled && kangarooConfig?.companyId && kangarooConfig?.accessToken);
     const [sheetSend, setSheetSend] = useState(false);
+    const sheetCompanyId: string | undefined = { telegraph: telegraphConfig, engez: engezConfig, kangaroo: kangarooConfig }[sheetCourier]?.shippingCompanyId || undefined;
     const { startAction, completeAction, failAction } = useActionFeedback();
     const searchParams = useSearchParams();
     const router = useRouter();
@@ -702,6 +706,17 @@ function LogisticsContent() {
 
     useBarcodeScanner({ enabled: scannerOn, onScan: handleScan });
 
+    const exportSheet = async () => {
+        if (!activeBusiness) return;
+        // The page's order first, then any selected order the filters now hide.
+        const ids = filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id)
+            .concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id)));
+        setExporting(true);
+        try { const n = await downloadOrdersSheet(activeBusiness.id, ids); toast.success(c(`اتسحب شيت بـ ${n} أوردر`, `Exported ${n} orders`)); }
+        catch (e) { console.error("orders sheet", e); toast.error(c("ماقدرناش نسحب الشيت. جرّب تاني.", "Could not export the sheet.")); }
+        finally { setExporting(false); }
+    };
+
     /** The selected orders in a courier's sheet, or on their way to it by API: the page's order first, then any the filters now hide. */
     const openSheet = (courier: SheetCourier, send: boolean) => {
         setSheetCourier(courier); setSheetSend(send);
@@ -881,46 +896,9 @@ function LogisticsContent() {
                     <div className="flex flex-wrap items-center justify-between gap-2 bg-primary/10 p-2 rounded px-4">
                         <span className="text-sm font-medium text-primary">{selectedOrders.size} {t("Selected")}</span>
                         <div className="flex flex-wrap items-center gap-2">
-                            {turboEnabled && (
-                                <Button size="sm" className="h-8 gap-1.5 bg-orange-500 hover:bg-orange-600" onClick={() => { setTurboIds(Array.from(selectedOrders)); setTurboOpen(true); }}>
-                                    <Send className="h-3.5 w-3.5" />{c("ابعت لتربو", "Send to Turbo")}
-                                </Button>
-                            )}
-                            {engezEnabled && (
-                                <Button size="sm" className="h-8 gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-                                    onClick={() => openSheet("engez", true)}>
-                                    <Send className="h-3.5 w-3.5" />{c("ابعت لانجز", "Send to Engez")}
-                                </Button>
-                            )}
-                            {kangarooEnabled && (
-                                <Button size="sm" className="h-8 gap-1.5 bg-amber-700 hover:bg-amber-800" onClick={() => openSheet("kangaroo", true)}>
-                                    <Send className="h-3.5 w-3.5" />{c("ابعت لكانجارو", "Send to Kangaroo")}
-                                </Button>
-                            )}
-                            <Button size="sm" variant="outline" className="h-8 gap-1.5 border-sky-300 bg-white text-sky-700 hover:bg-sky-50"
-                                onClick={() => openSheet("telegraph", false)}>
-                                <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت تليغراف", "Telegraph sheet")}
-                            </Button>
-                            <Button size="sm" variant="outline" className="h-8 gap-1.5 border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50"
-                                onClick={() => openSheet("engez", false)}>
-                                <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت انجز", "Engez sheet")}
-                            </Button>
-                            <Button size="sm" variant="outline" className="h-8 gap-1.5 border-amber-300 bg-white text-amber-800 hover:bg-amber-50" onClick={() => openSheet("kangaroo", false)}>
-                                <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت كانجارو", "Kangaroo sheet")}
-                            </Button>
-                            <Button size="sm" variant="outline" className="h-8 gap-1.5 bg-white" disabled={exporting}
-                                onClick={async () => {
-                                    if (!activeBusiness) return;
-                                    // The page's order first, then any selected order the filters now hide.
-                                    const ids = filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id)
-                                        .concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id)));
-                                    setExporting(true);
-                                    try { const n = await downloadOrdersSheet(activeBusiness.id, ids); toast.success(c(`اتسحب شيت بـ ${n} أوردر`, `Exported ${n} orders`)); }
-                                    catch (e) { console.error("orders sheet", e); toast.error(c("ماقدرناش نسحب الشيت. جرّب تاني.", "Could not export the sheet.")); }
-                                    finally { setExporting(false); }
-                                }}>
-                                {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileSpreadsheet className="h-3.5 w-3.5" />}{c("سحب شيت", "Export sheet")}
-                            </Button>
+                            <CourierMenus ar={ar} exporting={exporting} onSheet={x => openSheet(x, false)} onExport={exportSheet}
+                                enabled={{ telegraph: telegraphEnabled, engez: engezEnabled, kangaroo: kangarooEnabled, turbo: turboEnabled }}
+                                onSend={x => { if (x === "turbo") { setTurboIds(Array.from(selectedOrders)); setTurboOpen(true); } else openSheet(x, true); }} />
                             {/* Every status the page knows (STATUSES); always empty, so the same status can be picked again for the next selection. */}
                             <Select value="" onValueChange={handleBulkStatusChange}>
                                 <SelectTrigger className="w-[180px] h-8 bg-white">
@@ -1069,8 +1047,8 @@ function LogisticsContent() {
 
             {activeBusiness && (
                 <TelegraphSheetDialog open={!!telegraphIds} onOpenChange={o => { if (!o) setTelegraphIds(null); }}
-                    businessId={activeBusiness.id} businessName={activeBusiness.name} orderIds={telegraphIds ?? EMPTY_IDS} courier={sheetCourier}
-                    send={sheetSend} onSent={() => fetchOrders(true)} onShip={ids => executeStatusUpdate(ids, "Shipped", (sheetCourier === "kangaroo" ? kangarooConfig : engezConfig)?.shippingCompanyId || undefined, undefined, true)} />
+                    businessId={activeBusiness.id} businessName={activeBusiness.name} orderIds={telegraphIds ?? EMPTY_IDS} courier={sheetCourier} companyId={sheetCompanyId}
+                    send={sheetSend} onSent={() => fetchOrders(true)} onShip={ids => executeStatusUpdate(ids, "Shipped", sheetCompanyId, undefined, true)} />
             )}
 
             {turboEnabled && activeBusiness && (

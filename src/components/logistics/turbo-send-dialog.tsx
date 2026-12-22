@@ -90,7 +90,10 @@ export function TurboSendDialog({ open, onOpenChange, businessId, orderIds, onSe
         <Dialog open={open} onOpenChange={o => !sending && onOpenChange(o)}>
             <DialogContent className="max-h-[90vh] max-w-[calc(100%-2rem)] overflow-hidden p-0 sm:max-w-5xl" dir="rtl">
                 <DialogHeader className="border-b p-5 pr-12 text-start">
-                    <DialogTitle className="flex items-center gap-2"><Send className="h-5 w-5 text-orange-500" />إرسال لتربو</DialogTitle>
+                    <DialogTitle className="flex items-center gap-3 rounded-lg bg-orange-600 px-4 py-3 text-white">
+                        <Send className="h-6 w-6 shrink-0" />
+                        <span className="flex flex-col gap-1"><span className="text-sm font-medium leading-tight">إرسال مباشر لشركة الشحن</span><span className="text-2xl font-bold leading-tight">تربو</span></span>
+                    </DialogTitle>
                     <DialogDescription className="text-start">
                         راجع المحافظة والمنطقة لكل أوردر. المنطقة متخمّنة من العنوان، ولو مش موجودة اختارها. المبلغ اللي المندوب هيحصّله هو الإجمالي ناقص العربون.
                     </DialogDescription>

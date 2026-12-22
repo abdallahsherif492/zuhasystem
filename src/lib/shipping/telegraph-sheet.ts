@@ -58,7 +58,7 @@ export function readAreaBook(rows: unknown[][]): AreaBook {
 export function norm(s: unknown): string {
     return String(s ?? "")
         .replace(/[ً-ْـٰ]/g, "")
-        .replace(/[أإآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/ؤ/g, "و").replace(/ئ/g, "ي")
+        .replace(/[أإآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/[ھہ]/g, "ه").replace(/ڤ/g, "ف").replace(/ؤ/g, "و").replace(/ئ/g, "ي")
         .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
         .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 0x06F0))
         .toLowerCase()
@@ -116,7 +116,7 @@ export function telegraphGovernorate(raw: unknown, book: AreaBook): string | nul
  * Names people write that Telegraph's list spells otherwise, or places it files
  * under another name. A match through one of these is always shown for review.
  */
-const ALIASES: { says: string; gov: string; area: string; /** Where a list without `area` files it (Kangaroo). */ or?: string }[] = [
+const ALIASES: { says: string; gov: string; area: string; /** Where a list without `area` files it. */ or?: string; /** Also a street name: only inside its own governorate. */ local?: true }[] = [
     { says: "التجمع", gov: "القاهرة", area: "التجمع الخامس", or: "القاهرة الجديدة" },
     { says: "هليوبوليس", gov: "القاهرة", area: "هليوبليس" },
     { says: "تريومف", gov: "القاهرة", area: "هليوبليس" },
@@ -148,6 +148,31 @@ const ALIASES: { says: string; gov: string; area: string; /** Where a list witho
     { says: "هرم", gov: "الجيزة", area: "الهرم" },
     { says: "دهشور", gov: "الجيزة", area: "6 اكتوبر" },
     { says: "بالم باركس", gov: "الجيزة", area: "6 اكتوبر" },
+    { says: "روكسي", gov: "القاهرة", area: "مصر الجديدة" },
+    { says: "مصر الجديد", gov: "القاهرة", area: "مصر الجديدة" },
+    { says: "ارض الجولف", gov: "القاهرة", area: "مصر الجديدة" },
+    { says: "منشيه البكري", gov: "القاهرة", area: "مصر الجديدة", local: true },
+    { says: "منشيه البكاري", gov: "القاهرة", area: "مصر الجديدة", local: true },
+    { says: "سراي القبه", gov: "القاهرة", area: "حدائق القبة" },
+    { says: "عباس العقاد", gov: "القاهرة", area: "مدينة نصر", local: true },
+    { says: "حي السفارات", gov: "القاهرة", area: "مدينة نصر", local: true },
+    { says: "مدينه النصر", gov: "القاهرة", area: "مدينة نصر", local: true },
+    { says: "روض الفرج", gov: "القاهرة", area: "روض الفرج", or: "شبرا مصر" },
+    { says: "منشاه ناصر", gov: "القاهرة", area: "منشية ناصر" },
+    { says: "الزوايه الحمراء", gov: "القاهرة", area: "الزاوية الحمراء" },
+    { says: "ابمعادي", gov: "القاهرة", area: "المعادي" },
+    { says: "القاهره الحديده", gov: "القاهرة", area: "القاهرة الجديدة" },
+    { says: "البنفسج", gov: "القاهرة", area: "البنفسيج", or: "القاهرة الجديدة", local: true },
+    { says: "النرجس", gov: "القاهرة", area: "النرجس", or: "القاهرة الجديدة", local: true },
+    { says: "مدينه المستقبل", gov: "القاهرة", area: "مدينة المستقبل", or: "المستقبل - الشروق" },
+    { says: "امتداد مايو", gov: "القاهرة", area: "15 مايو" },
+    { says: "مايو الاسكان", gov: "القاهرة", area: "15 مايو" },
+    { says: "عمرانيه", gov: "الجيزة", area: "العمرانية" },
+    { says: "فكتوريا", gov: "الاسكندرية", area: "فيكتوريا" },
+    { says: "الازريطه", gov: "الاسكندرية", area: "الازاريطة" },
+    { says: "جناكليس", gov: "الاسكندرية", area: "جناكليس", or: "جاناكليس" },
+    { says: "شيرا الخميه", gov: "القليوبية", area: "شبرا الخيمة" },
+    { says: "ترعه الشابوري", gov: "القليوبية", area: "شبرا الخيمة" },
     // Addresses typed in English
     { says: "new cairo", gov: "القاهرة", area: "القاهرة الجديدة" },
     { says: "festival city", gov: "القاهرة", area: "القاهرة الجديدة" },
@@ -192,6 +217,25 @@ const STREET_NAMES = new Set(["التحرير", "ناصر", "السلام", "ا�
 export type Certainty = "sure" | "check" | "missing";
 export interface Place { gov: string | null; area: string | null; certainty: Certainty; why?: string }
 
+/**
+ * Whether an area is only the governorate's own name («القاهرة» under القاهرة,
+ * «البحيره - 1»). It says nothing about where the parcel goes, so it is never
+ * filled in by the system (owner, 22 Dec 2026): the area is left empty for a person.
+ * «الغردقة» under Telegraph's «الغردقة» is a real city, not the governorate's name.
+ */
+export function isGovName(gov: string, area: string): boolean {
+    const plain = (s: string) => bare(norm(s).replace(/ \d+$/, ""));
+    const en = normalizeGovernorate(gov);
+    const own = [en && en !== "Red Sea" && en !== "South Sinai" ? gov : null, governorateArabic(en)].filter((x): x is string => !!x).map(plain);
+    return own.includes(plain(area));
+}
+
+/** Governorates named after their main city: «مدينة سوهاج», «مركز قنا» in an address is that city. */
+const CITY_GOVS = new Set(["Kafr Al Sheikh", "Damietta", "Port Said", "Ismailia", "Suez", "Matrouh", "Beni Suef", "Minya", "Fayoum", "Assiut", "Sohag", "Qena", "Luxor", "Aswan"]);
+
+/** The letters of a word that spelling mistakes leave alone («الاسماعليه» = «الاسماعيلية»). */
+const bones = (s: string) => bare(norm(s)).replace(/[اويه ]/g, "");
+
 const has = (hay: string, needle: string) => !!needle && ` ${hay} `.includes(` ${needle} `);
 const bare = (s: string) => s.replace(/^ال/, "");
 
@@ -205,14 +249,19 @@ export function placeOf(rawGov: unknown, address: unknown, book: AreaBook): Plac
     const where = governorateFromAddress(String(address ?? ""));
     const chosenEn = normalizeGovernorate(String(rawGov ?? ""));
     const fromAddress = where.governorate ? telegraphGovernorate(where.governorate, book) : null;
-    if (fromAddress && fromAddress !== chosen && !(chosenEn && where.governorates.includes(chosenEn))) {
+    // «الاسماعليه حي العبور»: the chosen governorate is written there, misspelled.
+    const own = bones(governorateArabic(chosenEn));
+    const saysOwn = own.length >= 4 && norm(address).split(" ").some(w => bones(w) === own);
+    if (fromAddress && fromAddress !== chosen && !saysOwn && !(chosenEn && where.governorates.includes(chosenEn))) {
         const p = placeIn(fromAddress, address, book);
         return { ...p, certainty: p.certainty === "missing" ? "missing" : "check", why: `العميل اختار ${chosen || "محافظة تانية"}، والعنوان في ${fromAddress} («${where.places.join("، ")}»)` };
     }
-    return placeIn(chosen, address, book);
+    return placeIn(chosen, address, book, saysOwn);
 }
 
-function placeIn(gov: string | null, address: unknown, book: AreaBook): Place {
+const isOutskirts = (listed: string, gov: string) => /^اطراف /.test(norm(listed)) && (norm(listed).includes(bare(norm(gov))) || norm(gov) === "القليوبيه");
+
+function placeIn(gov: string | null, address: unknown, book: AreaBook, stay = false): Place {
     const addr = norm(address);
     // The same words without a joined «ب/و/ل» («بطنطا», «بالمعادي»), and
     // multi-word names written as one («كفرالدوار»).
@@ -220,44 +269,53 @@ function placeIn(gov: string | null, address: unknown, book: AreaBook): Place {
         /^(بال|وال)/.test(w) ? `ال${w.slice(3)}` : /^لل/.test(w) && w.length > 4 ? `ال${w.slice(2)}` : w.length > 4 && /^[بو]/.test(w) ? w.slice(1) : w).join(" ");
     const compact = addr.replace(/ /g, "");
     const says = (k: string) => has(addr, k) || has(alt, k) || (k.includes(" ") && k.length >= 7 && compact.includes(k.replace(/ /g, "")));
+    // Only as a street («شارع أبو قير» in Sporting). شارع الهرم and شارع فيصل are the areas themselves.
+    const onlyStreet = (k: string) => {
+        const text = k.length >= 6 ? addr.split(k.replace(/ /g, "")).join(k) : addr;
+        return !/^(الهرم|فيصل)$/.test(k) && has(text, k) && !has(` ${text} `.replace(new RegExp(` (شارع|ش|طريق) ${k}(?= )`, "g"), " "), k);
+    };
     // The address names a governorate («... الجيزة», «اسكندرية ...»).
     const names = (g: string | null) => !!g && (says(norm(g)) || says(bare(norm(g))));
 
-    const found: { gov: string; area: string; len: number; alias: boolean; street: boolean }[] = [];
+    const found: { gov: string; area: string; len: number; alias: boolean; street: boolean; local?: boolean }[] = [];
     for (const [g, areas] of Object.entries(book)) {
         for (const a of areas) {
+            if (isGovName(g, a)) continue;
             const k = norm(a);
-            if (k.length >= 3 && says(k)) found.push({ gov: g, area: a, len: k.length, alias: false, street: STREET_NAMES.has(k) });
+            if (k.length >= 3 && says(k)) found.push({ gov: g, area: a, len: k.length, alias: false, street: STREET_NAMES.has(k) || onlyStreet(k) });
         }
     }
     for (const x of ALIASES) {
         const k = norm(x.says);
-        const area = says(k) && ((book[x.gov]?.includes(x.area) && x.area) || (x.or && book[x.gov]?.includes(x.or) && x.or));
-        if (area) found.push({ gov: x.gov, area, len: k.length, alias: true, street: false });
+        if (!says(k)) continue;
+        // Spelled as this list spells it, in the governorate or its outskirts (Engez files أكتوبر there).
+        const at = Object.keys(book).filter(g => norm(g) === norm(x.gov) || isOutskirts(g, x.gov));
+        for (const want of [x.area, x.or]) {
+            const hit = want && at.map(g => ({ g, area: book[g].find(a => norm(a) === norm(want)) })).find(h => h.area);
+            if (hit) { found.push({ gov: hit.g, area: hit.area!, len: k.length, alias: true, street: false, local: x.local }); break; }
+        }
     }
-    const best = (list: typeof found) => {
-        if (!list.length) return null;
+    const best = (all: typeof found) => {
+        if (!all.length) return null;
+        // A place before a street's name.
+        const list = all.some(f => !f.street) ? all.filter(f => !f.street) : all;
         // The longest name wins: «شبرا الخيمة» over «شبرا», «دمياط الجديدة» over «دمياط».
         const top = Math.max(...list.map(f => f.len));
         const tops = list.filter(f => f.len === top);
         return { pick: tops[0], ambiguous: new Set(tops.map(f => `${f.gov}|${f.area}`)).size > 1 };
     };
 
-    // The governorate's own name as an area («الجيزة») only when nothing more
-    // precise is there («الدقي، الجيزة» is الدقي). A list that files the
-    // outskirts apart (Engez: «أطراف القاهرة والجيزة» for التجمع, أكتوبر, زايد…)
-    // counts them as the customer's own governorate.
-    const near = (g: string) => g === gov || (!!gov && /^اطراف /.test(norm(g)) && norm(g).includes(bare(norm(gov))));
-    const inGov = found.filter(f => near(f.gov));
-    const precise = inGov.filter(f => norm(f.area) !== norm(f.gov));
-    const same = best(precise.length ? precise : inGov);
+    // A list that files the outskirts apart (Engez: «أطراف القاهرة والجيزة» for
+    // التجمع, أكتوبر, زايد, العبور…) counts them as the customer's own governorate.
+    const near = (g: string) => g === gov || (!!gov && isOutskirts(g, gov));
+    const same = best(found.filter(f => near(f.gov)));
 
     // Another governorate, only on strong evidence: the address names it, or a
     // place that cannot be a street name («الشيخ زايد», «6 أكتوبر»); never a
     // bare street name («شارع التحرير» in Qena), and never when the address
     // names the customer's own governorate and not that one.
     const strong = (f: typeof found[number]) => !f.street && (names(f.gov) || f.alias || (f.area.includes(" ") && f.len >= 7));
-    const elsewhere = best(found.filter(f => !near(f.gov) && strong(f) && !(names(gov) && !names(f.gov))));
+    const elsewhere = stay ? null : best(found.filter(f => !near(f.gov) && !f.local && strong(f) && !(names(gov) && !names(f.gov))));
     const moved = (f: typeof found[number]) => ({ gov: f.gov, area: f.area, certainty: "check" as const,
         why: gov ? `العميل اختار ${gov}، والعنوان فيه «${f.area}»` : "المحافظة اتحددت من العنوان" });
 
@@ -271,10 +329,14 @@ function placeIn(gov: string | null, address: unknown, book: AreaBook): Place {
     }
     if (elsewhere && !elsewhere.ambiguous) return moved(elsewhere.pick);
     if (gov) {
-        // Nothing in the address: the governorate's own city, when the list has it.
-        const capital = book[gov].find(a => norm(a) === norm(gov) || bare(norm(a)) === bare(norm(gov)));
-        if (capital) return { gov, area: capital, certainty: "check", why: "مالقيتش المنطقة في العنوان، فاخترت مدينة المحافظة" };
-        return { gov, area: null, certainty: "missing", why: "اختار المنطقة" };
+        // The city a governorate is named after, only when the address says it is the city («مدينة سوهاج», «مركز قنا»).
+        const en = normalizeGovernorate(gov);
+        const city = en && CITY_GOVS.has(en) ? book[gov].find(a => isGovName(gov, a)) : undefined;
+        if (city) {
+            const name = bare(norm(governorateArabic(en)));
+            if (new RegExp(`(^| )(مدينه|مركز|بندر|مرسي) (ال)?${name}( |$)`).test(addr)) return { gov, area: city, certainty: "check", why: `العنوان مكتوب فيه مدينة أو مركز ${city.trim()}` };
+        }
+        return { gov, area: null, certainty: "missing", why: "المنطقة مش واضحة في العنوان، اختارها" };
     }
     return { gov: null, area: null, certainty: "missing", why: "اختار المحافظة والمنطقة" };
 }
