@@ -39,16 +39,15 @@ export default function ProductsPage() {
             const vs = (p.variants || []).filter(v => v.archived !== true);
             const prices = vs.map(v => Number(v.sale_price) || 0);
             const costs = vs.map(v => Number(v.cost_price) || 0);
-            const tracked = vs.filter(v => v.track_inventory);
-            const stock = tracked.reduce((s, v) => s + (Number(v.stock_qty) || 0), 0);
+            const stock = vs.reduce((s, v) => s + (Number(v.stock_qty) || 0), 0);
             const margins = vs.map(v => margin(Number(v.sale_price) || 0, Number(v.cost_price) || 0)).filter((m): m is number => m !== null);
             return {
-                p, vs, stock, tracked: tracked.length > 0,
+                p, vs, stock,
                 minPrice: prices.length ? Math.min(...prices) : 0, maxPrice: prices.length ? Math.max(...prices) : 0,
                 avgCost: costs.length ? costs.reduce((s, c) => s + c, 0) / costs.length : 0,
                 margin: margins.length ? Math.round(margins.reduce((s, m) => s + m, 0) / margins.length) : null,
-                out: tracked.length > 0 && tracked.some(v => (Number(v.stock_qty) || 0) <= 0),
-                low: tracked.some(v => (Number(v.stock_qty) || 0) > 0 && (Number(v.stock_qty) || 0) <= LOW),
+                out: vs.some(v => (Number(v.stock_qty) || 0) <= 0),
+                low: vs.some(v => (Number(v.stock_qty) || 0) > 0 && (Number(v.stock_qty) || 0) <= LOW),
                 noCost: vs.some(v => !(Number(v.cost_price) > 0)),
             };
         });
@@ -141,10 +140,10 @@ export default function ProductsPage() {
                                         <div className="mt-1 flex flex-wrap gap-1">
                                             {r.vs.slice(0, 6).map(v => (
                                                 <span key={v.id} className={cn("rounded-md border px-1.5 py-0.5 text-[11px]",
-                                                    v.track_inventory && (Number(v.stock_qty) || 0) <= 0 ? "border-rose-200 text-rose-700 dark:border-rose-900 dark:text-rose-400" : "text-muted-foreground")}>
+                                                    (Number(v.stock_qty) || 0) <= 0 ? "border-rose-200 text-rose-700 dark:border-rose-900 dark:text-rose-400" : "text-muted-foreground")}>
                                                     {v.title !== "Default" && <>{v.title} · </>}
                                                     <span className="font-mono" dir="ltr">{v.sku || "بدون كود"}</span>
-                                                    {v.track_inventory && <> · {v.stock_qty}</>}
+                                                    <> · {v.stock_qty}</>
                                                 </span>
                                             ))}
                                             {r.vs.length > 6 && <span className="text-[11px] text-muted-foreground">+{r.vs.length - 6}</span>}
@@ -157,12 +156,8 @@ export default function ProductsPage() {
                                         </p>
                                     </div>
                                     <div className="w-20 shrink-0 text-end">
-                                        {r.tracked ? (
-                                            <>
-                                                <p className={cn("text-sm font-semibold tabular-nums", r.stock <= 0 ? "text-rose-700 dark:text-rose-400" : r.out || r.low ? "text-amber-700 dark:text-amber-400" : "")}>{r.stock}</p>
-                                                <p className="text-[11px] text-muted-foreground">{r.stock > 0 && r.out ? "اختيار خلص" : "في المخزن"}</p>
-                                            </>
-                                        ) : <p className="text-[11px] text-muted-foreground">مش متتبّع</p>}
+                                        <p className={cn("text-sm font-semibold tabular-nums", r.stock <= 0 ? "text-rose-700 dark:text-rose-400" : r.out || r.low ? "text-amber-700 dark:text-amber-400" : "")}>{r.stock}</p>
+                                        <p className="text-[11px] text-muted-foreground">{r.stock > 0 && r.out ? "اختيار خلص" : "في المخزن"}</p>
                                     </div>
                                     <ChevronLeft className="h-4 w-4 shrink-0 text-muted-foreground" />
                                 </Link>

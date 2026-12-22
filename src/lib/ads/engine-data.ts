@@ -60,19 +60,19 @@ async function loadInsights(businessId: string, from: string, to: string): Promi
 export async function loadEngineData(businessId: string, from: string, to: string): Promise<EngineData> {
     let missingMigration = false;
     const [prods, links, rawOrders] = await Promise.all([
-        fetchAll<{ id: string; name: string; variants: { sku: string | null; sale_price: number | null; cost_price: number | null; stock_qty: number | null; track_inventory: boolean | null }[] }>((f, t) =>
-            supabase.from("products").select("id, name, variants(sku, sale_price, cost_price, stock_qty, track_inventory)").eq("business_id", businessId).range(f, t)),
+        fetchAll<{ id: string; name: string; variants: { sku: string | null; sale_price: number | null; cost_price: number | null; stock_qty: number | null }[] }>((f, t) =>
+            supabase.from("products").select("id, name, variants(sku, sale_price, cost_price, stock_qty)").eq("business_id", businessId).range(f, t)),
         supabase.from("ad_product_links").select("ad_key, product_id").eq("business_id", businessId),
         loadOrders(businessId, from, to),
     ]);
 
     const products: EngineProduct[] = prods.map(p => {
         const vs = p.variants || [];
-        const tracked = vs.filter(v => v.track_inventory !== false && v.stock_qty !== null);
+        const counted = vs.filter(v => v.stock_qty !== null);
         const avg = (xs: (number | null)[]) => { const ok = xs.map(Number).filter(n => Number.isFinite(n) && n > 0); return ok.length ? ok.reduce((a, b) => a + b, 0) / ok.length : null; };
         return {
             id: p.id, name: p.name, skus: vs.map(v => v.sku || "").filter(Boolean),
-            stock: tracked.length ? tracked.reduce((s, v) => s + Math.max(0, Number(v.stock_qty) || 0), 0) : null,
+            stock: counted.length ? counted.reduce((s, v) => s + Math.max(0, Number(v.stock_qty) || 0), 0) : null,
             price: avg(vs.map(v => v.sale_price)), cost: avg(vs.map(v => v.cost_price)),
         };
     });

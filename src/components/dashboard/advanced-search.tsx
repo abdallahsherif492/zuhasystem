@@ -419,7 +419,7 @@ export function AdvancedSearch() {
                         <td className="p-3 font-mono">{v.sku || 'N/A'}</td>
                         <td className="p-3 font-bold">{formatCurrency(v.sale_price)}</td>
                         <td className="p-3 text-muted-foreground">{formatCurrency(v.cost_price)}</td>
-                        <td className="p-3 font-semibold">{v.track_inventory ? v.stock_qty : 'N/A'}</td>
+                        <td className="p-3 font-semibold">{v.stock_qty}</td>
                       </tr>
                     ))}
                   </tbody>

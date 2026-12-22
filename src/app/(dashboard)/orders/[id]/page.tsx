@@ -6,7 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { formatCurrency } from "@/lib/utils";
 import { depositDue } from "@/lib/accounting/order-deposits";
-import { STOCK_OUT_STATUSES } from "@/lib/inventory";
+import { STOCK_OUT_STATUSES, validateStock } from "@/lib/inventory";
 import { BundlePicker, BundleTag } from "@/components/bundles/bundle-picker";
 import { bundleLabel, bundleVariantIndex, expandBundle, loadBundles, type Bundle, type BundleVariant } from "@/lib/bundles";
 import { syncStatusToEasyOrders } from "@/lib/easyorders";
@@ -337,41 +337,31 @@ export default function OrderDetailsPage() {
             const newTotalCost = editItems.reduce((acc, i) => acc + (i.cost_price * i.quantity), 0);
             const newTotal = Math.max(0, newSubtotal + editForm.shippingCost - editForm.discount);
 
-            // 2. Oversell guard only — the DATABASE now owns stock movement.
-            //    Triggers on orders.status and order_items apply every deduction
-            //    and restock (see the inventory ledger migration), so this block
-            //    must not mutate stock. It only blocks selling more of a tracked
-            //    variant than is on hand, at the moment goods leave the shelf.
+            // 2. Oversell guard only — the DATABASE owns stock movement (see the
+            //    inventory ledger migration), so nothing here mutates stock.
+            //    It refuses pieces ADDED to a manual order when the product's
+            //    switch is on and the shelf is short, as the new-order form
+            //    does. The store's own orders and status changes pass.
             const originalItems = order.items;
-            const wasOut = STOCK_OUT_STATUSES.includes((order.status || "").toLowerCase().trim());
-            const willBeOut = STOCK_OUT_STATUSES.includes((editForm.status || "").toLowerCase().trim());
-
-            if (willBeOut) {
-                const variantIds = [...new Set(editItems.map(i => i.variantId))];
-                const { data: freshVariants } = await supabase
-                    .from('variants')
-                    .select('id, stock_qty, track_inventory')
-                    .eq('business_id', activeBusiness!.id)
-                    .in('id', variantIds);
-
-                // Units already out (only if the order was already in a deducted
-                // state); the DB will move just the increase over these.
-                const alreadyOut = new Map<string, number>();
-                if (wasOut) {
-                    (originalItems || []).forEach((i: any) =>
-                        alreadyOut.set(i.variant_id, (alreadyOut.get(i.variant_id) || 0) + i.quantity));
-                }
-                const wantMap = new Map<string, number>();
-                editItems.forEach((i: any) =>
-                    wantMap.set(i.variantId, (wantMap.get(i.variantId) || 0) + i.quantity));
-
-                for (const [vid, want] of Array.from(wantMap.entries())) {
-                    const vInfo = freshVariants?.find(v => v.id === vid);
-                    if (!vInfo?.track_inventory) continue;
-                    const needed = want - (alreadyOut.get(vid) || 0);
-                    if (needed > 0 && (vInfo.stock_qty || 0) < needed) {
-                        throw new Error(`مخزون غير كافٍ. المتاح ${vInfo.stock_qty || 0}، والمطلوب خصمه ${needed}.`);
-                    }
+            const isStoreOrder = !!(order.easyorders_id || order.shopify_id);
+            if (!isStoreOrder) {
+                const wasOut = STOCK_OUT_STATUSES.includes((order.status || "").toLowerCase().trim());
+                const had = new Map<string, number>();
+                (originalItems || []).forEach((i: any) => had.set(i.variant_id, (had.get(i.variant_id) || 0) + i.quantity));
+                const want = new Map<string, number>();
+                editItems.forEach((i: any) => want.set(i.variantId, (want.get(i.variantId) || 0) + i.quantity));
+                const more = [...want].filter(([vid, qty]) => vid && qty > 0 && qty > (had.get(vid) || 0)).map(([vid]) => vid);
+                if (more.length) {
+                    const { data: fresh } = await supabase.from("variants").select("id, stock_qty, track_inventory")
+                        .eq("business_id", activeBusiness!.id).in("id", more);
+                    await validateStock((fresh || []).map(v => ({
+                        variant_id: v.id,
+                        name: editItems.find((i: any) => i.variantId === v.id)?.productName,
+                        // Already off the shelf for this order: only what is new has to be there.
+                        qty: (want.get(v.id) || 0) - (wasOut ? Math.max(0, had.get(v.id) || 0) : 0),
+                        track_inventory: !!v.track_inventory,
+                        current_stock: Number(v.stock_qty) || 0,
+                    })));
                 }
             }
 

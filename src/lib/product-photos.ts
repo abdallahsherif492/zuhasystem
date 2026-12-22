@@ -1,3 +1,4 @@
+import { activeLast } from "@/lib/products";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 /**
@@ -59,10 +60,10 @@ export async function syncProductPhotos(businessId: string, opts: { overwrite?: 
     if (!key) throw new Error("مفتاح ايزي اوردرز مش متسجل في إعدادات الربط.");
 
     // Our variants by SKU → their product, and which products already have a photo.
-    const { data: variants } = await db.from("variants").select("sku, product_id, products!inner(business_id, image_url)")
+    const { data: variants } = await db.from("variants").select("sku, product_id, archived, products!inner(business_id, image_url, archived)")
         .eq("products.business_id", businessId);
     const bySku = new Map<string, { product_id: string; has: boolean }>();
-    for (const v of (variants || []) as unknown as { sku: string | null; product_id: string; products: { image_url: string | null } }[]) {
+    for (const v of activeLast((variants || []) as unknown as { sku: string | null; product_id: string; archived: boolean | null; products: { image_url: string | null; archived: boolean | null } }[])) {
         if (v.sku) bySku.set(norm(v.sku), { product_id: v.product_id, has: !!v.products?.image_url });
     }
 

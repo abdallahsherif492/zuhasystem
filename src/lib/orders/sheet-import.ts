@@ -70,6 +70,9 @@ export interface CatalogVariant {
     sku: string | null;
     sale_price: number | null;
     cost_price: number | null;
+    stock_qty?: number | null;
+    /** Refuse a manual order for more than is in stock. */
+    track_inventory?: boolean | null;
     product_name: string;
     /** The product's short Arabic name (first line of its description), matched as well as the name. */
     arabic_name?: string | null;
@@ -274,6 +277,10 @@ export function parseOrderSheet(rows: unknown[][], catalog: CatalogVariant[], de
         });
     });
 
+    // These go in like orders typed by hand, so the same rule: a product whose
+    // switch is on is refused past what is in stock, counted down the sheet.
+    const byId = new Map(catalog.map(v => [v.id, v]));
+    const taken = new Map<string, number>();
     const orders = [...groups.values()].map(o => {
         o.subtotal = o.lines.reduce((a, l) => a + l.price * l.quantity, 0);
         o.total = o.subtotal + o.shipping;
@@ -281,6 +288,15 @@ export function parseOrderSheet(rows: unknown[][], catalog: CatalogVariant[], de
         // Row-level product errors already say why there are no lines.
         if (!o.lines.length && !o.errors.some(e => e.startsWith("صف "))) o.errors.push("مفيش منتجات في الأوردر");
         if (o.paid > o.total) o.errors.push(`المدفوع مقدماً (${o.paid}) أكبر من إجمالي الأوردر (${o.total})`);
+        const asked = new Map<string, number>();
+        for (const l of o.lines) asked.set(l.variantId, (asked.get(l.variantId) || 0) + l.quantity);
+        for (const [id, qty] of asked) {
+            const v = byId.get(id);
+            if (!v?.track_inventory) continue;
+            const left = (Number(v.stock_qty) || 0) - (taken.get(id) || 0);
+            if (left < qty) o.errors.push(`مفيش مخزون كفاية من ${o.lines.find(l => l.variantId === id)!.label}: المتاح ${Math.max(0, left)}، والمطلوب ${qty}`);
+        }
+        if (!o.errors.length) for (const [id, qty] of asked) taken.set(id, (taken.get(id) || 0) + qty);
         return o;
     });
     if (!orders.length) sheetErrors.push("الشيت مفيهوش أوردرات.");

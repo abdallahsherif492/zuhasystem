@@ -142,7 +142,7 @@ export async function pickProducts(businessId: string, productIds: string[], cou
     const cands: Cand[] = [];
     for (const p of (products || []) as unknown as ProductRow[]) {
         if (p.archived || productIds.includes(p.id)) continue;
-        const v = (p.variants || []).filter(x => !x.archived && x.track_inventory && Number(x.stock_qty) > 0 && Number(x.sale_price) > 0)
+        const v = (p.variants || []).filter(x => !x.archived && Number(x.stock_qty) > 0 && Number(x.sale_price) > 0)
             .sort((a, b) => Number(b.stock_qty) - Number(a.stock_qty))[0];
         if (!v) continue;
         const t = together.get(p.id) || 0;

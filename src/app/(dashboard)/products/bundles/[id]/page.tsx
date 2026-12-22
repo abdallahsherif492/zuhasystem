@@ -238,8 +238,8 @@ export default function BundleEditorPage() {
                 const price = lines.reduce((s, i) => s + i.price * i.quantity, 0);
                 const list = lines.reduce((s, i) => s + (Number(i.product?.sale_price) || 0) * i.quantity, 0);
                 const cost = lines.reduce((s, i) => s + (Number(i.product?.cost_price) || 0) * i.quantity, 0);
-                const tracked = lines.filter(i => i.product?.track_inventory);
-                const canMake = tracked.length ? Math.max(0, Math.min(...tracked.map(i => Math.floor((Number(i.product?.stock_qty) || 0) / i.quantity)))) : null;
+                const known = lines.filter(i => i.product);
+                const canMake = known.length ? Math.max(0, Math.min(...known.map(i => Math.floor((Number(i.product?.stock_qty) || 0) / i.quantity)))) : null;
                 const issues = triedSave ? problems.perVariant.get(v.key) : undefined;
                 return (
                     <Card key={v.key} className={cn(issues?.length && "border-destructive/60")}>
@@ -323,7 +323,7 @@ export default function BundleEditorPage() {
                                         <dt className="text-xs text-muted-foreground">التكلفة والربح</dt>
                                         <dd className={cn("tabular-nums", price - cost < 0 && "text-destructive")}>{formatCurrency(cost)} · ربح {formatCurrency(price - cost)}</dd>
                                     </div>
-                                    <div><dt className="text-xs text-muted-foreground">يكفي من المخزون</dt><dd className="tabular-nums">{canMake === null ? "مش متتبع" : `${canMake} باندل`}</dd></div>
+                                    <div><dt className="text-xs text-muted-foreground">يكفي من المخزون</dt><dd className="tabular-nums">{canMake === null ? "—" : `${canMake} باندل`}</dd></div>
                                 </dl>
                             )}
 

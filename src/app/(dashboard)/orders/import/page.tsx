@@ -55,13 +55,14 @@ export default function ImportOrdersPage() {
         let cancelled = false;
         supabase
             .from("variants")
-            .select("id, title, sku, sale_price, cost_price, products!inner(name, description, business_id)")
+            .select("id, title, sku, sale_price, cost_price, stock_qty, track_inventory, products!inner(name, description, business_id, archived)")
             .eq("products.business_id", activeBusiness.id)
+            .not("archived", "is", true).not("products.archived", "is", true)
             .then(({ data }) => {
                 if (cancelled) return;
-                type Row = { id: string; title: string | null; sku: string | null; sale_price: number | null; cost_price: number | null; products: { name?: string; description?: string | null } | null };
+                type Row = { id: string; title: string | null; sku: string | null; sale_price: number | null; cost_price: number | null; stock_qty: number | null; track_inventory: boolean | null; products: { name?: string; description?: string | null } | null };
                 setCatalog(((data || []) as unknown as Row[]).map(v => ({
-                    id: v.id, title: v.title, sku: v.sku, sale_price: v.sale_price, cost_price: v.cost_price,
+                    id: v.id, title: v.title, sku: v.sku, sale_price: v.sale_price, cost_price: v.cost_price, stock_qty: v.stock_qty, track_inventory: v.track_inventory,
                     product_name: v.products?.name || "",
                     arabic_name: arabicProductLabel(v.products?.description),
                 })));

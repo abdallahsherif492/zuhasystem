@@ -17,6 +17,7 @@ export interface VariantRow {
     sku: string | null;
     sale_price: number;
     cost_price: number;
+    /** Only refuses a manual order when stock_qty is short; stock is counted and editable either way. */
     track_inventory: boolean;
     stock_qty: number;
     archived?: boolean;
@@ -37,6 +38,18 @@ export function activeCatalog<T extends { archived?: boolean; variants?: { archi
         .filter(p => p.archived !== true)
         .map(p => (p.variants ? { ...p, variants: p.variants.filter(v => v.archived !== true) } : p))
         .filter(p => !p.variants || p.variants.length > 0);
+}
+
+/**
+ * For maps by SKU (later rows win): archived ones first, so a store order is
+ * written on the product in use when an archived one has the same SKU.
+ */
+export function activeLast<T extends { archived?: boolean | null; products?: unknown }>(variants: T[]): T[] {
+    const off = (v: T) => {
+        const p = (Array.isArray(v.products) ? v.products[0] : v.products) as { archived?: boolean | null } | null | undefined;
+        return v.archived === true || p?.archived === true;
+    };
+    return [...variants.filter(off), ...variants.filter(v => !off(v))];
 }
 
 export const isMissingRpc = (e: { code?: string; message?: string } | null | undefined, name: string) =>

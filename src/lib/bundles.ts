@@ -109,14 +109,11 @@ export const bundleCost = (v: Pick<BundleVariant, "items">) =>
 export const bundleListPrice = (v: Pick<BundleVariant, "items">) =>
     v.items.reduce((s, i) => s + (Number(i.variant?.sale_price) || 0) * i.quantity, 0);
 
-/**
- * How many whole bundles the shelf can make. null when none of its products
- * is stock-tracked.
- */
+/** How many whole bundles the shelf can make. null when it has no products. */
 export function bundleStock(v: Pick<BundleVariant, "items">): number | null {
     let min: number | null = null;
     for (const i of v.items) {
-        if (!i.variant?.track_inventory) continue;
+        if (!i.variant) continue;
         const can = Math.floor((Number(i.variant.stock_qty) || 0) / i.quantity);
         min = min === null ? can : Math.min(min, can);
     }

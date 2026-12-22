@@ -1,3 +1,4 @@
+import { activeLast } from "@/lib/products";
 import { firstWorkingImage, productPhotoCandidates } from "@/lib/product-photos";
 import { processOutbox } from "@/lib/whatsapp/outbox";
 import { NextResponse } from 'next/server';
@@ -304,7 +305,7 @@ export async function POST(request: Request) {
         // We need to fetch all variants to match SKUs
         const { data: allVariants } = await supabase
             .from('variants')
-            .select('id, sku, sale_price, cost_price, title, product_id')
+            .select('id, sku, sale_price, cost_price, title, product_id, archived, products(archived)')
             .eq('business_id', businessId);
 
         // Helper to normalize strings for better matching
@@ -332,7 +333,7 @@ export async function POST(request: Request) {
 
         const variantsMap = new Map();
         if (allVariants) {
-            allVariants.forEach(v => {
+            activeLast(allVariants).forEach(v => {
                 if (v.sku) variantsMap.set(normalizeStr(v.sku), v);
             });
         }

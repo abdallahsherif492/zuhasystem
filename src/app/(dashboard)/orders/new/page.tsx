@@ -285,7 +285,7 @@ export default function NewOrderPage() {
         }
 
         if (activeVariant.track_inventory && activeVariant.stock_qty < finalQuantity && finalQuantity > 0) {
-            alert(`Insufficient stock. Available: ${activeVariant.stock_qty}`);
+            alert(`مفيش مخزون كفاية من ${activeProduct.name}. المتاح ${activeVariant.stock_qty}.`);
             return;
         }
 
@@ -298,7 +298,7 @@ export default function NewOrderPage() {
             const newQuantity = newCart[existingItemIndex].quantity + finalQuantity;
 
             if (activeVariant.track_inventory && activeVariant.stock_qty < newQuantity && newQuantity > 0) {
-                alert(`Insufficient stock. Available: ${activeVariant.stock_qty}`);
+                alert(`مفيش مخزون كفاية من ${activeProduct.name}. المتاح ${activeVariant.stock_qty}.`);
                 return;
             }
             newCart[existingItemIndex].quantity = newQuantity;
@@ -429,6 +429,7 @@ export default function NewOrderPage() {
                     const v = latestVariants.find(lv => lv.id === item.variantId);
                     return {
                         variant_id: item.variantId,
+                        name: item.variantTitle && item.variantTitle !== "Default" ? `${item.productName} (${item.variantTitle})` : item.productName,
                         qty: item.quantity,
                         track_inventory: v?.track_inventory ?? false,
                         current_stock: v?.stock_qty ?? 0
@@ -825,7 +826,7 @@ export default function NewOrderPage() {
                                         {activeProduct?.variants.map((v) => (
                                             <SelectItem key={v.id} value={v.id}>
                                                 {v.title} - {formatCurrency(v.sale_price)}
-                                                {v.track_inventory ? ` (${v.stock_qty})` : ''}
+                                                {` (${v.stock_qty})`}
                                             </SelectItem>
                                         ))}
                                     </SelectContent>

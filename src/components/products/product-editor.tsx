@@ -365,9 +365,9 @@ function VariantCard({ v, index, hasOptions, productName, tried, onChange, onRem
                 <div className="flex items-center gap-3">
                     <label className="flex items-center gap-2 text-xs">
                         <Switch checked={v.track_inventory} onCheckedChange={c => onChange({ track_inventory: c })} />
-                        تتبّع المخزون
+                        امنع الأوردر اليدوي لو خلص
                     </label>
-                    {v.track_inventory && (v.id ? (
+                    {v.id ? (
                         <Link href={`/inventory?q=${encodeURIComponent(v.sku || productName)}`} className="text-xs text-primary underline-offset-4 hover:underline">
                             في المخزن {v.current_stock} · عدّله من المخزون
                         </Link>
@@ -376,7 +376,7 @@ function VariantCard({ v, index, hasOptions, productName, tried, onChange, onRem
                             رصيد أول المدة
                             <Input type="number" min={0} value={v.stock_qty} onChange={e => onChange({ stock_qty: e.target.value })} placeholder="0" className="h-8 w-20" />
                         </span>
-                    ))}
+                    )}
                 </div>
             </div>
         </div>
@@ -403,7 +403,7 @@ async function legacySave(businessId: string, p: Payload, original: ProductRow |
     const skus = p.variants.map(v => v.sku).filter((x): x is string => !!x);
     if (skus.length) {
         const { data: taken } = await supabase.from("variants").select("id, sku, product_id, products(name)")
-            .eq("business_id", businessId).in("sku", skus);
+            .eq("business_id", businessId).not("archived", "is", true).in("sku", skus);
         const clash = (taken || []).find(t => t.product_id !== p.id && !p.variants.some(v => v.id && v.id === t.id));
         if (clash) fail(`الكود ${clash.sku} مستخدم للمنتج «${(clash.products as { name?: string } | null)?.name || "تاني"}».`);
     }
@@ -426,7 +426,7 @@ async function legacySave(businessId: string, p: Payload, original: ProductRow |
                 const { error } = await supabase.from("variants").update(row).eq("business_id", businessId).eq("id", v.id);
                 if (error) throw error;
             } else {
-                const stock = v.track_inventory ? Math.max(0, v.stock_qty || 0) : 0;
+                const stock = Math.max(0, v.stock_qty || 0);
                 const { data, error } = await supabase.from("variants")
                     .insert({ ...row, business_id: businessId, product_id: id, stock_qty: stock }).select("id").single();
                 if (error) throw error;

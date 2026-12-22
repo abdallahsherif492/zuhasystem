@@ -50,7 +50,7 @@ export function ProductVariantPicker({ catalog, onPick, label = "ضيف منتج
                                         </div>
                                         <div className="ms-2 shrink-0 text-end">
                                             <div className="text-xs font-semibold">{formatCurrency(v.sale_price)}</div>
-                                            {v.track_inventory && (
+                                            {(
                                                 <div className={cn("text-[10px]", (v.stock_qty ?? 0) <= 0 ? "font-bold text-red-600" : "text-muted-foreground")}>
                                                     {(v.stock_qty ?? 0) <= 0 ? "خلصان" : `${v.stock_qty} في المخزن`}
                                                 </div>

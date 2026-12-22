@@ -249,7 +249,7 @@ export function StoreOrderEditor<O extends EditableOrder>({ order, businessId, p
                                                 <CommandGroup key={p.id} heading={p.name}>
                                                     {(p.variants || []).map((v: any) => {
                                                         const isPicked = selectedVariantForAdd === v.id;
-                                                        const outOfStock = v.track_inventory && (v.stock_qty ?? 0) <= 0;
+                                                        const outOfStock = (v.stock_qty ?? 0) <= 0;
                                                         return (
                                                             <CommandItem
                                                                 key={v.id}
@@ -266,7 +266,7 @@ export function StoreOrderEditor<O extends EditableOrder>({ order, businessId, p
                                                                 </div>
                                                                 <div className="text-end shrink-0 ms-2">
                                                                     <div className="text-xs font-semibold">{formatCurrency(v.sale_price)}</div>
-                                                                    {v.track_inventory && (
+                                                                    {(
                                                                         <div className={cn("text-[10px]", outOfStock ? "text-red-600 font-bold" : "text-muted-foreground")}>
                                                                             {outOfStock ? t("Out of stock") : `${v.stock_qty} ${t("in stock")}`}
                                                                         </div>

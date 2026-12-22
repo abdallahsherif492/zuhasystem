@@ -94,25 +94,24 @@ function InventoryContent() {
 
     const view = useMemo(() => {
         const rows = items?.rows || [];
-        const tracked = rows.filter(r => r.track_inventory);
         const kpi = {
-            value: tracked.reduce((s, r) => s + Math.max(0, Number(r.stock_qty) || 0) * (Number(r.cost_price) || 0), 0),
-            units: tracked.reduce((s, r) => s + Math.max(0, Number(r.stock_qty) || 0), 0),
-            low: tracked.filter(r => r.stock_qty > 0 && r.stock_qty <= LOW).length,
-            out: tracked.filter(r => r.stock_qty <= 0).length,
-            untracked: rows.length - tracked.length,
+            value: rows.reduce((s, r) => s + Math.max(0, Number(r.stock_qty) || 0) * (Number(r.cost_price) || 0), 0),
+            units: rows.reduce((s, r) => s + Math.max(0, Number(r.stock_qty) || 0), 0),
+            low: rows.filter(r => r.stock_qty > 0 && r.stock_qty <= LOW).length,
+            out: rows.filter(r => r.stock_qty <= 0).length,
+            untracked: rows.filter(r => !r.track_inventory).length,
         };
         const needle = normalizeSearchText(q);
         let list = rows.filter(r =>
-            filter === "low" ? r.track_inventory && r.stock_qty > 0 && r.stock_qty <= LOW
-                : filter === "out" ? r.track_inventory && r.stock_qty <= 0
+            filter === "low" ? r.stock_qty > 0 && r.stock_qty <= LOW
+                : filter === "out" ? r.stock_qty <= 0
                 : filter === "untracked" ? !r.track_inventory
                 : true);
         if (needle) list = list.filter(r => normalizeSearchText(`${r.product?.name || ""} ${r.title} ${r.sku || ""}`).includes(needle));
         list = [...list].sort((a, b) =>
             sort === "value" ? b.stock_qty * b.cost_price - a.stock_qty * a.cost_price
                 : sort === "name" ? label(a).localeCompare(label(b), "ar")
-                : (a.track_inventory === b.track_inventory ? a.stock_qty - b.stock_qty : a.track_inventory ? -1 : 1));
+                : a.stock_qty - b.stock_qty);
         return { list, kpi };
     }, [items, q, filter, sort]);
 
@@ -121,8 +120,8 @@ function InventoryContent() {
         const { error } = await supabase.from("variants").update({ track_inventory: next }).eq("id", item.id);
         if (error) { toast.error(productError(error)); return; }
         setItems(prev => prev ? { ...prev, rows: prev.rows.map(r => (r.id === item.id ? { ...r, track_inventory: next } : r)) } : prev);
-        logBusinessAction({ businessId: businessId!, userEmail: currentUser?.email || "Staff", actionType: "edit", entityType: "inventory", entityId: item.id, entityName: label(item), changes: [{ field: "Track inventory", old_value: !next, new_value: next }] });
-        toast.success(next ? "بقى متتبّع: هيتخصم مع الأوردرات." : "مش متتبّع: مش هيتخصم مع الأوردرات.");
+        logBusinessAction({ businessId: businessId!, userEmail: currentUser?.email || "Staff", actionType: "edit", entityType: "inventory", entityId: item.id, entityName: label(item), changes: [{ field: "Block manual orders when out", old_value: !next, new_value: next }] });
+        toast.success(next ? "الأوردر اليدوي هيتمنع لو الكمية مش كفاية." : "الأوردر اليدوي مسموح حتى لو الكمية خلصت.");
     };
 
     const loading = !items || items.key !== businessId;
@@ -161,7 +160,7 @@ function InventoryContent() {
                             <Input className="ps-9" placeholder="دوّر بالاسم أو الكود…" value={q} onChange={e => setQ(e.target.value)} />
                         </div>
                         <div className="flex flex-wrap gap-1.5">
-                            {([["all", "الكل"], ["low", "قرب يخلص"], ["out", "خلص"], ["untracked", `مش متتبّع (${view.kpi.untracked})`]] as [Filter, string][]).map(([key, text]) => (
+                            {([["all", "الكل"], ["low", "قرب يخلص"], ["out", "خلص"], ["untracked", `المنع مقفول (${view.kpi.untracked})`]] as [Filter, string][]).map(([key, text]) => (
                                 <button key={key} type="button" onClick={() => setFilter(key)} aria-pressed={filter === key}
                                     className={cn("rounded-full border px-3 py-1 text-sm transition-colors", filter === key ? "border-foreground bg-foreground text-background" : "hover:bg-muted")}>{text}</button>
                             ))}
@@ -172,6 +171,10 @@ function InventoryContent() {
                             </select>
                         </div>
                     </div>
+
+                    <p className="text-xs text-muted-foreground">
+                        زرار «امنع لو خلص» بيمنع تسجيل أوردر يدوي لمنتج كميته مش كفاية. أوردرات الموقع بتدخل عادي، والجرد والخصم شغالين في الحالتين.
+                    </p>
 
                     <div className="overflow-hidden rounded-xl border bg-card">
                         {loading ? (
@@ -188,18 +191,19 @@ function InventoryContent() {
                                                 <Link href={i.product ? `/products/${i.product.id}` : "/products"} className="font-medium hover:underline">{label(i)}</Link>
                                                 <p className="text-xs text-muted-foreground">
                                                     <span className="font-mono" dir="ltr">{i.sku || "بدون كود"}</span> · تكلفة {egp(Number(i.cost_price) || 0)}
-                                                    {i.track_inventory && qty > 0 && <> · قيمة {egp(qty * (Number(i.cost_price) || 0))}</>}
+                                                    {qty > 0 && <> · قيمة {egp(qty * (Number(i.cost_price) || 0))}</>}
                                                 </p>
                                             </div>
                                             <div className="flex items-center justify-between gap-3 sm:justify-end">
                                             <div className="text-end sm:w-24">
-                                                {i.track_inventory ? (
-                                                    <span className={cn("text-xl font-bold tabular-nums", qty <= 0 ? "text-rose-700 dark:text-rose-400" : qty <= LOW ? "text-amber-700 dark:text-amber-400" : "")}>{qty}</span>
-                                                ) : <span className="text-xs text-muted-foreground">مش متتبّع</span>}
+                                                <span dir="ltr" className={cn("text-xl font-bold tabular-nums", qty <= 0 ? "text-rose-700 dark:text-rose-400" : qty <= LOW ? "text-amber-700 dark:text-amber-400" : "")}>{qty}</span>
                                             </div>
                                             <div className="flex items-center gap-2">
-                                                <Switch checked={i.track_inventory} onCheckedChange={() => toggleTracking(i)} aria-label="تتبّع المخزون" />
-                                                <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setAdjusting(i)} disabled={!i.track_inventory}>
+                                                <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                                    امنع لو خلص
+                                                    <Switch checked={!!i.track_inventory} onCheckedChange={() => toggleTracking(i)} />
+                                                </label>
+                                                <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setAdjusting(i)}>
                                                     <SlidersHorizontal className="h-3.5 w-3.5" />عدّل
                                                 </Button>
                                             </div>

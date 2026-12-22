@@ -1,3 +1,4 @@
+import { activeLast } from "@/lib/products";
 import { processOutbox } from '@/lib/whatsapp/outbox';
 import { normalizeEgyptianPhone } from '@/lib/leads/bot-score';
 import { CUSTOMER_SHIPPING, governorateFromAddress } from '@/lib/egypt-places';
@@ -238,8 +239,8 @@ export async function POST(req: Request) {
 
         // The lines, priced and costed from the catalogue. cost_at_sale was
         // always 0 here, so every Shopify order showed its whole price as profit.
-        const { data: catalogue } = await supabase.from('variants').select('id, sku, cost_price').eq('business_id', businessId);
-        const bySku = new Map((catalogue || []).filter(v => v.sku).map(v => [String(v.sku).trim().toLowerCase(), v]));
+        const { data: catalogue } = await supabase.from('variants').select('id, sku, cost_price, archived, products(archived)').eq('business_id', businessId);
+        const bySku = new Map(activeLast(catalogue || []).filter(v => v.sku).map(v => [String(v.sku).trim().toLowerCase(), v]));
         const { bundles } = await loadBundles(supabase, businessId).catch(() => ({ bundles: [] as Bundle[] }));
         const bundlesBySku = bundleSkuIndex(bundles);
         // A price a pound short of a round one goes up by that pound (the owner's rule, as for EasyOrders).
@@ -496,8 +497,8 @@ async function checkoutOrder(businessId: string, l: any): Promise<string | null>
     const sig = (l.signals || {}) as { cart?: { sku: string; quantity: number; price: number; title: string }[]; shipping?: number | null; discount?: number };
     const cart = (sig.cart || []).filter(i => i.quantity > 0);
     if (!cart.length) return null;
-    const { data: catalogue } = await supabase.from('variants').select('id, sku, cost_price, sale_price').eq('business_id', businessId);
-    const bySku = new Map((catalogue || []).filter(v => v.sku).map(v => [String(v.sku).trim().toLowerCase(), v]));
+    const { data: catalogue } = await supabase.from('variants').select('id, sku, cost_price, sale_price, archived, products(archived)').eq('business_id', businessId);
+    const bySku = new Map(activeLast(catalogue || []).filter(v => v.sku).map(v => [String(v.sku).trim().toLowerCase(), v]));
     const { bundles } = await loadBundles(supabase, businessId).catch(() => ({ bundles: [] as Bundle[] }));
     const bundlesBySku = bundleSkuIndex(bundles);
     const roundUpOne = (price: number) => (Number.isInteger(price) && price > 0 && price % 10 === 9 ? price + 1 : price);
