@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { accountOf, admin, graph, memberOf, sendError, waNumber } from "@/lib/whatsapp/server";
+import { accountOf, admin, graph, memberOf, sendError, storePhone, waNumber } from "@/lib/whatsapp/server";
 import { ORDER_SELECT, orderImages, orderValues, type OrderRow } from "@/lib/whatsapp/order-messages";
 import { cachedCollageId } from "@/lib/whatsapp/media-cache";
 import type { FieldKey } from "@/lib/whatsapp/template-fields";
@@ -48,9 +48,10 @@ export async function POST(request: Request) {
     const buttons = (tpl.components?.find(c => c.type === "BUTTONS")?.buttons || []).map(b => b.text);
     const withItems = params.some(p => p.field === "items");
 
-    const [{ data: orders }, { data: biz }] = await Promise.all([
+    const [{ data: orders }, { data: biz }, storeNumber] = await Promise.all([
         admin.from("orders").select(ORDER_SELECT).eq("business_id", businessId).in("id", ids),
         admin.from("businesses").select("name").eq("id", businessId).maybeSingle(),
+        storePhone(businessId),
     ]);
     const results: { id: string; outcome: "sent" | "recent" | "no_phone" | "no_image" | "failed"; error?: string }[] = [];
     for (const id of ids) {
@@ -63,7 +64,7 @@ export async function POST(request: Request) {
             .gte("sent_at", new Date(Date.now() - 86_400_000).toISOString());
         if (recent) { results.push({ id, outcome: "recent" }); continue; }
 
-        const values = await orderValues(o, biz?.name || "Zuha Store", withItems);
+        const values = await orderValues(o, biz?.name || "Zuha Store", withItems, storeNumber);
         const filled = params.map(p => (p.field ? values[p.field] : String(p.text)).replace(/[\r\n\t]+/g, " ").replace(/ {4,}/g, "   ").trim() || "-");
         const components: Record<string, unknown>[] = [];
         let header: string | null = null;

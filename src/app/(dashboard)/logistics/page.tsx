@@ -53,7 +53,7 @@ import { StatusOverview } from "@/components/logistics/status-overview";
 import { PrepQueue } from "@/components/logistics/prep-queue";
 import { downloadOrdersSheet } from "@/lib/exports/orders-sheet";
 import { TurboSendDialog } from "@/components/logistics/turbo-send-dialog";
-import { TelegraphSheetDialog } from "@/components/logistics/telegraph-sheet-dialog";
+import { TelegraphSheetDialog, type SheetCourier } from "@/components/logistics/telegraph-sheet-dialog";
 import { toast } from "sonner";
 
 const GOVERNORATES = [
@@ -128,7 +128,13 @@ function LogisticsContent() {
     const [turboIds, setTurboIds] = useState<string[]>([]);
     // «سحب شيت تليغراف»: the selected orders in Telegraph's upload sheet.
     const [telegraphIds, setTelegraphIds] = useState<string[] | null>(null);
-    const [sheetCourier, setSheetCourier] = useState<"telegraph" | "engez">("telegraph");
+    const [sheetCourier, setSheetCourier] = useState<SheetCourier>("telegraph");
+    // «ابعت لانجز» / «ابعت لكانجارو»: the same review, then the orders go by API.
+    const engezConfig = activeBusiness?.theme_config?.integrations?.shipping?.engez;
+    const engezEnabled = !!(engezConfig?.enabled && engezConfig?.username && engezConfig?.password);
+    const kangarooConfig = activeBusiness?.theme_config?.integrations?.shipping?.kangaroo;
+    const kangarooEnabled = !!(kangarooConfig?.enabled && kangarooConfig?.companyId && kangarooConfig?.accessToken);
+    const [sheetSend, setSheetSend] = useState(false);
     const { startAction, completeAction, failAction } = useActionFeedback();
     const searchParams = useSearchParams();
     const router = useRouter();
@@ -209,10 +215,11 @@ function LogisticsContent() {
         setShippingCompanies(data || []);
     }
 
-    async function fetchOrders() {
+    /** `quiet`: without the loading screen, which would close an open dialog. */
+    async function fetchOrders(quiet = false) {
         if (!activeBusiness) return;
         try {
-            setLoading(true);
+            if (!quiet) setLoading(true);
             let allOrders: any[] = [];
             let from = 0;
             const step = 1000;
@@ -225,7 +232,7 @@ function LogisticsContent() {
                     // third more data on every load and every refresh.
                     .select(`
                         id, created_at, status, status_changed_at, customer_info, easyorders_id, shipping_company_id,
-                        restock_on_return, shipping_cost, total_amount, paid_amount, payment_status,
+                        restock_on_return, courier_code, shipping_cost, total_amount, paid_amount, payment_status,
                         tags, notes, channel, order_type,
                         items:order_items (
                             variant:variants (
@@ -314,6 +321,8 @@ function LogisticsContent() {
         newStatus: string,
         companyId?: string,
         restockOnReturn?: boolean,
+        /** Hand the failure back to the caller, which shows its own state. */
+        rethrow?: boolean,
     ) => {
         try {
             startAction(`Updating ${orderIds.length} orders...`);
@@ -436,6 +445,7 @@ function LogisticsContent() {
         } catch (error) {
             console.error("Failed to update status", error);
             failAction("Failed to update orders");
+            if (rethrow) throw error;
         }
     };
 
@@ -557,7 +567,8 @@ function LogisticsContent() {
             const matches = terms.some(q =>
                 order.id.toLowerCase().includes(q) ||
                 order.customer_info?.name?.toLowerCase().includes(q) ||
-                order.customer_info?.phone?.includes(q)
+                order.customer_info?.phone?.includes(q) ||
+                order.courier_code?.toLowerCase().includes(q)
             );
             if (!matches) return false;
         }
@@ -644,6 +655,9 @@ function LogisticsContent() {
             const id = String(o.id || "").toLowerCase();
             if (id === code || id.startsWith(code)) return true;
             if (refCodes.get(o.id) === code) return true;
+            // The courier's own number (Engez: NZ78332), alone or inside its QR («362767-NZ78332-…»).
+            const courierCode = String(o.courier_code || "").toLowerCase();
+            if (courierCode && (courierCode === code || code.split("-")[1] === courierCode)) return true;
             if (o.easyorders_id && String(o.easyorders_id).toLowerCase() === code) return true;
             // Some couriers print the recipient's phone as the only barcode.
             const phone = String(o.customer_info?.phone || "").replace(/\D/g, "");
@@ -687,6 +701,13 @@ function LogisticsContent() {
     }, [orders, filteredOrders, selectedOrders, beep, t, refCodes]);
 
     useBarcodeScanner({ enabled: scannerOn, onScan: handleScan });
+
+    /** The selected orders in a courier's sheet, or on their way to it by API: the page's order first, then any the filters now hide. */
+    const openSheet = (courier: SheetCourier, send: boolean) => {
+        setSheetCourier(courier); setSheetSend(send);
+        const shown = filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id);
+        setTelegraphIds(shown.concat(Array.from(selectedOrders).filter(id => !shown.includes(id))));
+    };
 
     // 2. Net Value (Total - Shipping - 10)
     const calculateNetValue = (order: any) => {
@@ -857,21 +878,35 @@ function LogisticsContent() {
                 </div>
 
                 {selectedOrders.size > 0 && (
-                    <div className="flex items-center justify-between bg-primary/10 p-2 rounded px-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-primary/10 p-2 rounded px-4">
                         <span className="text-sm font-medium text-primary">{selectedOrders.size} {t("Selected")}</span>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                             {turboEnabled && (
                                 <Button size="sm" className="h-8 gap-1.5 bg-orange-500 hover:bg-orange-600" onClick={() => { setTurboIds(Array.from(selectedOrders)); setTurboOpen(true); }}>
                                     <Send className="h-3.5 w-3.5" />{c("ابعت لتربو", "Send to Turbo")}
                                 </Button>
                             )}
+                            {engezEnabled && (
+                                <Button size="sm" className="h-8 gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+                                    onClick={() => openSheet("engez", true)}>
+                                    <Send className="h-3.5 w-3.5" />{c("ابعت لانجز", "Send to Engez")}
+                                </Button>
+                            )}
+                            {kangarooEnabled && (
+                                <Button size="sm" className="h-8 gap-1.5 bg-amber-700 hover:bg-amber-800" onClick={() => openSheet("kangaroo", true)}>
+                                    <Send className="h-3.5 w-3.5" />{c("ابعت لكانجارو", "Send to Kangaroo")}
+                                </Button>
+                            )}
                             <Button size="sm" variant="outline" className="h-8 gap-1.5 border-sky-300 bg-white text-sky-700 hover:bg-sky-50"
-                                onClick={() => { setSheetCourier("telegraph"); setTelegraphIds(filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id).concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id)))); }}>
+                                onClick={() => openSheet("telegraph", false)}>
                                 <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت تليغراف", "Telegraph sheet")}
                             </Button>
                             <Button size="sm" variant="outline" className="h-8 gap-1.5 border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50"
-                                onClick={() => { setSheetCourier("engez"); setTelegraphIds(filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id).concat(Array.from(selectedOrders).filter(id => !filteredOrders.some(o => o.id === id)))); }}>
+                                onClick={() => openSheet("engez", false)}>
                                 <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت انجز", "Engez sheet")}
+                            </Button>
+                            <Button size="sm" variant="outline" className="h-8 gap-1.5 border-amber-300 bg-white text-amber-800 hover:bg-amber-50" onClick={() => openSheet("kangaroo", false)}>
+                                <FileSpreadsheet className="h-3.5 w-3.5" />{c("سحب شيت كانجارو", "Kangaroo sheet")}
                             </Button>
                             <Button size="sm" variant="outline" className="h-8 gap-1.5 bg-white" disabled={exporting}
                                 onClick={async () => {
@@ -1034,7 +1069,8 @@ function LogisticsContent() {
 
             {activeBusiness && (
                 <TelegraphSheetDialog open={!!telegraphIds} onOpenChange={o => { if (!o) setTelegraphIds(null); }}
-                    businessId={activeBusiness.id} businessName={activeBusiness.name} orderIds={telegraphIds ?? EMPTY_IDS} courier={sheetCourier} />
+                    businessId={activeBusiness.id} businessName={activeBusiness.name} orderIds={telegraphIds ?? EMPTY_IDS} courier={sheetCourier}
+                    send={sheetSend} onSent={() => fetchOrders(true)} onShip={ids => executeStatusUpdate(ids, "Shipped", (sheetCourier === "kangaroo" ? kangarooConfig : engezConfig)?.shippingCompanyId || undefined, undefined, true)} />
             )}
 
             {turboEnabled && activeBusiness && (

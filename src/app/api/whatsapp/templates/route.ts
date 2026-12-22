@@ -8,7 +8,7 @@ import { GRAPH, WHATSAPP_APP_ID } from "@/lib/whatsapp/config";
 /**
  * Settings → WhatsApp → القوالب. GET: every template at Meta, with its text,
  * buttons and review status. POST (owners and admins):
- *  - no action: submit the system's templates Meta does not have yet;
+ *  - no action: submit the system's templates Meta does not have yet (with `only`, just that one);
  *  - "create" / "edit": a template written in the editor ({الاسم}…), sent
  *    to Meta for review, and remembered here (which detail each {{n}} is);
  *  - "delete": removed at Meta, and from every case that used it.
@@ -65,7 +65,7 @@ async function remember(businessId: string, name: string, saved: SavedTemplate |
 }
 
 export async function POST(request: Request) {
-    const body = await request.json().catch(() => null) as { business_id?: string; action?: "create" | "edit" | "delete"; template?: Draft } | null;
+    const body = await request.json().catch(() => null) as { business_id?: string; action?: "create" | "edit" | "delete"; template?: Draft; only?: string } | null;
     const businessId = body?.business_id || "";
     const who = await memberOf(businessId);
     if ("error" in who) return NextResponse.json({ error: who.error }, { status: who.status });
@@ -125,6 +125,7 @@ export async function POST(request: Request) {
     const byName = new Map(existing.map(t => [t.name, t]));
     const results: { name: string; ok: boolean; error?: string }[] = [];
     for (const raw of TEMPLATES) {
+        if (body?.only && raw.name !== body.only) continue;
         const t = templateFor(raw, brand);
         const there = byName.get(t.name);
         // Already at Meta: left alone, unless it carries another business's name (submitted

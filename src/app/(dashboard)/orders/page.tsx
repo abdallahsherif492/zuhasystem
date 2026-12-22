@@ -462,7 +462,7 @@ function OrdersContent() {
                 "شــحــن عــلــى": "المستلم",
                 "شـــحــنــة اســتــبدال": order.order_type === "replacement" ? "نعم" : order.order_type === "return" ? "استرجاع" : "لا",
                 "نوع الأوردر": order.order_type === "replacement" ? "استبدال" : order.order_type === "return" ? "استرجاع" : order.order_type === "completion" ? "استكمال" : order.order_type === "refund" ? "استرداد" : "عادي",
-                "مسموح بفتح الشحنة": "نعم",
+                "مسموح بفتح الشحنة": "لا",
                 "حالة الدفع": paymentStatus,
                 "المبلغ المدفوع": paidAmount
             };

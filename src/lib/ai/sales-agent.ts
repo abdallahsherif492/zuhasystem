@@ -1,8 +1,8 @@
-import { accountOf, admin, businessOf } from "@/lib/whatsapp/server";
+import { accountOf, admin, businessOf, noInspectionLine } from "@/lib/whatsapp/server";
 import { reply } from "@/lib/whatsapp/system-text";
 import { cachedImageId } from "@/lib/whatsapp/media-cache";
 import { pickProducts } from "@/lib/whatsapp/upsell";
-import { INSPECT_BEFORE_RECEIPT, whatsappSettingsOf } from "@/lib/whatsapp/settings";
+import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
 import { governorateArabic, normalizeGovernorate } from "@/lib/governorates";
 import { customerShippingFee, customerShippingOf } from "@/lib/orders/customer-shipping";
 import { aiConfigured, chat, logRun, type ChatMessage, type ToolDef } from "@/lib/ai/openrouter";
@@ -63,7 +63,7 @@ function catalogueLines(products: Product[]): string {
     }).join("\n");
 }
 
-function systemPrompt(storeName: string, s: SalesSettings, products: Product[], themeConfig: unknown, deposit: { amount: number; instapay: string; wallet: string }, canOrder: boolean): string {
+function systemPrompt(storeName: string, s: SalesSettings, products: Product[], themeConfig: unknown, deposit: { amount: number; instapay: string; wallet: string }, canOrder: boolean, noInspectionText: string): string {
     const rates = customerShippingOf(themeConfig);
     const shipping = Object.entries(rates).map(([g, p]) => `${governorateArabic(g) || g} ${p}ج`).join("، ");
     return `انتِ «مساعدة المبيعات» بتاعة متجر ${storeName} على واتساب. بتردي على العملاء اللي محدش رد عليهم، بالعامية المصرية.
@@ -72,7 +72,7 @@ function systemPrompt(storeName: string, s: SalesSettings, products: Product[], 
 - رسايل قصيرة زي الواتساب (سطر لـ 4 سطور)، دافية ومحترمة، إيموجي قليل. سؤال واحد في المرة.
 - اسمعي العميل الأول: عايز إيه، لمين، ميزانيته. رشحي منتج أو اتنين بالظبط مش ليستة طويلة.
 - اتكلمي عن الفايدة للعميل، مش مواصفات بس. لو سأل عن السعر قوليه على طول مع الشحن.
-- الاعتراضات: السعر → الجودة والدفع عند الاستلام والمعاينة قبل الاستلام. التردد → طمّنيه من غير ضغط.
+- الاعتراضات: السعر → الجودة والدفع عند الاستلام. ماتوعديش بمعاينة قبل الاستلام. التردد → طمّنيه من غير ضغط.
 - بعد ما يختار المنتج وقبل الملخص: اعرضي حاجة واحدة بس تكمّل طلبه (من cross_sell_ideas) مع صورتها لو ليها، ولو قال لأ متكرريش. بعد ما الأوردر يتسجل ماتعرضيش حاجة تانية.
 - ماتخترعيش منتجات ولا أسعار ولا خصومات ولا مواعيد. كل المعلومات من الكتالوج والتعليمات تحت بس.
 - "فاضل كام قطعة" قوليها بس لو الكتالوج بيقول كده فعلاً.
@@ -81,14 +81,14 @@ function systemPrompt(storeName: string, s: SalesSettings, products: Product[], 
 - العميل بعت صورة أو فويس (هيظهر [صورة] أو [فويس]): مش بتقدري تشوفيها/تسمعيها، اطلبي منه يكتب اللي عايزه، أو حوّلي لزميلة لو مهم.
 
 سياسات المتجر:
-- الدفع كاش عند الاستلام. ${INSPECT_BEFORE_RECEIPT}
+- الدفع كاش عند الاستلام. ${noInspectionText}
 - الطلب بيتجهز ويتشحن خلال يومين عمل بعد التأكيد.
 - الشحن على العميل حسب المحافظة: ${shipping || "حسب المحافظة"}.
 
 ${canOrder ? `عمل الأوردر:
 - محتاجة: الاسم، المحافظة، العنوان كامل (المنطقة + رقم العمارة/البيت + الدور، أو علامة مميزة جنبه لو مفيش رقم)، المنتج والعدد. رقم التليفون هو رقم الواتساب ده إلا لو قال غير كده.
 - قبل ما تعملي الأوردر: ابعتي ملخص (المنتجات وسعرها + الشحن + الإجمالي + العنوان) واسأليه «أأكد الطلب؟». اعملي create_order بس بعد ما يقول أيوه صريحة.
-- بعد create_order: لو اتأكد، قوليله إن طلبه اتأكد وهيتشحن خلال يومين عمل وفكريه بالمعاينة قبل الاستلام. لو الرد قال محتاج ديبوزت: اطلبي ${deposit.amount} جنيه على انستا باي ${deposit.instapay} أو محفظة ${deposit.wallet} وصورة التحويل.` : `الأوردرات: ماتعمليش أوردر بنفسك. لما العميل يقرر يشتري، خدي الاسم والعنوان والمحافظة والمنتج، وبعدين حوّلي لزميلة (handoff_to_human) عشان تسجله.`}
+- بعد create_order: لو اتأكد، قوليله إن طلبه اتأكد وهيتشحن خلال يومين عمل. لو الرد قال محتاج ديبوزت: اطلبي ${deposit.amount} جنيه على انستا باي ${deposit.instapay} أو محفظة ${deposit.wallet} وصورة التحويل.` : `الأوردرات: ماتعمليش أوردر بنفسك. لما العميل يقرر يشتري، خدي الاسم والعنوان والمحافظة والمنتج، وبعدين حوّلي لزميلة (handoff_to_human) عشان تسجله.`}
 
 حوّلي لزميلة (handoff_to_human) فوراً لو: شكوى، مشكلة في أوردر، تعديل أو إلغاء أو استرجاع أو استبدال، العميل متضايق، طلب يكلم حد، أو سؤال مش عارفة إجابته. وقوليله إن زميلتك هتكلمه في أقرب وقت.
 
@@ -342,7 +342,7 @@ export async function answerChat(businessId: string, phone: string, messageId: s
     const [products, history, orders] = await Promise.all([catalogue(businessId), transcript(businessId, phone), ordersNote(businessId, phone)]);
     if (!history.length) return "empty";
     const ctx: Ctx = { fallback: ai.fallback_model, businessId, phone, products, themeConfig: biz?.theme_config, settings: s, sentAny: false, handoff: null, orderId: null, actions: [] };
-    const messages: ChatMessage[] = [{ role: "system", content: fullPrompt(biz, s, products, orders) }, ...history];
+    const messages: ChatMessage[] = [{ role: "system", content: await fullPrompt(businessId, biz, s, products, orders) }, ...history];
 
     const { input, output, cost, model, final: said, error } = await converse(ctx, messages);
     let final = said;
@@ -361,10 +361,10 @@ export async function answerChat(businessId: string, phone: string, messageId: s
     return error ? `error: ${error}` : ctx.handoff ? "handoff" : sent ? "answered" : "silent";
 }
 
-function fullPrompt(biz: { name?: string | null; theme_config?: unknown } | null, s: SalesSettings, products: Product[], orders: string) {
+async function fullPrompt(businessId: string, biz: { name?: string | null; theme_config?: unknown } | null, s: SalesSettings, products: Product[], orders: string) {
     const w = whatsappSettingsOf(biz?.theme_config as never);
     const today = new Date().toLocaleDateString("ar-EG", { weekday: "long", day: "numeric", month: "long", timeZone: "Africa/Cairo" });
-    return `${systemPrompt(biz?.name || "زُهى", s, products, biz?.theme_config, { amount: w.deposit_amount, instapay: w.deposit_instapay, wallet: w.deposit_wallet }, s.can_create_orders)}\n\n${orders}\nالنهارده: ${today}.`;
+    return `${systemPrompt(biz?.name || "زُهى", s, products, biz?.theme_config, { amount: w.deposit_amount, instapay: w.deposit_instapay, wallet: w.deposit_wallet }, s.can_create_orders, await noInspectionLine(businessId))}\n\n${orders}\nالنهارده: ${today}.`;
 }
 
 /**
@@ -380,7 +380,7 @@ export async function testReply(businessId: string, conversation: { role: "user"
     const products = await catalogue(businessId);
     const ctx: Ctx = { dryRun: true, fallback: ai.fallback_model, businessId, phone: "test", products, themeConfig: biz?.theme_config, settings: s, sentAny: false, handoff: null, orderId: null, actions: [] };
     const history = conversation.filter(m => m.content.trim()).map(m => ({ role: m.role, content: m.content.trim() }) as ChatMessage);
-    const r = await converse(ctx, [{ role: "system", content: fullPrompt(biz, s, products, "ده عميل تجريبي، مالوش أوردرات.") }, ...history]);
+    const r = await converse(ctx, [{ role: "system", content: await fullPrompt(businessId, biz, s, products, "ده عميل تجريبي، مالوش أوردرات.") }, ...history]);
     await logRun({ businessId, kind: "sales", phone: "test", model: r.model, inputTokens: r.input, outputTokens: r.output, cost: r.cost, ok: !r.error, error: r.error, summary: `تجربة من الإعدادات · ${r.final.slice(0, 120)}` });
     return { reply: r.final || (ctx.handoff ? "تمام 🌸 هحوّل حضرتك لزميلتي وهترد عليك في أقرب وقت." : ""), actions: ctx.actions, handoff: ctx.handoff, cost: r.cost, error: r.error };
 }

@@ -14,7 +14,8 @@ import { governorateFromAddress } from "@/lib/egypt-places";
  *
  * The rules are the ones the hand-made sheets were uploaded with:
  *  - order number in «رقم المرجع» and «رقم البوليصة»; pieces and weight 1;
- *    price type INCLD, collection COLC, opening allowed (Y);
+ *    price type INCLD, collection COLC; no opening before receipt (N), the
+ *    owner's rule for every courier since 22 Dec 2026;
  *  - the price is what the courier collects: the total less what was paid;
  *  - an exchange is «طرد مقابل طرد» / PTP; a return is «استرجاع» / RTS, with
  *    what the courier hands the customer as a negative price.
@@ -115,8 +116,8 @@ export function telegraphGovernorate(raw: unknown, book: AreaBook): string | nul
  * Names people write that Telegraph's list spells otherwise, or places it files
  * under another name. A match through one of these is always shown for review.
  */
-const ALIASES: { says: string; gov: string; area: string }[] = [
-    { says: "التجمع", gov: "القاهرة", area: "التجمع الخامس" },
+const ALIASES: { says: string; gov: string; area: string; /** Where a list without `area` files it (Kangaroo). */ or?: string }[] = [
+    { says: "التجمع", gov: "القاهرة", area: "التجمع الخامس", or: "القاهرة الجديدة" },
     { says: "هليوبوليس", gov: "القاهرة", area: "هليوبليس" },
     { says: "تريومف", gov: "القاهرة", area: "هليوبليس" },
     { says: "الف مسكن", gov: "القاهرة", area: "عين شمس" },
@@ -126,7 +127,7 @@ const ALIASES: { says: string; gov: string; area: string }[] = [
     { says: "مصر والسودان", gov: "القاهرة", area: "حدائق القبة" },
     { says: "عزبه النخل", gov: "القاهرة", area: "المرج" },
     { says: "شبرا", gov: "القاهرة", area: "شبرا مصر" },
-    { says: "اكتوبر", gov: "الجيزة", area: "6 اكتوبر" },
+    { says: "اكتوبر", gov: "الجيزة", area: "6 اكتوبر", or: "السادس من اكتوبر" },
     { says: "بالم هيلز", gov: "الجيزة", area: "6 اكتوبر" },
     { says: "زايد", gov: "الجيزة", area: "الشيخ زايد" },
     { says: "الخمايل", gov: "الجيزة", area: "الشيخ زايد" },
@@ -150,9 +151,9 @@ const ALIASES: { says: string; gov: string; area: string }[] = [
     // Addresses typed in English
     { says: "new cairo", gov: "القاهرة", area: "القاهرة الجديدة" },
     { says: "festival city", gov: "القاهرة", area: "القاهرة الجديدة" },
-    { says: "fifth settlement", gov: "القاهرة", area: "التجمع الخامس" },
-    { says: "5th settlement", gov: "القاهرة", area: "التجمع الخامس" },
-    { says: "tagamoa", gov: "القاهرة", area: "التجمع الخامس" },
+    { says: "fifth settlement", gov: "القاهرة", area: "التجمع الخامس", or: "القاهرة الجديدة" },
+    { says: "5th settlement", gov: "القاهرة", area: "التجمع الخامس", or: "القاهرة الجديدة" },
+    { says: "tagamoa", gov: "القاهرة", area: "التجمع الخامس", or: "القاهرة الجديدة" },
     { says: "nasr city", gov: "القاهرة", area: "مدينة نصر" },
     { says: "maadi", gov: "القاهرة", area: "المعادي" },
     { says: "heliopolis", gov: "القاهرة", area: "هليوبليس" },
@@ -166,7 +167,7 @@ const ALIASES: { says: string; gov: string; area: string }[] = [
     { says: "mohandeseen", gov: "الجيزة", area: "المهندسين" },
     { says: "sheikh zayed", gov: "الجيزة", area: "الشيخ زايد" },
     { says: "zayed", gov: "الجيزة", area: "الشيخ زايد" },
-    { says: "october", gov: "الجيزة", area: "6 اكتوبر" },
+    { says: "october", gov: "الجيزة", area: "6 اكتوبر", or: "السادس من اكتوبر" },
     { says: "haram", gov: "الجيزة", area: "الهرم" },
     { says: "faisal", gov: "الجيزة", area: "فيصل" },
     { says: "smouha", gov: "الاسكندرية", area: "سموحه" },
@@ -184,7 +185,9 @@ const ALIASES: { says: string; gov: string; area: string }[] = [
  */
 const STREET_NAMES = new Set(["التحرير", "ناصر", "السلام", "النصر", "الجمهوريه", "الجيش", "بحري", "الساعه", "الحريه",
     "الزهور", "الشهداء", "المحطه", "الفتح", "الوقف", "الروضه", "السرايا", "البدري", "الرياض", "الجماليه", "المطريه",
-    "الزيتون", "النزهه", "ميامي", "الازهر", "المنشيه", "العوايد", "الظاهر", "بدر", "الاسماعيليه", "دار السلام"].map(norm));
+    "الزيتون", "النزهه", "ميامي", "الازهر", "المنشيه", "العوايد", "الظاهر", "بدر", "الاسماعيليه", "دار السلام",
+    // Districts found in many cities, that Kangaroo lists under one.
+    "حي الزهور", "حي العرب", "حي الجامعة", "حي فيصل", "حي جنوب", "حي المناخ", "حي الاربعين", "مدينة الفردوس", "السيدة عائشة"].map(norm));
 
 export type Certainty = "sure" | "check" | "missing";
 export interface Place { gov: string | null; area: string | null; certainty: Certainty; why?: string }
@@ -229,7 +232,8 @@ function placeIn(gov: string | null, address: unknown, book: AreaBook): Place {
     }
     for (const x of ALIASES) {
         const k = norm(x.says);
-        if (says(k) && book[x.gov]?.includes(x.area)) found.push({ gov: x.gov, area: x.area, len: k.length, alias: true, street: false });
+        const area = says(k) && ((book[x.gov]?.includes(x.area) && x.area) || (x.or && book[x.gov]?.includes(x.or) && x.or));
+        if (area) found.push({ gov: x.gov, area, len: k.length, alias: true, street: false });
     }
     const best = (list: typeof found) => {
         if (!list.length) return null;
@@ -375,7 +379,7 @@ function rowValues(r: SheetRow, serial: number): Record<string, string | number>
     const v: Record<string, string | number> = {
         A: serial, B: SERVICE[r.kind], C: ORDER_TYPE[r.kind], D: cellText(r.name), E: r.gov, F: r.area,
         G: r.phone, J: cellText(r.address), M: cellText(r.contents), N: 1, O: 1, P: r.amount,
-        Q: "INCLD", R: "COLC", S: r.ref, T: cellText(r.notes), U: r.ref, V: cellText(r.sender), AC: "Y",
+        Q: "INCLD", R: "COLC", S: r.ref, T: cellText(r.notes), U: r.ref, V: cellText(r.sender), AC: "N",
     };
     if (r.phone2) v.H = r.phone2;
     return v;

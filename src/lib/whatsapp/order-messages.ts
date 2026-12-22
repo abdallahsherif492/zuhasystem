@@ -1,7 +1,7 @@
 import { arabicProductLabel } from "@/lib/orders/product-label";
 import { plainEnglish } from "@/lib/orders/arabic-names";
 import { translateToArabic } from "@/lib/translate-ar";
-import { accountOf, admin, graph, sendError, uploadImage, waNumber, businessOf } from "@/lib/whatsapp/server";
+import { accountOf, admin, graph, sendError, storePhone, uploadImage, waNumber, businessOf } from "@/lib/whatsapp/server";
 import { cachedCollageId } from "@/lib/whatsapp/media-cache";
 import { brandOf, imageLink, renderTemplate, templateDef, templateFor } from "@/lib/whatsapp/templates";
 import { PREPAY_PERCENT, whatsappSettingsOf, type OrderEvent } from "@/lib/whatsapp/settings";
@@ -51,7 +51,7 @@ export type OrderMessageKind = OrderEvent | "confirm" | "reminder";
 export const ORDER_SELECT = "id, status, total_amount, paid_amount, courier_code, customer_info, shipping_companies(name), order_items(quantity, unmapped_name, variants(title, products(name, description, image_url)))";
 
 /** Every detail a template can carry (lib/whatsapp/template-fields.ts) for one order; products' Arabic names only when asked (they may need translating). */
-export async function orderValues(o: OrderRow, store: string, withItems: boolean): Promise<Record<FieldKey, string>> {
+export async function orderValues(o: OrderRow, store: string, withItems: boolean, storePhone: string | null): Promise<Record<FieldKey, string>> {
     const names = withItems ? await Promise.all((o.order_items || []).map(arabicName)) : [];
     const info = (o.customer_info || {}) as { governorate?: string; address?: string };
     return {
@@ -68,6 +68,7 @@ export async function orderValues(o: OrderRow, store: string, withItems: boolean
         governorate: info.governorate || "-",
         // Kept short enough for the message (WhatsApp caps a template's text at 1024).
         address: cut(info.address || "-", 160),
+        store_phone: storePhone || "-",
     };
 }
 
@@ -92,7 +93,7 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
     const builtins: Record<MessageCase, string[]> = {
         confirm: ["order_confirm_v4", "order_confirm_v3", "order_confirm_v2", "order_confirm_photo", "order_confirm", "order_confirmation"],
         reminder: ["confirmation_reminder_v2", "confirmation_reminder"],
-        confirmed: ["order_confirmed"],
+        confirmed: ["order_confirmed_v2", "order_confirmed"],
         shipped: ["order_shipped"],
         hold: ["delivery_failed_photo", "delivery_failed"],
         returning: ["order_returning_photo", "order_returning"],
@@ -102,7 +103,7 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
     const names2 = [...new Set([...(chosen ? [chosen] : []), ...builtins[theCase]])];
     // The products' Arabic names only when a template carries them (they may need translating).
     const needsItems = names2.some(n => (settings.templates[n]?.params || BUILTIN_PARAMS[n] || []).includes("items"));
-    const values = await orderValues(o, storeName || biz?.name || "Zuha Store", needsItems);
+    const values = await orderValues(o, storeName || biz?.name || "Zuha Store", needsItems, await storePhone(businessId));
     // Every product's picture (each product once): one alone, or side by side in one picture.
     const images = orderImages(o);
     const image = images[0] || null;

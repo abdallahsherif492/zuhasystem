@@ -13,6 +13,8 @@
  * one by one, so the card moves on (out again, delivered, going back).
  */
 import { admin } from "@/lib/whatsapp/server";
+import { engezOf } from "./engez";
+import { kangarooOf } from "./kangaroo";
 import { loginAccurate, mapAccurateStatusToZuha } from "./accurate";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { logIntegrationActivity } from "@/lib/logs/integration-logger";
@@ -46,6 +48,7 @@ interface WatchedOrder {
     courier_attempts: number | null;
     courier_redeliver_on: string | null;
     courier_agent: string | null;
+    shipping_company_id: string | null;
 }
 
 export interface WatchResult { business: string; seen: number; changed: number; moved: number; error?: string; planned?: { ref: string; from: string; to: string | null; state: string | null; reason: string | null }[] }
@@ -100,7 +103,7 @@ function statusFor(s: Shipment): string | null {
 }
 
 /** `dryRun`: works out the changes and writes nothing (used to test it on the live data). */
-export async function watchBusiness(businessId: string, cfg: { username: string; password: string }, dryRun = false): Promise<WatchResult> {
+export async function watchBusiness(businessId: string, cfg: { username: string; password: string }, dryRun = false, notOurs: string[] = []): Promise<WatchResult> {
     const token = await loginAccurate(cfg.username, cfg.password);
     const lists = await Promise.all(LISTS.map(([code, pages]) => list(token, code, pages)));
     const byRef = new Map<string, Shipment>();
@@ -110,7 +113,7 @@ export async function watchBusiness(businessId: string, cfg: { username: string;
     }
 
     const { data, error } = await admin.from("orders")
-        .select("id, ref_code, status, customer_info, courier_state, courier_reason, courier_attempts, courier_redeliver_on, courier_agent")
+        .select("id, ref_code, status, customer_info, courier_state, courier_reason, courier_attempts, courier_redeliver_on, courier_agent, shipping_company_id")
         .eq("business_id", businessId)
         .in("status", ACTIVE);
     if (error) throw new Error(error.message);
@@ -119,7 +122,8 @@ export async function watchBusiness(businessId: string, cfg: { username: string;
     // Seen last time in a list we watch, and gone from it now: where did it go?
     const found = new Map<string, Shipment>();
     for (const o of orders) { const s = byRef.get(refOf(o)); if (s) found.set(o.id, s); }
-    const left = orders.filter(o => !found.has(o.id) && ["DEX", "HTR", "RTS"].includes(o.courier_state || "")).slice(0, MAX_LOOKUPS);
+    // Not another courier's order (`notOurs`: Engez, Kangaroo): Telegraf has never heard of it.
+    const left = orders.filter(o => !found.has(o.id) && !notOurs.includes(o.shipping_company_id || "") && ["DEX", "HTR", "RTS"].includes(o.courier_state || "")).slice(0, MAX_LOOKUPS);
     const looked = await Promise.all(left.map(o => lookup(token, refOf(o)).catch(() => null)));
     left.forEach((o, i) => { if (looked[i]) found.set(o.id, looked[i]!); });
 
@@ -176,7 +180,7 @@ export async function runCourierWatch(): Promise<WatchResult[]> {
         const cfg = (b.theme_config as { integrations?: { shipping?: { telegraph?: { enabled?: boolean; username?: string; password?: string } } } } | null)?.integrations?.shipping?.telegraph;
         if (!cfg?.enabled || !cfg.username || !cfg.password) continue;
         try {
-            const r = await watchBusiness(b.id, { username: cfg.username, password: cfg.password });
+            const r = await watchBusiness(b.id, { username: cfg.username, password: cfg.password }, false, [engezOf(b.theme_config)?.shippingCompanyId, kangarooOf(b.theme_config)?.shippingCompanyId].filter((x): x is string => !!x));
             out.push(r);
             await admin.from("courier_watch").upsert({ business_id: b.id, checked_at: new Date().toISOString(), ok: true, error: null, counts: r });
         } catch (e) {

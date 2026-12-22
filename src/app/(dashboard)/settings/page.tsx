@@ -24,6 +24,8 @@ import { Loader2, Upload, Trash2, CheckCircle2, BookOpen } from "lucide-react";
 import Image from "next/image";
 import { IntegrationLogs } from "@/components/settings/integration-logs";
 import { SubscriptionSettings } from "@/components/settings/subscription-settings";
+import { EngezSettings } from "@/components/settings/engez-settings";
+import { KangarooSettings } from "@/components/settings/kangaroo-settings";
 import { IntegrationInstructions } from "@/components/settings/integration-instructions";
 import { AiSettingsCard } from "@/components/settings/ai-settings";
 import { CustomerShippingSettingsCard } from "@/components/settings/customer-shipping-settings";
@@ -84,7 +86,9 @@ export default function SettingsPage() {
             jt: { enabled: false, apiKey: "", eccompanyid: "", apiUrl: "https://api.jet.co.id/api/order/track", autoSync: false, autoSyncIntervalMinutes: 15, shippingCompanyId: "" },
             aramex: { enabled: false, username: "", password: "", accountId: "", accountPin: "", accountEntity: "", accountCountryCode: "", apiUrl: "https://ws.aramex.net/ShippingAPI.V2/Tracking/Service_1_0.svc/json", autoSync: false, autoSyncIntervalMinutes: 15, shippingCompanyId: "" },
             filtareeq: { enabled: false, apiKey: "", autoSync: false, autoSyncIntervalMinutes: 15, shippingCompanyId: "" },
-            turbo: { enabled: false, apiKey: "", accountId: "", followupPhone: "", autoSync: false, autoSyncIntervalMinutes: 15, shippingCompanyId: "" }
+            turbo: { enabled: false, apiKey: "", accountId: "", followupPhone: "", autoSync: false, autoSyncIntervalMinutes: 15, shippingCompanyId: "" },
+            engez: { enabled: false, username: "", password: "", shippingCompanyId: "", webhookKey: "" },
+            kangaroo: { enabled: false, companyId: "", accessToken: "", shippingCompanyId: "", senderPhone: "", senderAddress: "" }
         },
         platforms: {
             easyorders: { enabled: false, apiKey: "", webhookToken: "", leadKey: "" }
@@ -170,6 +174,21 @@ export default function SettingsPage() {
                         autoSyncIntervalMinutes: savedIntegrations.shipping?.turbo?.autoSyncIntervalMinutes || 15,
                         shippingCompanyId: savedIntegrations.shipping?.turbo?.shippingCompanyId || "",
                         lastSyncAt: savedIntegrations.shipping?.turbo?.lastSyncAt,
+                    },
+                    engez: {
+                        enabled: savedIntegrations.shipping?.engez?.enabled || false,
+                        username: savedIntegrations.shipping?.engez?.username || "",
+                        password: savedIntegrations.shipping?.engez?.password || "",
+                        shippingCompanyId: savedIntegrations.shipping?.engez?.shippingCompanyId || "",
+                        webhookKey: savedIntegrations.shipping?.engez?.webhookKey || ""
+                    },
+                    kangaroo: {
+                        enabled: savedIntegrations.shipping?.kangaroo?.enabled || false,
+                        companyId: savedIntegrations.shipping?.kangaroo?.companyId || "",
+                        accessToken: savedIntegrations.shipping?.kangaroo?.accessToken || "",
+                        shippingCompanyId: savedIntegrations.shipping?.kangaroo?.shippingCompanyId || "",
+                        senderPhone: savedIntegrations.shipping?.kangaroo?.senderPhone || "",
+                        senderAddress: savedIntegrations.shipping?.kangaroo?.senderAddress || ""
                     }
                 },
                 platforms: {
@@ -865,6 +884,16 @@ export default function SettingsPage() {
                                     </div>
                                 )}
                             </div>
+
+                            {activeBusiness && (
+                                <EngezSettings businessId={activeBusiness.id} value={integrations.shipping.engez} companies={shippingCompanies}
+                                    onChange={(field, v) => handleIntegrationChange('shipping', 'engez', field, v)} />
+                            )}
+
+                            {activeBusiness && (
+                                <KangarooSettings businessId={activeBusiness.id} value={integrations.shipping.kangaroo} companies={shippingCompanies}
+                                    onChange={(field, v) => handleIntegrationChange('shipping', 'kangaroo', field, v)} />
+                            )}
 
                             {/* J&T Egypt Integration */}
                             <div className="space-y-4 border rounded-md p-4 bg-muted/20">

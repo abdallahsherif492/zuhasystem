@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
 import { createClient, isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { GRAPH } from "@/lib/whatsapp/config";
+import { noInspection } from "@/lib/whatsapp/settings";
 
 /**
  * Server-side WhatsApp: who is asking, which number and token a business
@@ -166,3 +167,18 @@ export async function uploadImageBytes(account: WaAccount, bytes: Uint8Array): P
 
 /** A failure of the whole connection (blocked access, token, rate limit), not of one message: worth sending again later. */
 export const isOutage = (error: string) => /API access blocked|توكن|الحد المسموح|وقفت الإرسال|موقفة إرسال/.test(error);
+
+const phoneCache = new Map<string, string>();
+/** The store's own WhatsApp number as customers dial it (01100354568 from «+20 11 00354568»). */
+export async function storePhone(businessId: string): Promise<string | null> {
+    const hit = phoneCache.get(businessId);
+    if (hit) return hit;
+    const { data } = await admin.from("whatsapp_accounts").select("display_phone").eq("business_id", businessId)
+        .order("connected_at", { ascending: false }).limit(1).maybeSingle();
+    const phone = String(data?.display_phone || "").replace(/\D/g, "").replace(/^20(?=1\d{9}$)/, "0");
+    if (phone) phoneCache.set(businessId, phone);
+    return phone || null;
+}
+
+/** The no-opening rule with the store's own number. */
+export const noInspectionLine = async (businessId: string) => noInspection(await storePhone(businessId));

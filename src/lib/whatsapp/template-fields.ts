@@ -6,7 +6,7 @@
  * so the right value goes in each place whatever the wording.
  */
 
-export type FieldKey = "first_name" | "items" | "due" | "due_prepaid" | "total" | "ref" | "courier" | "tracking" | "store" | "governorate" | "address";
+export type FieldKey = "first_name" | "items" | "due" | "due_prepaid" | "total" | "ref" | "courier" | "tracking" | "store" | "governorate" | "address" | "store_phone";
 
 export const FIELDS: { key: FieldKey; label: string; example: string }[] = [
     { key: "first_name", label: "الاسم", example: "ساره" },
@@ -20,6 +20,7 @@ export const FIELDS: { key: FieldKey; label: string; example: string }[] = [
     { key: "store", label: "اسم_المتجر", example: "Zuha Store" },
     { key: "governorate", label: "المحافظة", example: "القاهرة" },
     { key: "address", label: "العنوان", example: "مدينة نصر، شارع عباس العقاد" },
+    { key: "store_phone", label: "رقم_واتساب_المتجر", example: "01100354568" },
 ];
 const BY_LABEL = new Map(FIELDS.map(f => [f.label, f]));
 const BY_KEY = new Map(FIELDS.map(f => [f.key, f]));
@@ -33,6 +34,7 @@ export const BUILTIN_PARAMS: Record<string, FieldKey[]> = {
     order_confirm_photo: ["first_name", "items", "due"],
     order_confirm: ["first_name", "items", "due"],
     order_confirmation: ["first_name", "items", "due"],
+    order_confirmed_v2: ["first_name", "ref", "due", "store_phone"],
     order_confirmed: ["first_name", "ref", "due"],
     order_shipped: ["first_name", "courier", "tracking", "due"],
     delivery_failed: ["first_name", "ref"],
@@ -72,7 +74,7 @@ export type MessageCase = "confirm" | "reminder" | "confirmed" | "shipped" | "ho
 export const CASES: { key: MessageCase; label: string; builtin: string }[] = [
     { key: "confirm", label: "رسالة التأكيد (أوردر جديد)", builtin: "order_confirm_v4 ← order_confirm_v3 ← order_confirm_v2 ← order_confirm_photo ← order_confirm" },
     { key: "reminder", label: "تذكير بالتأكيد (من الأتمتة)", builtin: "confirmation_reminder_v2 ← confirmation_reminder" },
-    { key: "confirmed", label: "المودريتور أكد الأوردر", builtin: "order_confirmed" },
+    { key: "confirmed", label: "المودريتور أكد الأوردر", builtin: "order_confirmed_v2 ← order_confirmed" },
     { key: "shipped", label: "الأوردر اتشحن", builtin: "order_shipped" },
     { key: "hold", label: "المندوب ماقدرش يوصله", builtin: "delivery_failed_photo ← delivery_failed" },
     { key: "returning", label: "الشحنة راجعة", builtin: "order_returning_photo ← order_returning" },

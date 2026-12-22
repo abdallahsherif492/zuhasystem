@@ -46,8 +46,9 @@ export interface WhatsAppSettings {
  * approved as they are.
  */
 export const PREPAY_PERCENT = 5;
-/** The owner's rule, said in every «طلبك اتأكد» message (auto-confirm.ts, prepay.ts). */
-export const INSPECT_BEFORE_RECEIPT = "📦 برجاء معاينة وتجربة المنتج مع المندوب قبل الاستلام، غير متاح استرجاع أو استبدال بعد الاستلام.";
+/** The owner's rule since 22 Dec 2026 (no courier lets a parcel be opened first), said in every «طلبك اتأكد» message (auto-confirm.ts, prepay.ts). */
+export const noInspection = (storePhone: string | null) =>
+    `📦 غير مسموح بفتح الشحنة قبل الاستلام، حفاظًا على المنتج من التلف وعلى التغليف.\nوفي حالة وجود أي مشكلة برجاء التواصل معنا واتساب${storePhone ? ` على رقم ${storePhone}` : " هنا"}.`;
 
 export interface WorkloadAlerts {
     enabled: boolean;

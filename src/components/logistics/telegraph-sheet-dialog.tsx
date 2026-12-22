@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, ChevronsUpDown, Download, FileSpreadsheet, Loader2 } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, ChevronsUpDown, Download, FileSpreadsheet, Loader2, Send, Truck, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
@@ -14,6 +14,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { arabicProductLabel } from "@/lib/orders/product-label";
 import { safeLocal } from "@/lib/safe-storage";
+import { courierBookAction, courierCancelAction, courierSendAction, type CourierSendResult } from "@/app/(dashboard)/logistics/courier-actions";
+import { KANGAROO_BOOK, KANGAROO_MAX_PER_FILE, KANGAROO_TEMPLATE_URL, kangarooValues } from "@/lib/shipping/kangaroo";
 import {
     ENGEZ_MAX_PER_FILE, ENGEZ_TEMPLATE_URL, KIND_LABEL, TELEGRAPH_MAX_PER_FILE, TELEGRAPH_TEMPLATE_URL, buildSheetFiles, buildTelegraphFiles,
     cellText, chunkSizes, collectAmount, egyptMobile, engezValues,
@@ -22,23 +24,41 @@ import {
 } from "@/lib/shipping/telegraph-sheet";
 
 /** The couriers whose upload sheet the system fills, and what differs between them. */
-export type SheetCourier = "telegraph" | "engez";
+export type SheetCourier = "telegraph" | "engez" | "kangaroo";
+/** The owner's rule for every courier (22 Dec 2026): no opening before it is received. */
+const NO_OPENING = "غير مسموح بفتح الشحنة أو المعاينة قبل الاستلام";
+const withNotes = (n: string, ...rest: string[]) => [cellText(n), rest.join(" - ")].filter(Boolean).join(" | ");
 const COURIER: Record<SheetCourier, {
-    title: string; url: string; listSheet: string; readBook: (rows: unknown[][]) => AreaBook; max: number;
+    title: string; name: string; url: string; max: number;
+    /** Its areas: read from a sheet of the template, or kept in the code. */
+    areas: { listSheet: string; readBook: (rows: unknown[][]) => AreaBook } | { book: AreaBook };
+    /** Whether this waybill number is one it gave (Engez) or takes (Kangaroo: the order's own). */
+    isIts?: (waybill: string, ref: string) => boolean;
+    /** Kinds it does not take. */
+    refuses?: Partial<Record<ShipmentKind, string>>;
     senderLabel: string; file: string; notes: (orderNotes: string) => string;
     build: (template: ArrayBuffer, rows: SheetRow[], max: number) => Promise<Uint8Array[]>;
 }> = {
     telegraph: {
-        title: "شيت تليغراف", url: TELEGRAPH_TEMPLATE_URL, listSheet: "الأقاليم", readBook: readAreaBook, max: TELEGRAPH_MAX_PER_FILE,
+        title: "شيت تليغراف", name: "تليغراف", url: TELEGRAPH_TEMPLATE_URL, areas: { listSheet: "الأقاليم", readBook: readAreaBook }, max: TELEGRAPH_MAX_PER_FILE,
         senderLabel: "الراسل الفرعي (كودكم عند تليغراف)", file: "telegraph",
-        notes: n => (n.trim() ? `${n} | قابل للكسر` : "قابل للكسر"),
+        notes: n => withNotes(n, "قابل للكسر", NO_OPENING),
         build: (t, rows, max) => buildTelegraphFiles(t, rows, max),
     },
     engez: {
-        title: "شيت انجز", url: ENGEZ_TEMPLATE_URL, listSheet: "Lists", readBook: readEngezBook, max: ENGEZ_MAX_PER_FILE,
+        title: "شيت انجز", name: "انجز", url: ENGEZ_TEMPLATE_URL, areas: { listSheet: "Lists", readBook: readEngezBook }, max: ENGEZ_MAX_PER_FILE,
+        isIts: w => /^NZ\d+$/i.test(w),
         senderLabel: "اسم الراسل الفرعي عند انجز", file: "engez",
-        notes: n => [cellText(n), "قابل للكسر - مسموح بفتح الشحنة - الشحن على المستلم"].filter(Boolean).join(" | "),
+        notes: n => withNotes(n, "قابل للكسر", NO_OPENING, "الشحن على المستلم"),
         build: (t, rows, max) => buildSheetFiles(t, rows, engezValues, max),
+    },
+    kangaroo: {
+        title: "شيت كانجارو", name: "كانجارو", url: KANGAROO_TEMPLATE_URL, areas: { book: KANGAROO_BOOK }, max: KANGAROO_MAX_PER_FILE,
+        isIts: (w, ref) => w.toLowerCase() === ref.toLowerCase(),
+        refuses: { return: "كانجارو مالهاش خدمة استرجاع من العميل، ابعته مع شركة تانية" },
+        senderLabel: "اسم الراسل عند كانجارو", file: "kangaroo",
+        notes: n => withNotes(n, "قابل للكسر", NO_OPENING, "الشحن على المستلم"),
+        build: (t, rows, max) => buildSheetFiles(t, rows, kangarooValues, max),
     },
 };
 
@@ -49,7 +69,14 @@ const COURIER: Record<SheetCourier, {
  * courier collects; whatever the system is not sure of is marked, and the
  * sheet cannot be downloaded while an order has no area, no valid phone, or a
  * return with no amount. More than 60 orders are split over several files.
+ *
+ * With `send`, the same review ends in the orders going to the courier by API: each
+ * gets its waybill number at once, and the box then asks whether to move them
+ * to Shipped.
  */
+
+/** Orders per request to the courier, so one answer never takes the server too long. */
+const SEND_AT_ONCE = 25;
 
 // The sub-sender Telegraph knows each business by, as on the sheets uploaded so far.
 const SENDER_DEFAULT: Record<string, string> = {
@@ -62,6 +89,8 @@ interface OrderData {
     notes: string | null; order_type: string | null;
     /** re-xxxxxxxx for an order made from a return/exchange request (20261213). */
     ref_code?: string | null;
+    /** The courier's own number, once the order was sent to it. */
+    courier_code?: string | null;
     customer_info: { name?: string; phone?: string; phone2?: string; address?: string; governorate?: string; raw_easyorders_gov?: string } | null;
     items: { quantity: number | null; unmapped_name: string | null; variant: { title: string | null; product: { id: string; name: string | null; description: string | null } | null } | null }[];
 }
@@ -76,6 +105,8 @@ interface Row {
     kind: ShipmentKind; kindFromText: boolean;
     amount: string; amountWhy?: string;
     collect: number; fromNotes: number | null;
+    /** Already at a courier under this number: shown, and never sent again. */
+    sent: string | null;
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
@@ -129,13 +160,16 @@ function toRow(o: OrderData, book: AreaBook): Row {
         gov: place.gov, area: place.area, placeCertainty: place.certainty, placeWhy: place.why,
         phoneRaw: phones.typed, phone: phones.phone || phones.typed, phone2: phones.phone2,
         phone2Dropped: !!String(ci.phone2 || "").trim() && !egyptMobile(ci.phone2) && !phones.phone2,
-        kind, kindFromText: fromText, amount, amountWhy, collect, fromNotes,
+        kind, kindFromText: fromText, amount, amountWhy, collect, fromNotes, sent: o.courier_code || null,
     };
 }
 
 type Problem = { level: "block" | "check"; text: string };
-function problemsOf(r: Row, book: AreaBook): Problem[] {
+function problemsOf(r: Row, book: AreaBook, refuses?: Partial<Record<ShipmentKind, string>>): Problem[] {
     const p: Problem[] = [];
+    if (r.sent) return p;
+    const refused = refuses?.[r.kind];
+    if (refused) p.push({ level: "block", text: refused });
     if (!r.gov || !book[r.gov]) p.push({ level: "block", text: "اختار المحافظة" });
     else if (!r.area || !book[r.gov].includes(r.area)) p.push({ level: "block", text: "اختار المنطقة" });
     else if (r.placeCertainty === "check" && r.placeWhy) p.push({ level: "check", text: r.placeWhy });
@@ -159,8 +193,13 @@ function download(name: string, bytes: Uint8Array) {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessName, orderIds, courier = "telegraph" }: {
+export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessName, orderIds, courier = "telegraph", send = false, onSent, onShip }: {
     open: boolean; onOpenChange: (open: boolean) => void; businessId: string; businessName: string; orderIds: string[]; courier?: SheetCourier;
+    /** Send them to the courier by API instead of downloading its sheet. */
+    send?: boolean;
+    onSent?: () => void;
+    /** Moves these orders to Shipped. */
+    onShip?: (orderIds: string[]) => Promise<void>;
 }) {
     const cfg = COURIER[courier];
     const senderKey = courier === "telegraph" ? `telegraph-sender:${businessId}` : `${courier}-sender:${businessId}`;
@@ -174,29 +213,44 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
     // A few hundred editable rows at once would freeze the page; more on demand.
     const [limit, setLimit] = useState(100);
     const [building, setBuilding] = useState(false);
+    const [progress, setProgress] = useState(0);
+    const [results, setResults] = useState<CourierSendResult[]>([]);
+    const [shipped, setShipped] = useState<"ask" | "moving" | "done" | "no">("ask");
+    const [cancelling, setCancelling] = useState<string | null>(null);
     const [files, setFiles] = useState<{ name: string; bytes: Uint8Array; count: number }[]>([]);
 
     useEffect(() => {
         if (!open) return;
         let gone = false;
-        setLoading(true); setError(null); setRows([]); setFiles([]); setShowAll(false); setLimit(100);
+        setLoading(true); setError(null); setRows([]); setFiles([]); setShowAll(false); setLimit(100); setResults([]); setShipped("ask"); setProgress(0);
         setSender(safeLocal.get(senderKey) || (courier === "telegraph" ? SENDER_DEFAULT[businessId] : null) || (businessId === "96e0b0f1-2a87-4b2d-90ba-cc5e9d9ce363" ? "Zuha Store" : businessName));
         (async () => {
             try {
-                const res = await fetch(cfg.url, { cache: "no-store" });
-                if (!res.ok) throw new Error(`قالب ${cfg.title} ماتحمّلش.`);
-                const buf = await res.arrayBuffer();
-                const XLSX = await import("xlsx");
-                const wb = XLSX.read(buf, { type: "array" });
-                const areasSheet = wb.Sheets[cfg.listSheet];
-                if (!areasSheet) throw new Error(`قالب ${cfg.title} مش سليم (مفيش صفحة المناطق).`);
-                const areaBook = cfg.readBook(XLSX.utils.sheet_to_json(areasSheet, { header: 1, defval: "" }) as unknown[][]);
+                let buf: ArrayBuffer | null = null;
+                let areaBook: AreaBook;
+                if (send && courier !== "telegraph") {
+                    const got = await courierBookAction(businessId, courier);
+                    if (got.error) throw new Error(got.error);
+                    areaBook = got.book;
+                } else {
+                    const res = await fetch(cfg.url, { cache: "no-store" });
+                    if (!res.ok) throw new Error(`قالب ${cfg.title} ماتحمّلش.`);
+                    buf = await res.arrayBuffer();
+                    if ("book" in cfg.areas) areaBook = cfg.areas.book;
+                    else {
+                        const XLSX = await import("xlsx");
+                        const wb = XLSX.read(buf, { type: "array" });
+                        const areasSheet = wb.Sheets[cfg.areas.listSheet];
+                        if (!areasSheet) throw new Error(`قالب ${cfg.title} مش سليم (مفيش صفحة المناطق).`);
+                        areaBook = cfg.areas.readBook(XLSX.utils.sheet_to_json(areasSheet, { header: 1, defval: "" }) as unknown[][]);
+                    }
+                }
                 const data: OrderData[] = [];
                 for (let i = 0; i < orderIds.length; i += 100) {
                     const read = (extra: string) => supabase.from("orders")
                         .select(`id, status, total_amount, paid_amount, payment_status, notes, order_type${extra}, customer_info, items:order_items(quantity, unmapped_name, variant:variants(title, product:products(id, name, description)))`)
                         .eq("business_id", businessId).in("id", orderIds.slice(i, i + 100));
-                    let { data: part, error: e } = await read(", ref_code");
+                    let { data: part, error: e } = await read(", ref_code, courier_code");
                     if (e) ({ data: part, error: e } = await read(""));
                     if (e) throw e;
                     data.push(...((part || []) as unknown as OrderData[]));
@@ -205,7 +259,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                 if (gone) return;
                 setTemplate(buf);
                 setBook(areaBook);
-                setRows(orderIds.map(id => byId.get(id)).filter((o): o is OrderData => !!o).map(o => toRow(o, areaBook)));
+                setRows(orderIds.map(id => byId.get(id)).filter((o): o is OrderData => !!o).map(o => toRow(o, areaBook)).map(r => (send ? { ...r, include: !r.sent } : { ...r, sent: null })));
             } catch (e) {
                 if (!gone) setError(e instanceof Error ? e.message : "حصلت مشكلة، جرّب تاني.");
             } finally {
@@ -213,14 +267,15 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
             }
         })();
         return () => { gone = true; };
-    }, [open, businessId, businessName, orderIds, cfg, courier, senderKey]);
+    }, [open, businessId, businessName, orderIds, cfg, courier, senderKey, send]);
 
     const govs = useMemo(() => Object.keys(book), [book]);
-    const checked = useMemo(() => rows.map(r => ({ r, problems: problemsOf(r, book) })), [rows, book]);
+    const checked = useMemo(() => rows.map(r => ({ r, problems: problemsOf(r, book, cfg.refuses) })), [rows, book, cfg]);
     const included = checked.filter(x => x.r.include);
     const blocked = included.filter(x => x.problems.some(p => p.level === "block"));
     const toCheck = included.filter(x => !x.problems.some(p => p.level === "block") && x.problems.length > 0);
-    const visible = showAll ? checked : checked.filter(x => x.problems.length > 0 || !x.r.include);
+    const failedNow = new Map(results.filter(x => !x.ok).map(x => [x.orderId, x.message]));
+    const visible = showAll ? checked : checked.filter(x => x.problems.length > 0 || !x.r.include || failedNow.has(x.r.id));
     const total = included.reduce((s, x) => s + (Number(x.r.amount) || 0), 0);
     const sizes = chunkSizes(included.length, cfg.max);
 
@@ -230,6 +285,64 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
         const amountWhy = kind === "return" ? (r.fromNotes !== null ? "المبلغ من الملاحظة: اللي المندوب هيدّيه للعميل" : "اكتب المبلغ: بالسالب لو المندوب هيدّي العميل فلوس")
             : kind === "exchange" ? "التحصيل في الاستبدال: اتأكد من الفرق" : undefined;
         patch(r.id, { kind, kindFromText: false, amount, amountWhy, contents: contentsFor(kind, r.itemsText, r.notes) });
+    };
+
+    const sendAll = async () => {
+        if (blocked.length || !included.length || courier === "telegraph") return;
+        const who = cellText(sender);
+        if (!who) { toast.error(`اكتب ${cfg.senderLabel}.`); return; }
+        safeLocal.set(senderKey, who);
+        setBuilding(true); setProgress(0); setShipped("ask");
+        const all: CourierSendResult[] = [];
+        let failure: string | null = null;
+        for (let i = 0; i < included.length && !failure; i += SEND_AT_ONCE) {
+            try {
+                const res = await courierSendAction(businessId, courier, included.slice(i, i + SEND_AT_ONCE).map(({ r }) => ({
+                    orderId: r.id, kind: r.kind, gov: r.gov!, area: r.area!, name: r.name, phone: r.phone, phone2: r.phone2, address: r.address,
+                    items: r.itemsText, contents: r.kind === "normal" ? r.arLabels || r.contents : r.contents, pieces: r.pieces,
+                    amount: Number(r.amount), notes: cfg.notes(r.notes), sender: who,
+                })));
+                if (res.error) failure = res.error;
+                all.push(...res.results);
+            } catch {
+                failure = "الموقع ماردش. اضغط ابعت تاني من غير ما تغيّر حاجة، الشحنات مش هتتكرر.";
+            }
+            setProgress(all.length);
+        }
+        setBuilding(false);
+        setResults(prev => [...prev.filter(p => !all.some(a => a.orderId === p.orderId)), ...all]);
+        const ok = new Map(all.filter(a => a.ok).map(a => [a.orderId, a.waybill!]));
+        // Sent ones leave the list; the ones that failed stay in it to be fixed and sent again.
+        setRows(prev => prev.map(r => (ok.has(r.id) ? { ...r, sent: ok.get(r.id)!, include: false } : r)));
+        if (failure) toast.error(failure);
+        const bad = all.length - ok.size;
+        if (bad) toast.error(`${bad} أوردر ماتبعتش، السبب مكتوب جنب كل واحد`);
+        if (ok.size) { toast.success(`اتبعت ${ok.size} أوردر ل${cfg.name}`); onSent?.(); }
+    };
+
+    const cancelOne = async (r: Row) => {
+        if (courier === "telegraph" || !window.confirm(`نلغي بوليصة ${r.sent} عند ${cfg.name}؟ الأوردر ${r.ref} هيرجع ينفع يتبعت تاني.`)) return;
+        setCancelling(r.id);
+        const res = await courierCancelAction(businessId, courier, r.id).catch(() => ({ ok: false, error: "الموقع ماردش، جرّب تاني." }));
+        setCancelling(null);
+        if (!res.ok) { toast.error(res.error || "البوليصة ماتلغتش."); return; }
+        toast.success(`بوليصة ${r.sent} اتلغت`);
+        setResults(prev => prev.filter(p => p.orderId !== r.id));
+        patch(r.id, { sent: null, include: false });
+        onSent?.();
+    };
+
+    const sentNow = results.filter(x => x.ok);
+    const toShip = sentNow.map(x => x.orderId).filter(id => rows.find(r => r.id === id)?.status.toLowerCase() !== "shipped");
+    const ship = async () => {
+        setShipped("moving");
+        const moving = toShip;
+        try {
+            await onShip?.(moving);
+            setRows(prev => prev.map(r => (moving.includes(r.id) ? { ...r, status: "Shipped" } : r)));
+            setShipped("done");
+        }
+        catch { setShipped("ask"); toast.error("الأوردرات ماتنقلتش لـ Shipped. جرّب تاني."); }
     };
 
     const build = async () => {
@@ -243,7 +356,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                 ref: r.ref, kind: r.kind, name: r.name, gov: r.gov!, area: r.area!, phone: egyptMobile(r.phone)!, phone2: r.phone2,
                 address: r.address, contents: r.contents, amount: Number(r.amount),
                 notes: cfg.notes(r.notes), sender: who, items: r.itemsText, pieces: r.pieces,
-                ...(courier === "engez" ? { contents: r.kind === "normal" ? r.arLabels || r.contents : r.contents } : {}),
+                ...(courier !== "telegraph" ? { contents: r.kind === "normal" ? r.arLabels || r.contents : r.contents } : {}),
             }));
             const out = await cfg.build(template, sheetRows, cfg.max);
             const day = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
@@ -266,10 +379,10 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
         <Dialog open={open} onOpenChange={o => { if (!building) onOpenChange(o); }}>
             <DialogContent dir="rtl" className="max-h-[94dvh] w-[calc(100vw-1rem)] max-w-6xl overflow-y-auto p-4 sm:p-6">
                 <DialogHeader className="ps-8 text-start">
-                    <DialogTitle className="flex items-center gap-2"><FileSpreadsheet className="h-5 w-5 text-sky-600" />{cfg.title}</DialogTitle>
+                    <DialogTitle className="flex items-center gap-2">{send ? <><Send className="h-5 w-5 text-emerald-600" />إرسال ل{cfg.name}</> : <><FileSpreadsheet className="h-5 w-5 text-sky-600" />{cfg.title}</>}</DialogTitle>
                     <DialogDescription>
-                        كل أوردر بمحافظته ومنطقته من قايمة {courier === "engez" ? "انجز" : "تليغراف"}، والمبلغ اللي المندوب هيحصّله (الإجمالي ناقص المدفوع).
-                        راجع اللي متعلّم عليه، والشيت مش هيتحمّل وفيه أوردر ناقصه حاجة.
+                        كل أوردر بمحافظته ومنطقته من قايمة {cfg.name}، والمبلغ اللي المندوب هيحصّله (الإجمالي ناقص المدفوع).
+                        {send ? `راجع اللي متعلّم عليه، وبعدها ابعتهم مرة واحدة. ${courier === "kangaroo" ? "رقم البوليصة هو رقم الأوردر." : `كل أوردر بياخد رقم بوليصته من ${cfg.name} على طول.`}` : "راجع اللي متعلّم عليه، والشيت مش هيتحمّل وفيه أوردر ناقصه حاجة."}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -279,6 +392,26 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                     <p className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</p>
                 ) : (
                     <div className="space-y-3">
+                        {send && sentNow.length > 0 && (
+                            <div className="space-y-3 rounded-lg border border-emerald-300 bg-emerald-50 p-4 dark:bg-emerald-950/30">
+                                <p className="flex items-center gap-2 font-semibold text-emerald-800 dark:text-emerald-300"><CheckCircle2 className="h-5 w-5" />اتبعت {sentNow.length} أوردر ل{cfg.name}</p>
+                                <ul className="flex max-h-32 flex-wrap gap-2 overflow-y-auto text-xs">
+                                    {sentNow.map(x => <li key={x.orderId} dir="ltr" className="rounded border bg-background px-2 py-1 font-mono">{x.ref} → <b>{x.waybill}</b></li>)}
+                                </ul>
+                                {sentNow.filter(x => x.message).map(x => <p key={x.orderId} className="text-sm text-amber-800 dark:text-amber-300">{x.ref}: {x.message}</p>)}
+                                <div className="flex flex-wrap items-center gap-2 border-t border-emerald-200 pt-3">
+                                    {onShip && shipped !== "no" && (toShip.length > 0 || shipped === "done") && (toShip.length === 0
+                                        ? <span className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800 dark:text-emerald-300"><Truck className="h-4 w-4" />الأوردرات بقت Shipped</span>
+                                        : <>
+                                            <span className="text-sm font-semibold">ننقل {toShip.length} أوردر لـ Shipped؟</span>
+                                            <Button size="sm" className="gap-1.5 bg-emerald-600 hover:bg-emerald-700" disabled={shipped === "moving"} onClick={ship}>
+                                                {shipped === "moving" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Truck className="h-4 w-4" />}أيوه، انقلهم
+                                            </Button>
+                                            <Button size="sm" variant="outline" disabled={shipped === "moving"} onClick={() => setShipped("no")}>لأ، سيبهم زي ما هم</Button>
+                                        </>)}
+                                </div>
+                            </div>
+                        )}
                         <div className="flex flex-wrap items-end gap-3">
                             <label className="space-y-1">
                                 <span className="block text-xs font-semibold text-muted-foreground">{cfg.senderLabel}</span>
@@ -288,7 +421,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                                 <span className="rounded-full bg-emerald-50 px-3 py-1 font-semibold text-emerald-700">{included.length - blocked.length - toCheck.length} تمام</span>
                                 {toCheck.length > 0 && <span className="rounded-full bg-amber-50 px-3 py-1 font-semibold text-amber-800">{toCheck.length} راجعهم</span>}
                                 {blocked.length > 0 && <span className="rounded-full bg-red-50 px-3 py-1 font-semibold text-red-700">{blocked.length} ناقصهم حاجة</span>}
-                                {rows.length - included.length > 0 && <span className="rounded-full bg-muted px-3 py-1 font-semibold text-muted-foreground">{rows.length - included.length} مش في الشيت</span>}
+                                {rows.length - included.length > 0 && <span className="rounded-full bg-muted px-3 py-1 font-semibold text-muted-foreground">{rows.length - included.length} {send ? "مش هيتبعتوا" : "مش في الشيت"}</span>}
                             </div>
                             <Button variant="ghost" size="sm" className="ms-auto" onClick={() => setShowAll(v => !v)}>
                                 {showAll ? "اعرض اللي محتاج مراجعة بس" : `اعرض كل الأوردرات (${rows.length})`}
@@ -306,10 +439,23 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                             <div className="divide-y rounded-lg border">
                                 {visible.slice(0, limit).map(({ r, problems }) => {
                                     const block = problems.some(p => p.level === "block");
+                                    if (r.sent) return (
+                                        <div key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-emerald-50/60 p-3 dark:bg-emerald-950/20">
+                                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                                            <span className="font-mono text-sm font-bold" dir="ltr">{r.ref}</span>
+                                            <span className="font-semibold">{r.name || "—"}</span>
+                                            <span className="text-sm text-emerald-800 dark:text-emerald-300">متبعت برقم <bdi className="font-mono font-bold">{r.sent}</bdi></span>
+                                            {cfg.isIts?.(r.sent, r.ref) && (
+                                                <Button size="sm" variant="ghost" className="ms-auto h-8 gap-1.5 text-red-700 hover:text-red-800" disabled={!!cancelling || building} onClick={() => cancelOne(r)}>
+                                                    {cancelling === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <XCircle className="h-3.5 w-3.5" />}الغي البوليصة
+                                                </Button>
+                                            )}
+                                        </div>
+                                    );
                                     return (
                                         <div key={r.id} className={cn("space-y-2 p-3", !r.include ? "opacity-50" : block ? "bg-red-50/60 dark:bg-red-950/20" : problems.length ? "bg-amber-50/50 dark:bg-amber-950/20" : "")}>
                                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                                                <Checkbox checked={r.include} onCheckedChange={v => patch(r.id, { include: !!v })} aria-label="في الشيت" />
+                                                <Checkbox checked={r.include} onCheckedChange={v => patch(r.id, { include: !!v })} aria-label={send ? "يتبعت" : "في الشيت"} />
                                                 <span className="font-mono text-sm font-bold" dir="ltr">{r.ref}</span>
                                                 <span className="font-semibold">{r.name || "—"}</span>
                                                 <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={r.address}>{r.address}</span>
@@ -335,6 +481,9 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                                             </div>
                                             {r.kind === "return" && r.notes.trim() && (
                                                 <p className="rounded bg-background/80 px-2 py-1 text-xs text-muted-foreground">الملاحظة: {cellText(r.notes)}</p>
+                                            )}
+                                            {failedNow.has(r.id) && (
+                                                <p className="flex items-center gap-1 text-sm font-semibold text-red-700"><XCircle className="h-4 w-4 shrink-0" />ماتبعتش: {failedNow.get(r.id)}</p>
                                             )}
                                             {problems.length > 0 && (
                                                 <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
@@ -373,12 +522,17 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                 <DialogFooter className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
                     <p className="text-sm text-muted-foreground">
                         {included.length} أوردر، التحصيل {fmt(Math.round(total * 100) / 100)} جنيه
-                        {sizes.length > 1 && <> · هيتقسم على {sizes.length} ملفات ({sizes.join(" + ")})</>}
+                        {!send && sizes.length > 1 && <> · هيتقسم على {sizes.length} ملفات ({sizes.join(" + ")})</>}
                     </p>
-                    <Button onClick={build} disabled={loading || !!error || building || blocked.length > 0 || included.length === 0} className="min-w-40 gap-2">
+                    {send ? (
+                        <Button onClick={sendAll} disabled={loading || !!error || building || blocked.length > 0 || included.length === 0} className="min-w-40 gap-2 bg-emerald-600 hover:bg-emerald-700">
+                            {building ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                            {building ? `بيتبعت… ${progress} من ${included.length}` : blocked.length > 0 ? `كمّل ${blocked.length} أوردر الأول` : `ابعت ${included.length} ل${cfg.name}`}
+                        </Button>
+                    ) : <Button onClick={build} disabled={loading || !!error || building || blocked.length > 0 || included.length === 0} className="min-w-40 gap-2">
                         {building ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                         {blocked.length > 0 ? `كمّل ${blocked.length} أوردر الأول` : "حمّل الشيت"}
-                    </Button>
+                    </Button>}
                 </DialogFooter>
             </DialogContent>
         </Dialog>

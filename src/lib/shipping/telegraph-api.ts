@@ -118,7 +118,7 @@ export async function sendReturnShipment(config: TelegraphConfig, s: ReturnShipm
         typeCode: "RTS",
         priceTypeCode: "INCLD",
         paymentTypeCode: "COLC",
-        openableCode: "Y",
+        openableCode: "N",
         piecesCount: 1,
         weight: 1,
         price: Math.min(0, Math.round(s.price)),
