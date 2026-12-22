@@ -33,6 +33,7 @@ import { subDays, format } from "date-fns";
 
 import { FilterX, Upload, X, ScanLine, Check } from "lucide-react";
 import { CourierMenus } from "@/components/logistics/courier-menus";
+import { CourierBar, NO_COURIER, PrepareDialog, ReserveMenu, type CompanyDots } from "@/components/logistics/courier-reserve";
 import Papa from "papaparse";
 import { Checkbox } from "@/components/ui/checkbox";
 import { MultiSelect, Option } from "@/components/ui/multi-select";
@@ -139,6 +140,13 @@ function LogisticsContent() {
     const kangarooEnabled = !!(kangarooConfig?.enabled && kangarooConfig?.companyId && kangarooConfig?.accessToken);
     const [sheetSend, setSheetSend] = useState(false);
     const sheetCompanyId: string | undefined = { telegraph: telegraphConfig, engez: engezConfig, kangaroo: kangarooConfig }[sheetCourier]?.shippingCompanyId || undefined;
+    // Each courier's own colour, by its row in the shipping companies.
+    const companyDots: CompanyDots = Object.fromEntries(([
+        [telegraphEnabled && telegraphConfig?.shippingCompanyId, "bg-sky-600"], [engezEnabled && engezConfig?.shippingCompanyId, "bg-emerald-700"],
+        [kangarooEnabled && kangarooConfig?.shippingCompanyId, "bg-amber-700"], [turboEnabled && turboConfig?.shippingCompanyId, "bg-orange-600"],
+    ] as [string | false | undefined, string][]).filter(([id]) => !!id));
+    // Orders on their way to Prepared, while the dialog asks which courier they are for.
+    const [preparing, setPreparing] = useState<string[]>([]);
     const { startAction, completeAction, failAction } = useActionFeedback();
     const searchParams = useSearchParams();
     const router = useRouter();
@@ -289,10 +297,13 @@ function LogisticsContent() {
             return;
         }
 
+        if (newStatus === "Prepared") { setPreparing([orderId]); return; }
+
         const action = () => {
             if (newStatus === "Shipped") {
                 const order = orders.find(o => o.id === orderId);
                 if (order && !order.shipping_company_id) {
+                    setSelectedCompanyId("");
                     setPendingStatusChange({ orderIds: [orderId], status: newStatus });
                     setShippingDialogOpen(true);
                     return;
@@ -453,14 +464,82 @@ function LogisticsContent() {
         }
     };
 
-    const confirmShippingAssignment = () => {
-        if (!selectedCompanyId) {
-            toast.error("Please select a shipping company");
+    // Orders about to ship: a reserved one keeps its courier unless another is picked for all of them.
+    const companyOf = (id: string): string | null => orders.find(o => o.id === id)?.shipping_company_id || null;
+    const shippingNow = (pendingStatusChange?.orderIds || []).map(id => ({ id, company: companyOf(id) }));
+    const shippingWithout = shippingNow.filter(o => !o.company).map(o => o.id);
+    const shippingReserved = shippingNow.filter(o => o.company).map(o => o.id);
+    const reservedSummary = shippingCompanies.map(x => ({ id: x.id as string, name: x.name as string, n: shippingNow.filter(o => o.company === x.id).length })).filter(x => x.n > 0);
+
+    const confirmShippingAssignment = async () => {
+        if (!pendingStatusChange) return;
+        const { orderIds, status } = pendingStatusChange;
+        if (shippingWithout.length && !selectedCompanyId) {
+            toast.error(c("اختار شركة الشحن", "Please select a shipping company"));
             return;
         }
-        if (pendingStatusChange) {
-            executeStatusUpdate(pendingStatusChange.orderIds, pendingStatusChange.status, selectedCompanyId);
+        if (shippingWithout.length && shippingReserved.length) {
+            try {
+                await executeStatusUpdate(shippingReserved, status, undefined, undefined, true);
+                await executeStatusUpdate(shippingWithout, status, selectedCompanyId, undefined, true);
+            } catch { /* executeStatusUpdate has said so */ }
+            return;
         }
+        executeStatusUpdate(orderIds, status, selectedCompanyId || undefined);
+    };
+
+    /** Reserves Prepared orders for a courier, moves the reservation to another, or takes it off (null). */
+    const reserveFor = async (ids: string[], companyId: string | null) => {
+        if (!activeBusiness || !ids.length) return;
+        const nameOf = (id: string | null) => shippingCompanies.find(x => x.id === id)?.name || c("من غير حجز", "none");
+        const picked = ids.map(id => orders.find(o => o.id === id)).filter(Boolean);
+        const prepared = picked.filter(o => (o.status || "").toLowerCase().trim() === "prepared");
+        const single = ids.length === 1;
+        // A waybill is already out for these: moving the reservation would not cancel it.
+        const sent = prepared.filter(o => o.courier_code);
+        if (single && sent.length && !window.confirm(c(
+            `الأوردر ده متبعت فعلًا برقم ${sent[0].courier_code}. تغيير الشركة هنا مش بيلغي البوليصة عندهم. نكمّل؟`,
+            `This order already has waybill ${sent[0].courier_code}. Changing the courier here does not cancel it. Continue?`))) return;
+        const targets = (single ? prepared : prepared.filter(o => !o.courier_code)).filter(o => (o.shipping_company_id || null) !== companyId);
+        const skipped = [
+            picked.length - prepared.length > 0 ? c(`${picked.length - prepared.length} مش Prepared`, `${picked.length - prepared.length} not Prepared`) : "",
+            !single && sent.length ? c(`${sent.length} متبعتين ببوليصة`, `${sent.length} already have a waybill`) : "",
+        ].filter(Boolean).join(c("، ", ", "));
+        if (!targets.length) {
+            toast.info(c(`مفيش حجز اتغيّر${skipped ? ` (${skipped})` : ""}`, `No reservation changed${skipped ? ` (${skipped})` : ""}`));
+            return;
+        }
+        const done = new Set<string>();
+        try {
+            startAction(c("بنغيّر الحجز...", "Changing the reservation..."));
+            for (let i = 0; i < targets.length; i += 100) {
+                // Only while still Prepared: someone may have shipped one meanwhile.
+                const { data, error } = await supabase.from("orders").update({ shipping_company_id: companyId })
+                    .eq("business_id", activeBusiness.id).in("id", targets.slice(i, i + 100).map(o => o.id)).in("status", ["Prepared", "prepared"]).select("id");
+                if (error) throw error;
+                for (const o of data || []) done.add(o.id);
+            }
+            completeAction(companyId
+                ? c(`${done.size} أوردر اتحجزوا لـ ${nameOf(companyId)}`, `${done.size} reserved for ${nameOf(companyId)}`)
+                : c(`اتشال حجز ${done.size} أوردر`, `Reservation removed from ${done.size}`));
+            const missed = targets.length - done.size;
+            if (skipped || missed) toast.warning(c(
+                `ماتغيّرش: ${[skipped, missed ? `${missed} حالتهم اتغيّرت من مكان تاني` : ""].filter(Boolean).join("، ")}`,
+                `Left as they were: ${[skipped, missed ? `${missed} changed status elsewhere` : ""].filter(Boolean).join(", ")}`));
+        } catch (error) {
+            console.error("Failed to change the reservation", error);
+            failAction(done.size ? c(`اتغيّر حجز ${done.size} بس، جرّب الباقي تاني`, `Only ${done.size} changed, try the rest again`) : c("الحجز ماتغيّرش، جرّب تاني", "Failed to change the reservation"));
+        }
+        if (!done.size) return;
+        setOrders(prev => prev.map(o => (done.has(o.id) ? { ...o, shipping_company_id: companyId } : o)));
+        const changed = targets.filter(o => done.has(o.id));
+        const from = Array.from(new Set(changed.map(o => nameOf(o.shipping_company_id || null))));
+        logBusinessAction({
+            businessId: activeBusiness.id, userEmail: currentUser?.email || "Staff", actionType: "edit", entityType: "order", entityId: changed[0].id,
+            entityName: changed.length === 1 ? `Order #${changed[0].id.slice(0, 8)} (${changed[0].customer_info?.name || "Customer"})` : `${changed.length} orders → ${nameOf(companyId)}`,
+            changes: [{ field: "Reserved courier", old_value: from.join("، "), new_value: nameOf(companyId) }],
+            metadata: { source: "courier_reserve", count: changed.length, shipping_company_id: companyId, orders: changed.map(o => ({ id: o.id, reference: o.id.slice(0, 8), from_company: nameOf(o.shipping_company_id || null) })) },
+        });
     };
 
     const handleBulkStatusChange = (status: string) => {
@@ -474,8 +553,11 @@ function LogisticsContent() {
             return;
         }
 
+        if (status === "Prepared") { setPreparing(ids); return; }
+
         const action = () => {
             if (status === "Shipped") {
+                setSelectedCompanyId("");
                 setPendingStatusChange({ orderIds: ids, status });
                 setShippingDialogOpen(true);
             } else {
@@ -505,6 +587,7 @@ function LogisticsContent() {
     };
 
     const updateShippingCompany = async (orderId: string, companyId: string) => {
+        if ((orders.find(o => o.id === orderId)?.status || "").toLowerCase().trim() === "prepared") return reserveFor([orderId], companyId || null);
         try {
             startAction("Assigning shipping company...");
             const { error } = await supabase
@@ -563,7 +646,7 @@ function LogisticsContent() {
     // 1. Filter Logic
     // Every filter, or every filter but the status one: the status tiles count
     // from the latter, so picking a status does not zero the others.
-    const passesFilters = (order: any, withStatus: boolean) => {
+    const passesFilters = (order: any, withStatus: boolean, withCompany = true) => {
         // Search
         // Search
         if (searchQuery) {
@@ -595,9 +678,7 @@ function LogisticsContent() {
         if (withStatus && statusFilter.length > 0 && !statusFilter.includes(order.status)) return false;
 
         // Company Filter
-        if (companyFilter.length > 0) {
-            if (!order.shipping_company_id || !companyFilter.includes(order.shipping_company_id)) return false;
-        }
+        if (withCompany && companyFilter.length > 0 && !companyFilter.includes(order.shipping_company_id || NO_COURIER)) return false;
 
         // Product Filter
         if (productFilter.length > 0) {
@@ -620,6 +701,9 @@ function LogisticsContent() {
     };
     const filteredOrders = orders.filter(o => passesFilters(o, true));
     const ordersAnyStatus = orders.filter(o => passesFilters(o, false));
+    // The courier buttons count from every filter but their own.
+    const companyCounts = new Map<string, number>();
+    for (const o of orders) if (passesFilters(o, true, false)) { const k = o.shipping_company_id || NO_COURIER; companyCounts.set(k, (companyCounts.get(k) || 0) + 1); }
 
     // Selection Handlers
     const handleSelectAll = (checked: boolean) => {
@@ -840,6 +924,10 @@ function LogisticsContent() {
             <PrepQueue onMoved={() => fetchOrders()} />
             {/* Filters Bar */}
             <div id="logistics-filters" className="bg-muted/40 p-4 rounded-lg space-y-4">
+                <CourierBar ar={ar} companies={shippingCompanies} dots={companyDots} counts={companyCounts} selected={companyFilter} onSelect={setCompanyFilter}
+                    preparedCount={ordersAnyStatus.filter(o => o.status === "Prepared").length}
+                    preparedOnly={statusFilter.length === 1 && statusFilter[0] === "Prepared"}
+                    onPreparedOnly={() => setStatusFilter(prev => (prev.length === 1 && prev[0] === "Prepared" ? [] : ["Prepared"]))} />
                 {/* Stacks until lg. Squeezing the search box and four filter
                     dropdowns onto one line only works on a wide desktop; below
                     that the row overflowed and took the page with it. */}
@@ -880,7 +968,7 @@ function LogisticsContent() {
                             className="bg-white"
                         />
                         <MultiSelect
-                            options={shippingCompanies.map(c => ({ label: c.name, value: c.id }))}
+                            options={[...shippingCompanies.map(x => ({ label: x.name, value: x.id })), { label: c("من غير شركة", "No courier"), value: NO_COURIER }]}
                             selected={companyFilter}
                             onChange={setCompanyFilter}
                             placeholder={t("Shipping Company")}
@@ -898,7 +986,13 @@ function LogisticsContent() {
                         <div className="flex flex-wrap items-center gap-2">
                             <CourierMenus ar={ar} exporting={exporting} onSheet={x => openSheet(x, false)} onExport={exportSheet}
                                 enabled={{ telegraph: telegraphEnabled, engez: engezEnabled, kangaroo: kangarooEnabled, turbo: turboEnabled }}
-                                onSend={x => { if (x === "turbo") { setTurboIds(Array.from(selectedOrders)); setTurboOpen(true); } else openSheet(x, true); }} />
+                                onSend={x => {
+                                    if (x !== "turbo") { openSheet(x, true); return; }
+                                    const other = orders.filter(o => selectedOrders.has(o.id) && o.shipping_company_id && turboConfig?.shippingCompanyId && o.shipping_company_id !== turboConfig.shippingCompanyId).length;
+                                    if (other && !window.confirm(c(`${other} من الأوردرات دي محجوزين لشركة تانية مش تربو. نكمّل؟`, `${other} of these are reserved for another courier. Continue?`))) return;
+                                    setTurboIds(Array.from(selectedOrders)); setTurboOpen(true);
+                                }} />
+                            <ReserveMenu ar={ar} companies={shippingCompanies} dots={companyDots} onReserve={id => reserveFor(Array.from(selectedOrders), id)} />
                             {/* Every status the page knows (STATUSES); always empty, so the same status can be picked again for the next selection. */}
                             <Select value="" onValueChange={handleBulkStatusChange}>
                                 <SelectTrigger className="w-[180px] h-8 bg-white">
@@ -1012,11 +1106,17 @@ function LogisticsContent() {
                                             value={order.shipping_company_id || ""}
                                             onChange={(e) => updateShippingCompany(order.id, e.target.value)}
                                         >
-                                            <option value="">No Company</option>
+                                            <option value="">{order.status === "Prepared" ? c("مش محجوز", "Not reserved") : "No Company"}</option>
                                             {shippingCompanies.map(c => (
                                                 <option key={c.id} value={c.id}>{c.name}</option>
                                             ))}
                                         </select>
+                                        {order.status === "Prepared" && order.shipping_company_id && (
+                                            <div className="mt-1 flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+                                                <span className={cn("h-2 w-2 rounded-full", companyDots[order.shipping_company_id] || "bg-slate-400")} />
+                                                {order.courier_code ? c(`متبعت: ${order.courier_code}`, `Sent: ${order.courier_code}`) : c("محجوز", "Reserved")}
+                                            </div>
+                                        )}
                                     </TableCell>
                                 </TableRow>
                             ))}
@@ -1047,7 +1147,7 @@ function LogisticsContent() {
 
             {activeBusiness && (
                 <TelegraphSheetDialog open={!!telegraphIds} onOpenChange={o => { if (!o) setTelegraphIds(null); }}
-                    businessId={activeBusiness.id} businessName={activeBusiness.name} orderIds={telegraphIds ?? EMPTY_IDS} courier={sheetCourier} companyId={sheetCompanyId}
+                    businessId={activeBusiness.id} businessName={activeBusiness.name} orderIds={telegraphIds ?? EMPTY_IDS} courier={sheetCourier} companyId={sheetCompanyId} companies={shippingCompanies}
                     send={sheetSend} onSent={() => fetchOrders(true)} onShip={ids => executeStatusUpdate(ids, "Shipped", sheetCompanyId, undefined, true)} />
             )}
 
@@ -1056,23 +1156,41 @@ function LogisticsContent() {
                                  orderIds={turboIds} onSent={fetchOrders} />
             )}
 
+            <PrepareDialog ar={ar} count={preparing.length} companies={shippingCompanies} dots={companyDots}
+                stock={preparing.some(id => !STOCK_OUT_STATUSES.includes((orders.find(o => o.id === id)?.status || "").toLowerCase().trim()))}
+                current={new Set(preparing.map(companyOf)).size === 1 ? companyOf(preparing[0]) : null}
+                onClose={() => setPreparing([])}
+                onConfirm={companyId => { const ids = preparing; setPreparing([]); executeStatusUpdate(ids, "Prepared", companyId); }} />
+
             {/* Shipping Assignment Dialog */}
             <Dialog open={shippingDialogOpen} onOpenChange={setShippingDialogOpen}>
-                <DialogContent>
+                <DialogContent dir={ar ? "rtl" : "ltr"}>
                     <DialogHeader>
-                        <DialogTitle>Select Shipping Company</DialogTitle>
+                        <DialogTitle>{c("شركة الشحن", "Shipping company")}</DialogTitle>
                         <DialogDescription>
-                            You must assign a courier/company to mark this as Shipped.
+                            {!shippingReserved.length ? c("لازم تختار شركة الشحن عشان الأوردر يبقى Shipped.", "You must assign a courier/company to mark this as Shipped.")
+                                : shippingWithout.length ? c(`المحجوز هيتشحن على شركته، واختار شركة للـ ${shippingWithout.length} اللي مش محجوزين.`, `Reserved orders keep their courier. Pick one for the ${shippingWithout.length} without.`)
+                                    : c("كل أوردر هيتشحن على الشركة المحجوز ليها، إلا لو اخترت شركة واحدة للكل.", "Each order ships with its own courier, unless you pick one for all.")}
                         </DialogDescription>
                     </DialogHeader>
                     <div className="space-y-4 py-4">
                         <div className="space-y-2">
-                            <Label>Shipping Company</Label>
-                            <Select value={selectedCompanyId} onValueChange={setSelectedCompanyId}>
+                            {reservedSummary.length > 0 && (
+                                <div className="flex flex-wrap gap-2 pb-2">
+                                    {reservedSummary.map(x => (
+                                        <span key={x.id} className="flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-semibold">
+                                            <span className={cn("h-2.5 w-2.5 rounded-full", companyDots[x.id] || "bg-slate-400")} />{x.name} {x.n}
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
+                            <Label>{shippingReserved.length && shippingWithout.length ? c(`شركة الـ ${shippingWithout.length} اللي مش محجوزين`, `Courier for the ${shippingWithout.length} without`) : c("شركة الشحن", "Shipping Company")}</Label>
+                            <Select value={selectedCompanyId || (shippingWithout.length ? "" : "own")} onValueChange={v => setSelectedCompanyId(v === "own" ? "" : v)}>
                                 <SelectTrigger>
-                                    <SelectValue placeholder="Select Company" />
+                                    <SelectValue placeholder={c("اختار الشركة", "Select Company")} />
                                 </SelectTrigger>
                                 <SelectContent>
+                                    {!shippingWithout.length && <SelectItem value="own">{c("كل أوردر على شركته", "Each with its own courier")}</SelectItem>}
                                     {shippingCompanies.map(c => (
                                         <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
                                     ))}

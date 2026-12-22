@@ -1,5 +1,6 @@
 "use client";
 
+import { stageOf } from "@/components/logistics/logistics-analytics";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { DateRangePicker } from "@/components/date-range-picker";
@@ -90,7 +91,8 @@ export function ShippingAnalytics() {
                     hasMore = false;
                 }
             }
-            const orders = allOrders;
+            // Still in our warehouse: only reserved for the courier.
+            const orders = allOrders.filter(o => stageOf(o.status) !== "warehouse");
 
             // 3. Aggregate
             const map = new Map<string, CompanyMetrics>();

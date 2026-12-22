@@ -1,5 +1,6 @@
 "use client";
 
+import { stageOf } from "@/components/logistics/logistics-analytics";
 import { useEffect, useState, Suspense } from "react";
 import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
@@ -105,7 +106,7 @@ function ShippingCompanyDetailsContent() {
             }
 
             // 2. Fetch Orders
-            const { data: ordersData, error: ordersError } = await supabase
+            const { data: allOrders, error: ordersError } = await supabase
                 .from('orders')
                 .select('id, status, total_amount, shipping_cost, created_at, customer_info')
                 .eq('business_id', activeBusiness.id)
@@ -115,6 +116,8 @@ function ShippingCompanyDetailsContent() {
                 .order('created_at', { ascending: false });
 
             if (ordersError) throw ordersError;
+            // Still in our warehouse: only reserved for the courier.
+            const ordersData = (allOrders || []).filter(o => stageOf(o.status) !== "warehouse");
 
             setOrders(ordersData || []);
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, CircleAlert, ClipboardList, HandCoins, Loader2, MapPin, PackageCheck, PackageX, RefreshCw, Search, ShoppingCart, X } from "lucide-react";
+import { Bookmark, Check, CircleAlert, ClipboardList, HandCoins, Loader2, MapPin, PackageCheck, PackageX, RefreshCw, Search, ShoppingCart, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
@@ -66,6 +66,15 @@ export default function PurchasesPage() {
     const [shown, setShown] = useState(SHOWN);
     const [picked, setPicked] = useState<Record<string, Set<number>>>({});
     const [busy, setBusy] = useState<Set<string>>(new Set());
+    // The courier the orders prepared from here on are reserved for; none until picked.
+    const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
+    const [reserve, setReserve] = useState("none");
+    const reserveName = companies.find(x => x.id === reserve)?.name;
+    useEffect(() => {
+        setReserve("none"); setCompanies([]);
+        if (!businessId) return;
+        supabase.from("shipping_companies").select("id, name").eq("business_id", businessId).eq("active", true).order("name").then(({ data }) => setCompanies(data || []));
+    }, [businessId]);
 
     const load = useCallback(async () => {
         if (!businessId) return;
@@ -120,17 +129,17 @@ export default function PurchasesPage() {
         setBusy(prev => new Set(prev).add(o.id));
         try {
             // Only while it is still waiting at the shelf: someone may have moved it meanwhile.
-            const { data, error } = await supabase.from("orders").update({ status: "Prepared" })
+            const { data, error } = await supabase.from("orders").update({ status: "Prepared", ...(reserveName ? { shipping_company_id: reserve } : {}) })
                 .eq("business_id", businessId).eq("id", o.id).in("status", OPEN_STATUSES).select("id");
             if (error) throw error;
             if (!data?.length) {
                 toast.warning(`#${o.id.slice(0, 8).toUpperCase()} اتغيّرت حالته من مكان تاني، فشلناه من القايمة.`);
             } else {
-                toast.success(`#${o.id.slice(0, 8).toUpperCase()} اتجهّز ✓`);
+                toast.success(`#${o.id.slice(0, 8).toUpperCase()} اتجهّز ✓${reserveName ? ` ومحجوز لـ ${reserveName}` : ""}`);
                 logBusinessAction({
                     businessId, userEmail: currentUser?.email || "Staff", actionType: "update_status", entityType: "order", entityId: o.id,
                     entityName: `Order #${o.id.slice(0, 8)} (${o.customer.name})`, changes: [{ field: "Status", old_value: o.status, new_value: "Prepared" }],
-                    metadata: { from_page: "purchases", priority_rank: o.rank },
+                    metadata: { from_page: "purchases", priority_rank: o.rank, ...(reserveName ? { shipping_company_id: reserve } : {}) },
                 });
                 syncStatusToEasyOrders(o.id, "Prepared", businessId).catch(err => console.error("EasyOrders status sync", err));
             }
@@ -194,6 +203,15 @@ export default function PurchasesPage() {
                                 {govs.map(([g, n]) => <SelectItem key={g} value={g}>{governorateArabic(g) || g} ({n})</SelectItem>)}
                             </SelectContent>
                         </Select>
+                        {companies.length > 0 && (
+                            <Select value={reserve} onValueChange={setReserve}>
+                                <SelectTrigger className={cn("h-11 w-60", reserveName && "border-primary bg-primary/10 font-semibold")} aria-label="احجز اللي بيتجهّز لشركة شحن"><Bookmark className="h-4 w-4 text-muted-foreground" /><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="none">اللي يتجهّز: من غير حجز</SelectItem>
+                                    {companies.map(x => <SelectItem key={x.id} value={x.id}>اللي يتجهّز: محجوز لـ {x.name}</SelectItem>)}
+                                </SelectContent>
+                            </Select>
+                        )}
                     </div>
 
                     <Tabs value={tab} onValueChange={setTab}>

@@ -117,6 +117,8 @@ interface Row {
     company: string | null;
     /** In a sheet: it already has a waybill, so the sheet would be a second parcel. */
     hasWaybill?: string | null;
+    /** Another courier this order is reserved for (its name). */
+    reservedFor?: string | null;
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
@@ -175,10 +177,11 @@ function toRow(o: OrderData, book: AreaBook): Row {
 }
 
 type Problem = { level: "block" | "check"; text: string };
-function problemsOf(r: Row, book: AreaBook, refuses?: Partial<Record<ShipmentKind, string>>): Problem[] {
+function problemsOf(r: Row, book: AreaBook, courierName: string, refuses?: Partial<Record<ShipmentKind, string>>): Problem[] {
     const p: Problem[] = [];
     if (r.sent) return p;
     if (r.hasWaybill) p.push({ level: "check", text: `متبعت قبل كده برقم ${r.hasWaybill}، لو نزل في الشيت هيتشحن مرتين` });
+    if (r.reservedFor) p.push({ level: "check", text: `محجوز لـ ${r.reservedFor}. علّم عليه بس لو هيتشحن مع ${courierName} بدالها` });
     const refused = refuses?.[r.kind];
     if (refused) p.push({ level: "block", text: refused });
     if (!r.gov || !book[r.gov]) p.push({ level: "block", text: "اختار المحافظة" });
@@ -204,10 +207,12 @@ function download(name: string, bytes: Uint8Array) {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessName, orderIds, courier = "telegraph", companyId, send = false, onSent, onShip }: {
+export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessName, orderIds, courier = "telegraph", companyId, companies, send = false, onSent, onShip }: {
     open: boolean; onOpenChange: (open: boolean) => void; businessId: string; businessName: string; orderIds: string[]; courier?: SheetCourier;
     /** The courier's row in the shipping companies, as Settings has it. */
     companyId?: string;
+    /** The shipping companies' names, to say which one an order is reserved for. */
+    companies?: { id: string; name: string }[];
     /** Send them to the courier by API instead of downloading its sheet. */
     send?: boolean;
     onSent?: () => void;
@@ -272,7 +277,11 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                 if (gone) return;
                 setTemplate(buf);
                 setBook(areaBook);
-                setRows(orderIds.map(id => byId.get(id)).filter((o): o is OrderData => !!o).map(o => toRow(o, areaBook)).map(r => (send ? { ...r, include: !r.sent } : { ...r, sent: null, hasWaybill: r.sent, include: !r.sent })));
+                setRows(orderIds.map(id => byId.get(id)).filter((o): o is OrderData => !!o).map(o => toRow(o, areaBook)).map(r => (send ? { ...r, include: !r.sent } : { ...r, sent: null, hasWaybill: r.sent, include: !r.sent })).map(r => {
+                    // Reserved for another courier: left out until someone ticks it.
+                    if (r.sent || !companyId || !r.company || r.company === companyId || r.status.toLowerCase() !== "prepared") return r;
+                    return { ...r, include: false, reservedFor: companies?.find(x => x.id === r.company)?.name || "شركة تانية" };
+                }));
             } catch (e) {
                 if (!gone) setError(e instanceof Error ? e.message : "حصلت مشكلة، جرّب تاني.");
             } finally {
@@ -280,10 +289,10 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
             }
         })();
         return () => { gone = true; };
-    }, [open, businessId, businessName, orderIds, cfg, courier, senderKey, send]);
+    }, [open, businessId, businessName, orderIds, cfg, courier, companyId, companies, senderKey, send]);
 
     const govs = useMemo(() => Object.keys(book), [book]);
-    const checked = useMemo(() => rows.map(r => ({ r, problems: problemsOf(r, book, cfg.refuses) })), [rows, book, cfg]);
+    const checked = useMemo(() => rows.map(r => ({ r, problems: problemsOf(r, book, cfg.name, cfg.refuses) })), [rows, book, cfg]);
     const included = checked.filter(x => x.r.include);
     const blocked = included.filter(x => x.problems.some(p => p.level === "block"));
     const toCheck = included.filter(x => !x.problems.some(p => p.level === "block") && x.problems.length > 0);
@@ -326,7 +335,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
         setResults(prev => [...prev.filter(p => !all.some(a => a.orderId === p.orderId)), ...all]);
         const ok = new Map(all.filter(a => a.ok).map(a => [a.orderId, a.waybill!]));
         // Sent ones leave the list; the ones that failed stay in it to be fixed and sent again.
-        setRows(prev => prev.map(r => (ok.has(r.id) ? { ...r, sent: ok.get(r.id)!, include: false, company: companyId || r.company } : r)));
+        setRows(prev => prev.map(r => (ok.has(r.id) ? { ...r, sent: ok.get(r.id)!, include: false, company: companyId || r.company, reservedFor: null } : r)));
         if (failure) toast.error(failure);
         const bad = all.length - ok.size;
         if (bad) toast.error(`${bad} أوردر ماتبعتش، السبب مكتوب جنب كل واحد`);
