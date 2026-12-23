@@ -58,7 +58,9 @@ export async function resolveCronCaller(request: Request): Promise<CronCaller> {
             },
         });
 
-        const { data: { user } } = await supabase.auth.getUser();
+        // Verified here with the project's public key, or by Supabase where it signs with the old shared secret.
+        const { data: session } = await supabase.auth.getClaims();
+        const user = session?.claims;
         if (!user?.email) {
             return { kind: "denied", reason: "Not signed in." };
         }

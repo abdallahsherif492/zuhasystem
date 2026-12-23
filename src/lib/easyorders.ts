@@ -34,30 +34,21 @@ export async function syncStatusToEasyOrders(orderId: string, newStatus: string,
             }
         );
 
-        // 1. Get the business config to check for API key
-        const { data: business } = await supabase
-            .from('businesses')
-            .select('theme_config')
-            .eq('id', businessId)
-            .single();
-
-        if (!business || !business.theme_config) {
-            return { success: false, error: "Business config missing." };
-        }
-
-        const apiKey = business.theme_config.integrations?.platforms?.easyorders?.apiKey || business.theme_config.easyorders_api_key;
-
-        if (!apiKey) {
-            return { success: false, error: "EasyOrders API key not configured." };
-        }
-
-        // 2. Get the easyorders_id for this order
+        // The order's EasyOrders id and the business's key, in one read of just those
+        // (the whole settings were read for every status change of every order).
         const { data: order } = await supabase
             .from('orders')
-            .select('easyorders_id')
+            .select('easyorders_id, business:businesses(key:theme_config->integrations->platforms->easyorders->>apiKey, old_key:theme_config->>easyorders_api_key)')
             .eq('business_id', businessId)
             .eq('id', orderId)
             .single();
+
+        const business = order?.business as unknown as { key: string | null; old_key: string | null } | null;
+        const apiKey = business?.key || business?.old_key;
+
+        if (order && !apiKey) {
+            return { success: false, error: "EasyOrders API key not configured." };
+        }
 
         if (!order || !order.easyorders_id) {
             return { success: false, error: "Order does not belong to EasyOrders." };
@@ -76,7 +67,7 @@ export async function syncStatusToEasyOrders(orderId: string, newStatus: string,
             method: "PATCH",
             headers: {
                 "Content-Type": "application/json",
-                "Api-Key": apiKey
+                "Api-Key": apiKey!
             },
             body: JSON.stringify({ status: mappedStatus })
         });

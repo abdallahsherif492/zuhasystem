@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { supabase } from "@/lib/supabase";
+import { clearTab } from "@/lib/tab-cache";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -75,6 +76,7 @@ export default function OnboardingPage() {
 
     const handleLogout = async () => {
         await supabase.auth.signOut();
+        clearTab();
         window.location.href = "/login";
     };
 

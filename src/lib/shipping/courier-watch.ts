@@ -90,6 +90,12 @@ async function lookup(token: string, ref: string): Promise<Shipment | null> {
 const refOf = (o: Pick<WatchedOrder, "id" | "ref_code">) => (o.ref_code || o.id.slice(0, 8)).toLowerCase();
 const clean = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim() || null;
 
+/** What Telegraf says of a shipment, as the order keeps it. */
+const wordOf = (s: Shipment) => ({
+    state: s.status?.code || null, reason: clean(s.cancellationReason?.name), attempts: s.attempts ?? null,
+    redeliver: s.deliveryDate || null, agent: clean(s.lastDeliveryAgent?.name),
+});
+
 /**
  * The order status a courier state moves the order to — only the clear ones.
  * The rest (pickup, warehouse, branch transfers) stay with the full sync.
@@ -112,16 +118,33 @@ export async function watchBusiness(businessId: string, cfg: { username: string;
         if (s.code) byRef.set(s.code.toLowerCase(), s);
     }
 
-    const { data, error } = await admin.from("orders")
-        .select("id, ref_code, status, customer_info, courier_state, courier_reason, courier_attempts, courier_redeliver_on, courier_agent, shipping_company_id")
-        .eq("business_id", businessId)
-        .in("status", ACTIVE);
-    if (error) throw new Error(error.message);
-    const orders = (data || []) as WatchedOrder[];
+    // Only the orders to change, or that left the lists (courier_watch_diff,
+    // 20261226): the lists go to the database, which compares them there.
+    // Before it, every active order was read each time.
+    const diff = await admin.rpc("courier_watch_diff", {
+        p_business: businessId,
+        p_shipments: [...byRef].map(([ref, s]) => ({ ref, ...wordOf(s), status: statusFor(s) })),
+        p_not_ours: notOurs,
+    });
+    let orders: WatchedOrder[], seenAll: number | null = null;
+    if (!diff.error && diff.data) {
+        const d = diff.data as { seen: number; rows: WatchedOrder[] };
+        orders = d.rows;
+        seenAll = d.seen;
+    } else {
+        if (diff.error?.code !== "PGRST202") throw new Error(diff.error?.message || "courier_watch_diff");
+        const { data, error } = await admin.from("orders")
+            .select("id, ref_code, status, customer_info, courier_state, courier_reason, courier_attempts, courier_redeliver_on, courier_agent, shipping_company_id")
+            .eq("business_id", businessId)
+            .in("status", ACTIVE);
+        if (error) throw new Error(error.message);
+        orders = (data || []) as WatchedOrder[];
+    }
 
     // Seen last time in a list we watch, and gone from it now: where did it go?
     const found = new Map<string, Shipment>();
     for (const o of orders) { const s = byRef.get(refOf(o)); if (s) found.set(o.id, s); }
+    const seenHere = found.size;
     // Not another courier's order (`notOurs`: Engez, Kangaroo): Telegraf has never heard of it.
     const left = orders.filter(o => !found.has(o.id) && !notOurs.includes(o.shipping_company_id || "") && ["DEX", "HTR", "RTS"].includes(o.courier_state || "")).slice(0, MAX_LOOKUPS);
     const looked = await Promise.all(left.map(o => lookup(token, refOf(o)).catch(() => null)));
@@ -133,13 +156,14 @@ export async function watchBusiness(businessId: string, cfg: { username: string;
     for (const o of orders) {
         const s = found.get(o.id);
         if (!s) continue;
+        const w = wordOf(s);
         const next = {
-            courier_state: s.status?.code || null,
+            courier_state: w.state,
             courier_state_name: clean(s.status?.name),
-            courier_reason: clean(s.cancellationReason?.name),
-            courier_attempts: s.attempts ?? null,
-            courier_redeliver_on: s.deliveryDate || null,
-            courier_agent: clean(s.lastDeliveryAgent?.name),
+            courier_reason: w.reason,
+            courier_attempts: w.attempts,
+            courier_redeliver_on: w.redeliver,
+            courier_agent: w.agent,
         };
         // A new failure (another state, another reason, another attempt) is news: its clock restarts.
         const news = next.courier_state !== o.courier_state || next.courier_reason !== o.courier_reason || next.courier_attempts !== o.courier_attempts;
@@ -169,15 +193,27 @@ export async function watchBusiness(businessId: string, cfg: { username: string;
             syncStatusToEasyOrders(o.id, status!, businessId).catch(e => console.error("courier-watch EasyOrders", e));
         }
     }
-    return { business: businessId, seen: found.size, changed, moved: left.length, ...(dryRun ? { planned } : {}) };
+    return { business: businessId, seen: (seenAll ?? seenHere) + (found.size - seenHere), changed, moved: left.length, ...(dryRun ? { planned } : {}) };
+}
+
+type Watched = { id: string; theme_config: { integrations: { shipping: { telegraph?: { enabled?: boolean; username?: string; password?: string } } & Record<string, unknown> } } };
+let watchedKept: { at: number; rows: Watched[] } | null = null;
+/** The businesses with Telegraf switched on and their couriers' settings, kept 10 minutes on this server. */
+async function watchedBusinesses(): Promise<Watched[]> {
+    if (watchedKept && Date.now() - watchedKept.at < 600_000) return watchedKept.rows;
+    const { data, error } = await admin.from("businesses").select("id, shipping:theme_config->integrations->shipping")
+        .eq("theme_config->integrations->shipping->telegraph->>enabled", "true");
+    if (error) { if (watchedKept) return watchedKept.rows; throw new Error(error.message); }
+    const rows = (data || []).map(b => ({ id: b.id as string, theme_config: { integrations: { shipping: (b.shipping || {}) as Watched["theme_config"]["integrations"]["shipping"] } } }));
+    watchedKept = { at: Date.now(), rows };
+    return rows;
 }
 
 /** Every business with Telegraf switched on; records each run in courier_watch. */
 export async function runCourierWatch(): Promise<WatchResult[]> {
-    const { data } = await admin.from("businesses").select("id, theme_config");
     const out: WatchResult[] = [];
-    for (const b of data || []) {
-        const cfg = (b.theme_config as { integrations?: { shipping?: { telegraph?: { enabled?: boolean; username?: string; password?: string } } } } | null)?.integrations?.shipping?.telegraph;
+    for (const b of await watchedBusinesses()) {
+        const cfg = b.theme_config.integrations.shipping.telegraph;
         if (!cfg?.enabled || !cfg.username || !cfg.password) continue;
         try {
             const r = await watchBusiness(b.id, { username: cfg.username, password: cfg.password }, false, [engezOf(b.theme_config)?.shippingCompanyId, kangarooOf(b.theme_config)?.shippingCompanyId].filter((x): x is string => !!x));

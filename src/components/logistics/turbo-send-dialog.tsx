@@ -88,7 +88,7 @@ export function TurboSendDialog({ open, onOpenChange, businessId, orderIds, onSe
 
     return (
         <Dialog open={open} onOpenChange={o => !sending && onOpenChange(o)}>
-            <DialogContent className="max-h-[90vh] max-w-[calc(100%-2rem)] overflow-hidden p-0 sm:max-w-5xl" dir="rtl">
+            <DialogContent className="flex h-[calc(100dvh-2rem)] max-w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(100rem,calc(100%-2rem))]" dir="rtl">
                 <DialogHeader className="border-b p-5 pr-12 text-start">
                     <DialogTitle className="flex items-center gap-3 rounded-lg bg-orange-600 px-4 py-3 text-white">
                         <Send className="h-6 w-6 shrink-0" />
@@ -99,7 +99,7 @@ export function TurboSendDialog({ open, onOpenChange, businessId, orderIds, onSe
                     </DialogDescription>
                 </DialogHeader>
 
-                <div className="max-h-[60vh] overflow-auto">
+                <div className="min-h-0 flex-1 overflow-auto">
                     {loading ? (
                         <div className="flex justify-center p-12"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
                     ) : error ? (
@@ -136,11 +136,11 @@ export function TurboSendDialog({ open, onOpenChange, businessId, orderIds, onSe
                                                     ? <div className="mt-1 flex items-center gap-1 text-xs font-medium text-emerald-700"><CheckCircle2 className="h-3.5 w-3.5" />اتبعت: {result.code}{result.message ? ` (${result.message})` : ""}</div>
                                                     : <div className="mt-1 flex items-start gap-1 text-xs font-medium text-red-700"><XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{result.message}</div>)}
                                             </td>
-                                            <td className="max-w-[16rem] text-xs text-muted-foreground">{r.address || "—"}</td>
+                                            <td className="max-w-[28rem] text-sm leading-relaxed">{r.address || "—"}</td>
                                             <td>
                                                 <select value={r.governmentId ?? ""} disabled={!!done || sending}
                                                         onChange={e => changeGovernment(r.orderId, Number(e.target.value))}
-                                                        className="h-9 w-36 rounded-md border bg-background px-2 text-sm">
+                                                        className="h-10 w-40 rounded-md border bg-background px-2 text-sm">
                                                     <option value="" disabled>اختار</option>
                                                     {governments.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
                                                 </select>
@@ -198,24 +198,24 @@ function AreaPicker({ areas, value, onChange, disabled, invalid }: {
     const [open, setOpen] = useState(false);
     const current = areas.find(a => a.id === value);
     return (
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover open={open} onOpenChange={setOpen} modal>
             <PopoverTrigger asChild>
                 <Button variant="outline" role="combobox" aria-expanded={open} disabled={disabled}
-                        className={cn("h-9 w-52 justify-between gap-2 px-2 text-sm font-normal", invalid && "border-red-400 text-red-700")}>
+                        className={cn("h-10 w-72 justify-between gap-2 px-3 text-sm font-normal", invalid && "border-red-400 text-red-700")}>
                     <span className="truncate">{current?.name ?? "اختار المنطقة"}</span>
                     <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
                 </Button>
             </PopoverTrigger>
-            <PopoverContent className="w-72 p-0" align="start" dir="rtl">
-                <Command filter={(itemValue, search) => (itemValue.includes(normalizeArabic(search)) ? 1 : 0)}>
-                    <CommandInput placeholder="دوّر على المنطقة…" />
-                    <CommandList>
+            <PopoverContent className="flex max-h-[min(30rem,var(--radix-popover-content-available-height))] w-[min(28rem,calc(100vw-2rem))] flex-col p-0" align="start" dir="rtl" collisionPadding={16}>
+                <Command className="h-auto min-h-0 flex-1" filter={(itemValue, search) => (itemValue.includes(normalizeArabic(search)) ? 1 : 0)}>
+                    <CommandInput placeholder="دوّر على المنطقة…" className="h-11 shrink-0 text-base" />
+                    <CommandList className="max-h-none min-h-0 flex-1">
                         <CommandEmpty>مفيش منطقة بالاسم ده</CommandEmpty>
                         <CommandGroup>
                             {areas.map(a => {
                                 const uncovered = a.status === "غير مغطاة";
                                 return (
-                                    <CommandItem key={a.id} value={`${normalizeArabic(a.name)} ${a.id}`} disabled={uncovered}
+                                    <CommandItem key={a.id} value={`${normalizeArabic(a.name)} ${a.id}`} disabled={uncovered} className="py-2.5 text-base"
                                                  onSelect={() => { onChange(a.id); setOpen(false); }}>
                                         <span className="truncate">{a.name}</span>
                                         {a.status && a.status !== "مغطاة" && <span className="ms-2 shrink-0 text-[11px] text-muted-foreground">{a.status}</span>}

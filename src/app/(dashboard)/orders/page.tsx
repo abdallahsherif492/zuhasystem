@@ -4,6 +4,7 @@ import { useEffect, useState, useMemo, Suspense, useRef } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { loadProductNames } from "@/lib/catalog";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { formatCurrency, cn } from "@/lib/utils";
@@ -181,8 +182,8 @@ function OrdersContent() {
 
     async function fetchProducts() {
         if (!activeBusiness) return;
-        const { data } = await supabase.from('products').select('id, name, description').eq('business_id', activeBusiness.id).order('name');
-        if (data) {
+        const data = await loadProductNames(activeBusiness.id);
+        if (data.length) {
             setProductsOptions(data.map(p => ({ label: p.name, value: p.id })));
             const arabic = new Map<string, string>();
             for (const p of data) {

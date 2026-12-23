@@ -1,6 +1,7 @@
 "use client";
 
 import { activeCatalog } from "@/lib/products";
+import { loadCatalog } from "@/lib/catalog";
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -146,12 +147,7 @@ export default function OrderDetailsPage() {
 
     async function fetchProducts() {
         if (!activeBusiness) return;
-        const { data } = await supabase
-            .from("products")
-            .select("*, variants(*)")
-            .eq("business_id", activeBusiness.id)
-            .order("name");
-        setProducts(activeCatalog(data || []));
+        setProducts(activeCatalog(await loadCatalog(activeBusiness.id)));
     }
 
     async function fetchAccounts() {

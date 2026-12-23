@@ -30,6 +30,7 @@ export const STARTER_PAGES = new Set([
 
 const EVENT = "ecx-menu-mode";
 const key = (businessId: string) => `ecx:fullMenu:${businessId}`;
+const grown = (businessId: string) => `ecx:grown:${businessId}`;
 
 export function useStarterMode() {
     const { activeBusiness } = useBusiness();
@@ -44,9 +45,12 @@ export function useStarterMode() {
     useEffect(() => {
         if (!businessId) return;
         let cancelled = false;
+        // Past the limit is past it for good: asked once per browser, not on every page.
+        if (safeLocal.get(grown(businessId)) === "1") { setMeasured({ businessId, starter: false }); return; }
         supabase.from("orders").select("id").eq("business_id", businessId).limit(STARTER_ORDER_LIMIT)
             .then(({ data, error }) => {
                 if (cancelled) return;
+                if (!error && (data?.length ?? 0) >= STARTER_ORDER_LIMIT) safeLocal.set(grown(businessId), "1");
                 setMeasured({ businessId, starter: error ? false : (data?.length ?? 0) < STARTER_ORDER_LIMIT });
             });
         return () => { cancelled = true; };

@@ -9,6 +9,7 @@ import { LayoutDashboard, Store, Ticket, ShieldCheck, LogOut, Menu, Users, Bankn
 
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { supabase } from "@/lib/supabase";
+import { clearTab } from "@/lib/tab-cache";
 
 function AdminSidebar({ pathname }: { pathname: string }) {
     return (
@@ -128,6 +129,7 @@ function AdminSidebar({ pathname }: { pathname: string }) {
                     className="w-full justify-start text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
                     onClick={async () => {
                         await supabase.auth.signOut();
+                        clearTab();
                         window.location.href = "/login";
                     }}
                 >

@@ -43,6 +43,11 @@ const toPick = (p: ProductRow, v: ProductRow["variants"][number]): Pick => ({
 
 /** Each product's record in offers: how often shown, how often added (last 90 days). */
 export async function offerStats(businessId: string): Promise<Map<string, { shown: number; added: number }>> {
+    // Counted in the database (whatsapp_offer_stats, 20261226); before it, from every offer's message.
+    const quick = await admin.rpc("whatsapp_offer_stats", { p_business: businessId, p_ask_since: new Date(ASK_SINCE).toISOString() });
+    if (!quick.error && quick.data) {
+        return new Map((quick.data as { variant_id: string; shown: number; added: number }[]).map(r => [r.variant_id, { shown: r.shown, added: r.added }]));
+    }
     const since = new Date(Date.now() - 90 * DAY).toISOString();
     const stats = new Map<string, { shown: number; added: number }>();
     const bump = (v: string, k: "shown" | "added") => {

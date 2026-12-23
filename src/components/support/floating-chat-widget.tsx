@@ -32,7 +32,7 @@ interface ChatMessage {
 }
 
 export function FloatingChatWidget() {
-    const { activeBusiness } = useBusiness();
+    const { activeBusiness, currentUser } = useBusiness();
     const [isOpen, setIsOpen] = useState(false);
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [inputMessage, setInputMessage] = useState("");
@@ -40,7 +40,11 @@ export function FloatingChatWidget() {
     const [loading, setLoading] = useState(false);
     const [unreadCount, setUnreadCount] = useState(0);
     const [conversationId, setConversationId] = useState<string | null>(null);
-    const [userEmail, setUserEmail] = useState<string>("");
+    const userEmail: string = currentUser?.email || "";
+    // The conversation once found, without starting the effect below again for it.
+    const conversationRef = useRef<string | null>(null);
+    useEffect(() => { conversationRef.current = conversationId; }, [conversationId]);
+    const businessId = activeBusiness?.id;
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -48,23 +52,15 @@ export function FloatingChatWidget() {
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     };
 
-    // Get active user email
     // Request notification permissions on mount
     useEffect(() => {
         requestNotificationPermission();
-        async function getUser() {
-            const { data: { user } } = await supabase.auth.getUser();
-            if (user?.email) {
-                setUserEmail(user.email);
-            }
-        }
-        getUser();
     }, []);
 
     // Load or create conversation & messages
     useEffect(() => {
-        if (!activeBusiness) return;
-        const busId = activeBusiness.id;
+        if (!businessId) return;
+        const busId = businessId;
 
         let intervalId: NodeJS.Timeout;
 
@@ -72,7 +68,7 @@ export function FloatingChatWidget() {
             setLoading(true);
             try {
                 // 1. Get or create conversation for this business
-                let convId = conversationId;
+                let convId = conversationRef.current;
                 if (!convId) {
                     const { data: convData, error: convErr } = await supabase
                         .from('support_conversations')
@@ -114,11 +110,11 @@ export function FloatingChatWidget() {
         // path. It polled every 3 seconds from every open tab of every staff
         // member, hidden ones included: about 20 requests a minute per tab for
         // a chat that gets a message a month. Realtime (below) delivers new
-        // messages; this checks every 5 minutes, only on a visible tab (once a
+        // messages; this checks every 15 minutes, only on a visible tab (once a
         // minute was 1,800 requests a day, and the Free plan counts each one).
         intervalId = setInterval(() => {
             if (document.visibilityState === "visible") fetchLatestMessages();
-        }, 300_000);
+        }, 900_000);
 
         // 4. Supabase Realtime Subscription
         const channel = supabase
@@ -158,12 +154,12 @@ export function FloatingChatWidget() {
             clearInterval(intervalId);
             supabase.removeChannel(channel);
         };
-    }, [activeBusiness, conversationId]);
+    }, [businessId]);
 
     async function fetchLatestMessages() {
         if (!activeBusiness) return;
         try {
-            let convId = conversationId;
+            let convId = conversationRef.current;
             if (!convId) {
                 const { data: convData } = await supabase
                     .from('support_conversations')
@@ -239,7 +235,7 @@ export function FloatingChatWidget() {
         setInputMessage("");
 
         try {
-            let convId = conversationId;
+            let convId = conversationRef.current;
 
             // Create conversation record if not exists
             if (!convId) {

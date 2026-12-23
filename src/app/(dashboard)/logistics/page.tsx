@@ -4,12 +4,16 @@ import { OpenOfferBadge, useOpenOffers } from "@/components/whatsapp/open-offer"
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { GREATER_CAIRO } from "@/lib/egypt-places";
+import { normalizeGovernorate } from "@/lib/governorates";
+import { loadProductNames } from "@/lib/catalog";
 import { formatCurrency, cn } from "@/lib/utils";
 import { syncStatusToEasyOrders } from "@/lib/easyorders";
 import { processOrderForVrobo } from "@/lib/vrobo/api";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { useBarcodeScanner, useScanFeedback } from "@/hooks/use-barcode-scanner";
 import { STOCK_OUT_STATUSES } from "@/lib/inventory";
+import { loadLogisticsOrders } from "@/lib/logistics/orders-store";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -215,8 +219,8 @@ function LogisticsContent() {
 
     async function fetchProducts() {
         if (!activeBusiness) return;
-        const { data } = await supabase.from('products').select('id, name').eq('business_id', activeBusiness.id).order('name');
-        if (data) {
+        const data = await loadProductNames(activeBusiness.id);
+        if (data.length) {
             setProductsOptions(data.map(p => ({ label: p.name, value: p.id })));
         }
     }
@@ -229,57 +233,10 @@ function LogisticsContent() {
 
     /** `quiet`: without the loading screen, which would close an open dialog. */
     async function fetchOrders(quiet = false) {
-        if (!activeBusiness) return;
+        if (!activeBusiness || !fromDate || !toDate) return;
         try {
             if (!quiet) setLoading(true);
-            let allOrders: any[] = [];
-            let from = 0;
-            const step = 1000;
-            let hasMore = true;
-
-            while (hasMore) {
-                let query = supabase
-                    .from("orders")
-                    // Only the columns this page reads — was "*", about a
-                    // third more data on every load and every refresh.
-                    .select(`
-                        id, created_at, status, status_changed_at, customer_info, easyorders_id, shipping_company_id,
-                        restock_on_return, courier_code, shipping_cost, total_amount, paid_amount, payment_status,
-                        tags, notes, channel, order_type,
-                        items:order_items (
-                            variant:variants (
-                                product:products (id, name)
-                            )
-                        )
-                    `)
-                    .eq('business_id', activeBusiness.id)
-                    .order("created_at", { ascending: false })
-                    .range(from, from + step - 1);
-
-                if (fromDate) {
-                    query = query.gte("created_at", fromDate);
-                }
-                if (toDate) {
-                    const end = new Date(toDate);
-                    end.setHours(23, 59, 59, 999);
-                    query = query.lte("created_at", end.toISOString());
-                }
-
-                const { data, error } = await query;
-                if (error) throw error;
-
-                if (data && data.length > 0) {
-                    allOrders = [...allOrders, ...data];
-                    if (data.length < step) {
-                        hasMore = false;
-                    } else {
-                        from += step;
-                    }
-                } else {
-                    hasMore = false;
-                }
-            }
-            setOrders(allOrders);
+            setOrders(await loadLogisticsOrders(activeBusiness.id, fromDate, toDate));
         } catch (error) {
             console.error("Error fetching orders:", error);
         } finally {
@@ -666,9 +623,8 @@ function LogisticsContent() {
             const hasAllExcept = govFilter.includes("ALL_EXCEPT_CAIRO_GIZA");
 
             if (hasAllExcept) {
-                if (gov === "Cairo" || gov === "Giza") {
-                    if (!govFilter.includes(gov)) return false;
-                }
+                // New Cairo is Cairo here.
+                if (GREATER_CAIRO.has(normalizeGovernorate(gov) || gov) && !govFilter.includes(gov)) return false;
             } else {
                 if (!govFilter.includes(gov)) return false;
             }

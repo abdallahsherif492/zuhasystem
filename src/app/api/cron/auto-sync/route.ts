@@ -52,6 +52,24 @@ function stalenessOf(themeConfig: any): number {
     return stamps.length === 0 ? Number.MAX_SAFE_INTEGER : Math.min(...stamps);
 }
 
+/**
+ * Only the time of the sync is written. It was the whole settings, as they
+ * were read before the sync, over anything saved while it ran.
+ */
+async function stampSynced(businessId: string, synced: [group: string, key: string][], at: Date) {
+    for (const [group, key] of synced) {
+        const { error } = await supabase.rpc("integration_synced", { p_business: businessId, p_group: group, p_key: key, p_at: at.toISOString() });
+        if (!error) continue;
+        if (error.code !== "PGRST202") { console.error("[Auto-Sync] sync time not saved", businessId, key, error.message); continue; }
+        // Before 20261226: onto the settings as they are now.
+        const { data } = await supabase.from("businesses").select("theme_config").eq("id", businessId).single();
+        const t = data?.theme_config as any;
+        if (!t?.integrations?.[group]?.[key]) continue;
+        t.integrations[group][key].lastSyncAt = at.toISOString();
+        await supabase.from("businesses").update({ theme_config: t }).eq("id", businessId);
+    }
+}
+
 export async function GET(request: Request) {
     try {
         // This endpoint spends tenants' courier credentials, so it is never
@@ -62,14 +80,20 @@ export async function GET(request: Request) {
             return NextResponse.json({ success: false, error: caller.reason }, { status: 401 });
         }
 
-        let query = supabase.from('businesses').select('id, theme_config');
+        // Only the integrations, and only of businesses with an auto-sync on:
+        // every one's whole settings were read on every ping.
+        const on = (path: string) => `theme_config->integrations->${path}->>autoSync.eq.true`;
+        let query = supabase.from('businesses')
+            .select('id, shipping:theme_config->integrations->shipping, tools:theme_config->integrations->tools')
+            .or([...["telegraph", "bosta", "jt", "aramex", "filtareeq", "turbo"].map(k => on(`shipping->${k}`)), on("tools->vrobo")].join(","));
         if (caller.kind === "user") {
             query = query.in('id', caller.businessIds);
         }
 
-        const { data: allBusinesses, error } = await query;
+        const { data: rows, error } = await query;
 
         if (error) throw error;
+        const allBusinesses = rows?.map(b => ({ id: b.id as string, theme_config: { integrations: { shipping: b.shipping as any, tools: b.tools as any } } }));
         if (!allBusinesses) return NextResponse.json({ success: true, message: "No businesses found." });
 
         // Most-neglected first, so the per-run cap rotates fairly.
@@ -81,8 +105,8 @@ export async function GET(request: Request) {
         const now = new Date();
 
         for (const business of businesses) {
-            let configChanged = false;
-            const integrations = business.theme_config?.integrations || {};
+            const synced: [group: string, key: string][] = [];
+            const integrations: any = business.theme_config.integrations;
 
             // 1. Telegraph Auto-Sync
             const telegraphConfig = integrations.shipping?.telegraph;
@@ -106,11 +130,7 @@ export async function GET(request: Request) {
                         logIntegrationActivity(business.id, "Auto-Sync", "error", `Telegraph Auto-Sync Error: ${e.message}`);
                     }
 
-                    // Update lastSyncAt
-                    if (!integrations.shipping) integrations.shipping = {};
-                    if (!integrations.shipping.telegraph) integrations.shipping.telegraph = {};
-                    integrations.shipping.telegraph.lastSyncAt = now.toISOString();
-                    configChanged = true;
+                    synced.push(["shipping", "telegraph"]);
                 }
             }
 
@@ -136,11 +156,7 @@ export async function GET(request: Request) {
                         logIntegrationActivity(business.id, "Auto-Sync", "error", `Bosta Auto-Sync Error: ${e.message}`);
                     }
 
-                    // Update lastSyncAt
-                    if (!integrations.shipping) integrations.shipping = {};
-                    if (!integrations.shipping.bosta) integrations.shipping.bosta = {};
-                    integrations.shipping.bosta.lastSyncAt = now.toISOString();
-                    configChanged = true;
+                    synced.push(["shipping", "bosta"]);
                 }
             }
 
@@ -166,11 +182,7 @@ export async function GET(request: Request) {
                             logIntegrationActivity(business.id, "Auto-Sync", "error", `${providerName} Auto-Sync Error: ${e.message}`);
                         }
 
-                        // Update lastSyncAt
-                        if (!integrations.shipping) integrations.shipping = {};
-                        if (!integrations.shipping[providerKey]) integrations.shipping[providerKey] = {};
-                        integrations.shipping[providerKey].lastSyncAt = now.toISOString();
-                        configChanged = true;
+                        synced.push(["shipping", providerKey]);
                     }
                 }
             };
@@ -194,10 +206,7 @@ export async function GET(request: Request) {
                         console.error(`[Auto-Sync] Error in Turbo sync for ${business.id}:`, e);
                         logIntegrationActivity(business.id, "Auto-Sync", "error", `Turbo Auto-Sync Error: ${e.message}`);
                     }
-                    if (!integrations.shipping) integrations.shipping = {};
-                    if (!integrations.shipping.turbo) integrations.shipping.turbo = {};
-                    integrations.shipping.turbo.lastSyncAt = now.toISOString();
-                    configChanged = true;
+                    synced.push(["shipping", "turbo"]);
                 }
             }
 
@@ -234,25 +243,13 @@ export async function GET(request: Request) {
                         logIntegrationActivity(business.id, "Auto-Sync", "error", `VROBO Auto-Sync Error: ${e.message}`);
                     }
 
-                    // Update lastSyncAt
-                    if (!integrations.tools) integrations.tools = {};
-                    if (!integrations.tools.vrobo) integrations.tools.vrobo = {};
-                    integrations.tools.vrobo.lastSyncAt = now.toISOString();
-                    configChanged = true;
+                    synced.push(["tools", "vrobo"]);
                 }
             }
 
-            // Save updated config if any syncs ran
-            if (configChanged) {
-                await supabase
-                    .from('businesses')
-                    .update({ 
-                        theme_config: { 
-                            ...business.theme_config, 
-                            integrations 
-                        } 
-                    })
-                    .eq('id', business.id);
+            // When each sync ran, written alone (integration_synced, 20261226).
+            if (synced.length) {
+                await stampSynced(business.id, synced, now);
                 syncedBusinessesCount++;
 
                 // Bounded per run so the function cannot time out. Safe to cut

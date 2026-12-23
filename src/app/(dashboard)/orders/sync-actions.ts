@@ -23,50 +23,54 @@ export interface SyncPreviewItem {
     provider?: string;
 }
 
-export async function previewTelegraphShippingSyncInternal(businessId: string): Promise<{ updates: SyncPreviewItem[], debugInfo?: any, error?: string }> {
-    try {
-        const cookieStore = await cookies();
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co";
-        const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRlbGtra251eWdqZWptcWN2eWV2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjY1MTU5NDAsImV4cCI6MjA4MjA5MTk0MH0.7q4Vyfz0CxAHCy49bKU6iy9xay0IxsqtMe4UATcg_cU";
-        
-        const supabase = createServerClient(
-            supabaseUrl,
-            supabaseKey,
-            {
-                cookies: {
-                    get(name: string) { return cookieStore.get(name)?.value; },
-                },
+/** An order a courier may have news about. `name`: the customer's, for the review list. */
+type ActiveOrder = { id: string; name: string | null; status: string; ref_code?: string | null };
+/**
+ * What one sync run reads, each once however many couriers ask: the
+ * business's courier settings (only those) and the active orders (only what
+ * they are matched by). Each courier read both for itself, the orders even
+ * for a courier that is switched off. Made fresh for every run, with the
+ * caller's own session, so what a person may not read stays unread.
+ */
+type SyncReads = { config: () => Promise<Record<string, any>>; orders: () => Promise<ActiveOrder[]> };
+async function newReads(businessId: string): Promise<SyncReads> {
+    const cookieStore = await cookies();
+    const supabase = createServerClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co",
+        process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "",
+        { cookies: { get(name: string) { return cookieStore.get(name)?.value; } } },
+    );
+    let config: Promise<Record<string, any>> | null = null, orders: Promise<ActiveOrder[]> | null = null;
+    return {
+        config: () => config ??= (async () => {
+            const { data } = await supabase.from("businesses").select("shipping:theme_config->integrations->shipping").eq("id", businessId).single();
+            return (data?.shipping || {}) as Record<string, any>;
+        })(),
+        orders: () => orders ??= (async () => {
+            // ref_code: an order made from a return/exchange request is re-xxxxxxxx at the courier (20261213).
+            const out: ActiveOrder[] = [];
+            for (let from = 0; ; from += 1000) {
+                const { data, error } = await supabase.from("orders").select("id, name:customer_info->>name, status, ref_code")
+                    .eq("business_id", businessId).in("status", ["Prepared", "Hold To redeliver", "Shipped", "Returning"]).order("id").range(from, from + 999);
+                if (error) throw new Error(error.message);
+                out.push(...((data || []) as unknown as ActiveOrder[]));
+                if (!data || data.length < 1000) return out;
             }
-        );
+        })(),
+    };
+}
 
-        // Fetch active orders (Shipped, Waiting for Shipping, Prepared, etc) that might need syncing
-        // ref_code: an order made from a return/exchange request is re-xxxxxxxx at the
-        // courier (20261213); before that column exists the plain read still works.
-        const readActive = (cols: string) => supabase
-            .from("orders")
-            .select(cols)
-            .eq("business_id", businessId)
-            .in("status", ["Prepared", "Hold To redeliver", "Shipped", "Returning"]);
-        type Active = { id: string; customer_info: unknown; status: string; tags: unknown; ref_code?: string | null };
-        type Read = { data: Active[] | null; error: { message: string } | null };
-        let { data: orders, error: ordersError } = await readActive("id, customer_info, status, tags, ref_code") as unknown as Read;
-        if (ordersError) ({ data: orders, error: ordersError } = await readActive("id, customer_info, status, tags") as unknown as Read);
-
-        if (ordersError) throw new Error(ordersError.message);
-        if (!orders || orders.length === 0) return { updates: [], debugInfo: { message: "No active orders found" } };
-
-        // Fetch Business Telegraph config
-        const { data: business } = await supabase
-            .from("businesses")
-            .select("theme_config")
-            .eq("id", businessId)
-            .single();
-
-        const telegraphConfig = business?.theme_config?.integrations?.shipping?.telegraph;
+export async function previewTelegraphShippingSyncInternal(businessId: string) { return telegraphUpdates(businessId, await newReads(businessId)); }
+async function telegraphUpdates(businessId: string, reads: SyncReads): Promise<{ updates: SyncPreviewItem[], debugInfo?: any, error?: string }> {
+    try {
+        const telegraphConfig = (await reads.config()).telegraph;
         
         if (!telegraphConfig || !telegraphConfig.enabled || !telegraphConfig.username || !telegraphConfig.password) {
             return { updates: [], error: "Telegraph integration is not configured or disabled in settings." };
         }
+
+        const orders = await reads.orders();
+        if (orders.length === 0) return { updates: [], debugInfo: { message: "No active orders found" } };
 
         // We use the first 8 characters of order id as refNumber
         const refNumbers = orders.map(o => o.ref_code || o.id.substring(0, 8));
@@ -96,7 +100,7 @@ export async function previewTelegraphShippingSyncInternal(businessId: string): 
                 if (newStatus && newStatus !== order.status) {
                     updates.push({
                         orderId: order.id,
-                        customerName: (order.customer_info as any)?.name || "N/A",
+                        customerName: order.name || "N/A",
                         oldStatus: order.status,
                         newStatus: newStatus,
                         accurateStatusName: accurateMatch.status.name,
@@ -115,13 +119,14 @@ export async function previewTelegraphShippingSyncInternal(businessId: string): 
 
 export async function previewShippingSyncAction(businessId: string): Promise<{ updates: SyncPreviewItem[], debugInfo?: any, error?: string }> {
     try {
+        const reads = await newReads(businessId);
         const [telegraphResult, bostaResult, jtResult, aramexResult, filtareeqResult, turboResult] = await Promise.all([
-            previewTelegraphShippingSyncInternal(businessId),
-            previewBostaShippingSyncAction(businessId),
-            previewGenericShippingSyncAction(businessId, "jt"),
-            previewGenericShippingSyncAction(businessId, "aramex"),
-            previewGenericShippingSyncAction(businessId, "filtareeq"),
-            previewTurboShippingSyncAction(businessId),
+            telegraphUpdates(businessId, reads),
+            bostaUpdates(businessId, reads),
+            genericUpdates("jt", reads),
+            genericUpdates("aramex", reads),
+            genericUpdates("filtareeq", reads),
+            turboUpdates(businessId, reads),
         ]);
 
         const allUpdates: SyncPreviewItem[] = [];
@@ -164,42 +169,17 @@ export async function previewShippingSyncAction(businessId: string): Promise<{ u
 }
 
 
-export async function previewBostaShippingSyncAction(businessId: string): Promise<{ updates: SyncPreviewItem[], debugInfo?: any, error?: string }> {
+export async function previewBostaShippingSyncAction(businessId: string) { return bostaUpdates(businessId, await newReads(businessId)); }
+async function bostaUpdates(businessId: string, reads: SyncReads): Promise<{ updates: SyncPreviewItem[], debugInfo?: any, error?: string }> {
     try {
-        const cookieStore = await cookies();
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co";
-        const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-        
-        const supabase = createServerClient(
-            supabaseUrl,
-            supabaseKey,
-            {
-                cookies: {
-                    get(name: string) { return cookieStore.get(name)?.value; },
-                },
-            }
-        );
-
-        const { data: orders, error: ordersError } = await supabase
-            .from("orders")
-            .select("id, customer_info, status, tags")
-            .eq("business_id", businessId)
-            .in("status", ["Prepared", "Hold To redeliver", "Shipped", "Returning"]);
-
-        if (ordersError) throw new Error(ordersError.message);
-        if (!orders || orders.length === 0) return { updates: [], debugInfo: { message: "No active orders found" } };
-
-        const { data: business } = await supabase
-            .from("businesses")
-            .select("theme_config")
-            .eq("id", businessId)
-            .single();
-
-        const bostaConfig = business?.theme_config?.integrations?.shipping?.bosta;
+        const bostaConfig = (await reads.config()).bosta;
         
         if (!bostaConfig || !bostaConfig.enabled || !bostaConfig.apiKey) {
             return { updates: [], error: "Bosta integration is not configured or disabled in settings." };
         }
+
+        const orders = await reads.orders();
+        if (orders.length === 0) return { updates: [], debugInfo: { message: "No active orders found" } };
 
         const refNumbers = orders.map(o => o.id.substring(0, 8));
         const bostaShipments = await fetchBostaShipments(bostaConfig.apiKey, refNumbers);
@@ -225,7 +205,7 @@ export async function previewBostaShippingSyncAction(businessId: string): Promis
                 if (newStatus && newStatus !== order.status) {
                     updates.push({
                         orderId: order.id,
-                        customerName: (order.customer_info as any)?.name || "N/A",
+                        customerName: order.name || "N/A",
                         oldStatus: order.status,
                         newStatus: newStatus,
                         accurateStatusName: bostaMatch.state.value
@@ -377,35 +357,16 @@ export async function debugTelegraphSearch(businessId: string, refNumber: string
     }
 }
 
-export async function previewGenericShippingSyncAction(businessId: string, providerKey: "jt" | "aramex" | "filtareeq"): Promise<{ updates: SyncPreviewItem[], debugInfo?: any, error?: string }> {
+export async function previewGenericShippingSyncAction(businessId: string, providerKey: "jt" | "aramex" | "filtareeq") { return genericUpdates(providerKey, await newReads(businessId)); }
+async function genericUpdates(providerKey: "jt" | "aramex" | "filtareeq", reads: SyncReads): Promise<{ updates: SyncPreviewItem[], debugInfo?: any, error?: string }> {
     try {
-        const cookieStore = await cookies();
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co";
-        const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-        
-        const supabase = createServerClient(supabaseUrl, supabaseKey, {
-            cookies: { get(name: string) { return cookieStore.get(name)?.value; }, },
-        });
-
-        const { data: business } = await supabase
-            .from("businesses")
-            .select("theme_config")
-            .eq("id", businessId)
-            .single();
-
-        const config = business?.theme_config?.integrations?.shipping?.[providerKey];
+        const config = (await reads.config())[providerKey];
         if (!config || !config.enabled || !config.apiKey) {
             return { updates: [], error: `${providerKey} integration is not configured or disabled in settings.` };
         }
 
-        const { data: orders, error: ordersError } = await supabase
-            .from("orders")
-            .select("id, customer_info, status, tags")
-            .eq("business_id", businessId)
-            .in("status", ["Prepared", "Hold To redeliver", "Shipped", "Returning"]);
-
-        if (ordersError) throw new Error(ordersError.message);
-        if (!orders || orders.length === 0) return { updates: [], debugInfo: { message: "No active orders found" } };
+        const orders = await reads.orders();
+        if (orders.length === 0) return { updates: [], debugInfo: { message: "No active orders found" } };
 
         const refNumbers = orders.map(o => o.id.substring(0, 8));
         let shipments: any[] = [];
@@ -441,7 +402,7 @@ export async function previewGenericShippingSyncAction(businessId: string, provi
                 if (newStatus && newStatus !== order.status) {
                     updates.push({
                         orderId: order.id,
-                        customerName: (order.customer_info as any)?.name || "N/A",
+                        customerName: order.name || "N/A",
                         oldStatus: order.status,
                         newStatus: newStatus,
                         accurateStatusName: match.state.value
@@ -463,7 +424,8 @@ export async function previewGenericShippingSyncAction(businessId: string, provi
  * date, so it is asked for the span from the oldest open shipment to today.
  * Statuses it does not recognise leave the order alone and are logged.
  */
-export async function previewTurboShippingSyncAction(businessId: string): Promise<{ updates: SyncPreviewItem[], debugInfo?: any, error?: string }> {
+export async function previewTurboShippingSyncAction(businessId: string) { return turboUpdates(businessId, await newReads(businessId)); }
+async function turboUpdates(businessId: string, reads: SyncReads): Promise<{ updates: SyncPreviewItem[], debugInfo?: any, error?: string }> {
     try {
         const cookieStore = await cookies();
         const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co";
@@ -472,8 +434,7 @@ export async function previewTurboShippingSyncAction(businessId: string): Promis
             cookies: { get(name: string) { return cookieStore.get(name)?.value; }, },
         });
 
-        const { data: business } = await supabase.from("businesses").select("theme_config").eq("id", businessId).single();
-        const config = business?.theme_config?.integrations?.shipping?.turbo as TurboConfig | undefined;
+        const config = (await reads.config()).turbo as TurboConfig | undefined;
         if (!config?.enabled || !config.apiKey || !config.accountId) {
             return { updates: [], error: "turbo integration is not configured or disabled in settings." };
         }

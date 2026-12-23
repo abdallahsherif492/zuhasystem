@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { clearTab } from "@/lib/tab-cache";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -30,6 +31,7 @@ export default function LoginPage() {
                 password,
             });
             if (error) throw error;
+            clearTab(); // what another person left in this tab
             window.location.href = "/dashboard"; // Redirect to dashboard explicitly after login
         } catch (err: any) {
             console.error("Login error:", err);

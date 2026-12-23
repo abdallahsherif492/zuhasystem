@@ -6,6 +6,7 @@ import { CheckCircle2, Circle, ArrowRight, BookOpen, RefreshCw, PlayCircle } fro
 import { useBusiness } from "@/contexts/BusinessContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { supabase } from "@/lib/supabase";
+import { safeLocal } from "@/lib/safe-storage";
 import { canOpenPage } from "@/lib/navigation-access";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -35,6 +36,13 @@ export function GettingStarted({ compact = false }: { compact?: boolean }) {
         if (!businessId || !isManager) return;
         let cancelled = false;
         async function load() {
+            // All three done once stays done: a set-up store is not asked on every visit.
+            const doneKey = `ecx:setupDone:${businessId}`;
+            if (safeLocal.get(doneKey) === "1") {
+                setSnapshot({ businessId: businessId!, done: [true, true, true], error: false });
+                setLoading(false);
+                return;
+            }
             setLoading(true);
             try {
                 // Existence checks across all dates: a quiet day is not an empty store.
@@ -43,6 +51,7 @@ export function GettingStarted({ compact = false }: { compact?: boolean }) {
                     supabase.from("shipping_companies").select("id").eq("business_id", businessId!).limit(1),
                     supabase.from("orders").select("id").eq("business_id", businessId!).limit(1),
                 ]);
+                if (results.every(r => !r.error && r.data?.length)) safeLocal.set(doneKey, "1");
                 if (!cancelled) setSnapshot({ businessId: businessId!, done: results.map(r => !!r.data?.length), error: results.some(r => !!r.error) });
             } catch {
                 if (!cancelled) setSnapshot({ businessId: businessId!, done: [], error: true });

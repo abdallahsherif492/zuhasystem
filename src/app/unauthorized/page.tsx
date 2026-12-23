@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { ShieldAlert, Loader2, LogOut } from "lucide-react";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { clearTab } from "@/lib/tab-cache";
 
 export default function UnauthorizedPage() {
     const [debugInfo, setDebugInfo] = useState<any>(null);
@@ -12,6 +13,7 @@ export default function UnauthorizedPage() {
 
     const handleLogout = async () => {
         await supabase.auth.signOut();
+        clearTab();
         window.location.href = "/login";
     };
 

@@ -8,7 +8,8 @@ import { MessageCircle } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { CONFIRM_TEMPLATES } from "@/lib/whatsapp/settings";
-import { onRejoin, useResync } from "@/hooks/use-resync";
+import { useResync } from "@/hooks/use-resync";
+import { followMessages, liveFeedPaused } from "@/lib/whatsapp/live";
 
 /**
  * Each store order's WhatsApp state, from the company number's chats: the
@@ -64,7 +65,7 @@ export function useChatStates(businessId: string | undefined, phones?: (string |
     // Read again when the live feed may have missed messages (see useResync).
     const [tick, setTick] = useState(0);
     const resync = useCallback(() => setTick(t => t + 1), []);
-    useResync(resync, !!businessId);
+    useResync(resync, !!businessId, 300_000, () => liveFeedPaused(businessId));
     useEffect(() => {
         if (!businessId) return;
         let gone = false;
@@ -119,15 +120,12 @@ export function useChatStates(businessId: string | undefined, phones?: (string |
             for (const m of rows) apply(m);
             publish();
         })();
-        const channel = supabase.channel(`wa-order-states-${businessId}`)
-            .on("postgres_changes", { event: "*", schema: "public", table: "whatsapp_messages", filter: `business_id=eq.${businessId}` }, payload => {
-                const m = payload.new as Msg;
-                if (!m?.customer_phone) return;
-                apply(m, payload.eventType === "INSERT");
-                publish();
-            })
-            .subscribe(onRejoin(resync));
-        return () => { gone = true; supabase.removeChannel(channel); };
+        const stop = followMessages(businessId, (m: Msg, isNew) => {
+            if (!m.customer_phone) return;
+            apply(m, isNew);
+            publish();
+        }, resync, true);
+        return () => { gone = true; stop(); };
     }, [businessId, wanted, tick, resync]);
     return states;
 }

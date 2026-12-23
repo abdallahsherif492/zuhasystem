@@ -24,26 +24,54 @@ const STILL: Record<OrderEvent, (status: string) => boolean> = {
     delivered: s => s === "delivered" || s === "collected",
 };
 
-export async function processOutbox(opts: { orderId?: string } = {}) {
+interface Queued { id: string; business_id: string; order_id: string; event: string; /** Known already when the database hands the row over. */ order_status?: string | null }
+/** Rows one run sends at most. */
+const MAX_PER_RUN = 40;
+
+/**
+ * The queued rows, each taken by this run only just before it is sent, so
+ * runs side by side share the queue. One request a row
+ * (whatsapp_outbox_claim, 20261226); before it, 40 were read and each run
+ * tried to take every one of them.
+ */
+async function* takeQueued(orderId?: string): AsyncGenerator<Queued | { error: string }> {
+    const taken: string[] = [];
+    while (taken.length < MAX_PER_RUN) {
+        const { data, error } = await admin.rpc("whatsapp_outbox_claim", { p_order: orderId ?? null, p_skip: taken, p_release: !orderId && !taken.length });
+        if (error) {
+            if (error.code === "PGRST202") break;
+            if (!taken.length) yield { error: error.message };
+            return;
+        }
+        const row = (data as Queued[] | null)?.[0];
+        if (!row) return;
+        taken.push(row.id);
+        yield row;
+    }
+    if (taken.length) return;
     // A run that died mid-way leaves its rows "sending": back in the queue after 10 minutes.
-    if (!opts.orderId) {
+    if (!orderId) {
         await admin.from("whatsapp_outbox").update({ status: "queued" }).eq("status", "sending")
             .lt("send_after", new Date(Date.now() - 10 * 60_000).toISOString());
     }
     let q = admin.from("whatsapp_outbox").select("id, business_id, order_id, event").eq("status", "queued");
-    q = opts.orderId ? q.eq("order_id", opts.orderId) : q.lte("send_after", new Date().toISOString());
-    const { data: queue, error } = await q.order("created_at").limit(40);
-    if (error) return { ok: false as const, error: error.message };
-
-    const settingsOf = new Map<string, ReturnType<typeof whatsappSettingsOf>>();
-    const names = new Map<string, string>();
-    const done: { id: string; status: string; detail?: string }[] = [];
+    q = orderId ? q.eq("order_id", orderId) : q.lte("send_after", new Date().toISOString());
+    const { data: queue, error } = await q.order("created_at").limit(MAX_PER_RUN);
+    if (error) { yield { error: error.message }; return; }
     for (const item of queue || []) {
-        // Taken by this run only: a second run at the same moment skips it.
-        // (Before 20261126 "sending" is not allowed yet: then it goes without the claim.)
         const { data: claimed, error: claimError } = await admin.from("whatsapp_outbox").update({ status: "sending" })
             .eq("id", item.id).eq("status", "queued").select("id");
         if (!claimError && !claimed?.length) continue;
+        yield item;
+    }
+}
+
+export async function processOutbox(opts: { orderId?: string } = {}) {
+    const settingsOf = new Map<string, ReturnType<typeof whatsappSettingsOf>>();
+    const names = new Map<string, string>();
+    const done: { id: string; status: string; detail?: string }[] = [];
+    for await (const item of takeQueued(opts.orderId)) {
+        if ("error" in item) return { ok: false as const, error: item.error };
         if (!settingsOf.has(item.business_id)) {
             const b = await businessOf(item.business_id);
             settingsOf.set(item.business_id, whatsappSettingsOf(b?.theme_config));
@@ -54,7 +82,8 @@ export async function processOutbox(opts: { orderId?: string } = {}) {
             await admin.from("whatsapp_outbox").update({ status, detail: detail || null, processed_at: new Date().toISOString() }).eq("id", item.id);
             done.push({ id: item.id, status, detail });
         };
-        const { data: order } = await admin.from("orders").select("status").eq("id", item.order_id).maybeSingle();
+        const order = item.order_status !== undefined ? { status: item.order_status }
+            : (await admin.from("orders").select("status").eq("id", item.order_id).maybeSingle()).data;
         if (!order || !STILL[event]?.(String(order.status).toLowerCase())) { await finish("skipped", `order is ${order?.status || "gone"}`); continue; }
         if (!settingsOf.get(item.business_id)!.events[event]) await finish("skipped", "off in settings");
         else {

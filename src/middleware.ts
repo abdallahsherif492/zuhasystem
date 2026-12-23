@@ -78,11 +78,12 @@ export async function middleware(request: NextRequest) {
         if (request.headers.get('next-router-prefetch')) return response
 
         // 2. Get User
-        // getUser() is safe on the server
-        const {
-            data: { user },
-            error: authError,
-        } = await supabase.auth.getUser()
+        // getClaims() checks the token's signature here, with the project's
+        // public key, instead of asking Supabase on every page (1,450 calls a
+        // day). A project that still signs with the old shared secret is
+        // asked, as getUser() did. Either way the token is verified.
+        const { data: session, error: authError } = await supabase.auth.getClaims()
+        const user = session?.claims ? { email: session.claims.email } : null
 
         // The database did not answer (not "signed out"): let the page load
         // instead of throwing the user out to /login. The page reads its data

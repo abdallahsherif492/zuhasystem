@@ -3,11 +3,13 @@
 import { Button } from "@/components/ui/button";
 import { LogOut } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { clearTab } from "@/lib/tab-cache";
 
 
 export function LogoutButton({ className, variant = "ghost", size }: { className?: string, variant?: any, size?: any }) {
     const handleLogout = async () => {
         await supabase.auth.signOut();
+        clearTab();
         window.location.href = "/login";
     };
 

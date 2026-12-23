@@ -2,6 +2,7 @@
 
 import { customerShippingFee } from "@/lib/orders/customer-shipping";
 import { activeCatalog } from "@/lib/products";
+import { loadCatalog } from "@/lib/catalog";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -199,14 +200,8 @@ export default function NewOrderPage() {
     async function fetchProducts() {
         if (!activeBusiness) return;
         try {
-            const { data, error } = await supabase
-                .from("products")
-                .select(`*, variants (*)`)
-                .eq("business_id", activeBusiness.id)
-                .order("name");
-            if (error) throw error;
-            // Archived products are not offered for new orders.
-            setProducts(activeCatalog(data || []));
+            // Read fresh: a new order is checked against the stock. Archived products are not offered.
+            setProducts(activeCatalog(await loadCatalog(activeBusiness.id, true)));
         } catch (error) {
             console.error("Error fetching products:", error);
         } finally {

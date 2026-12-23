@@ -5,6 +5,7 @@ import { Gift } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
 import { tappedButtonId } from "@/lib/whatsapp/chats";
+import { followMessages } from "@/lib/whatsapp/live";
 
 /**
  * Orders whose customer still has the offer open (lib/whatsapp/upsell.ts):
@@ -21,6 +22,15 @@ export function useOpenOffers(businessId: string | undefined) {
         let gone = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
         const load = async () => {
+            // The orders and the hours, worked out in the database (20261226); before it, from the messages.
+            const quick = await supabase.rpc("whatsapp_open_offers", { p_business: businessId });
+            if (gone) return;
+            if (!quick.error && quick.data) {
+                const { upsell, sent: open } = quick.data as { upsell: unknown; sent: Record<string, string> };
+                const ms = whatsappSettingsOf({ whatsapp: { upsell: upsell as never } }).upsell.offer_hours * 3_600_000;
+                setOffers(new Map(Object.entries(open).map(([id, at]) => [id, Date.parse(at) + ms])));
+                return;
+            }
             const [{ data: b }, { data: sent }, { data: declined }] = await Promise.all([
                 supabase.from("businesses").select("theme_config").eq("id", businessId).maybeSingle(),
                 supabase.from("whatsapp_messages").select("order_id, sent_at").eq("business_id", businessId).eq("direction", "out")
@@ -40,13 +50,14 @@ export function useOpenOffers(businessId: string | undefined) {
             setOffers(out);
         };
         load();
-        const channel = supabase.channel(`wa-open-offers-${businessId}`)
-            .on("postgres_changes", { event: "INSERT", schema: "public", table: "whatsapp_messages", filter: `business_id=eq.${businessId}` }, () => {
-                if (timer) clearTimeout(timer);
-                timer = setTimeout(load, 1500);
-            })
-            .subscribe();
-        return () => { gone = true; if (timer) clearTimeout(timer); supabase.removeChannel(channel); };
+        // Only an offer going out, or one refused, changes the list.
+        const stop = followMessages(businessId, (m: { payload?: { kind?: string } | null }) => {
+            if (m.payload === null) return; // a plain text the team sent
+            if (m.payload && m.payload.kind !== "upsell" && !tappedButtonId(m.payload).startsWith("upsell:no:")) return;
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(load, 1500);
+        }, () => { void load(); });
+        return () => { gone = true; if (timer) clearTimeout(timer); stop(); };
     }, [businessId]);
     return (orderId: string) => { const u = offers.get(orderId); return u && u > now ? u : null; };
 }

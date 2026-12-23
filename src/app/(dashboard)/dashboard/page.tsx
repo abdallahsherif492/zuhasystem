@@ -6,6 +6,7 @@ import Link from "next/link";
 import { IBM_Plex_Sans_Arabic } from "next/font/google";
 import { GettingStarted } from "@/components/onboarding/getting-started";
 import { supabase } from "@/lib/supabase";
+import { piecesByVariant } from "@/lib/purchases/pieces";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { formatCurrency, cn } from "@/lib/utils";
@@ -206,38 +207,13 @@ function DashboardContent() {
 
       const restockStart = new Date();
       restockStart.setDate(restockStart.getDate() - hDays);
-      const restockOrders: { id: string }[] = [];
-      for (let page = 0; ; page++) {
-        const { data } = await supabase
-          .from("orders")
-          .select("id")
-          .eq("business_id", activeBusiness.id)
-          .gte("created_at", restockStart.toISOString())
-          .neq("status", "Cancelled")
-          .neq("status", "Waiting")
-          .range(page * 1000, (page + 1) * 1000 - 1);
-        if (!data || data.length === 0) break;
-        restockOrders.push(...data);
-        if (data.length < 1000) break;
-      }
-
-      const orderIds = restockOrders.map(o => o.id);
-      const restockItems: { variant_id: string | null; quantity: number | null }[] = [];
-      for (let i = 0; i < orderIds.length; i += 200) {
-        const { data } = await supabase.from("order_items").select("variant_id, quantity").in("order_id", orderIds.slice(i, i + 200));
-        if (data) restockItems.push(...data);
-      }
-
-      const sold: Record<string, number> = {};
-      restockItems.forEach(item => {
-        if (item.variant_id) sold[item.variant_id] = (sold[item.variant_id] || 0) + (item.quantity || 1);
-      });
+      const { pieces: sold } = await piecesByVariant(activeBusiness.id, { since: restockStart.toISOString(), exclude: ["Cancelled", "Waiting"] });
 
       const alerts: RestockAlertItem[] = [];
       let stockValue = 0;
       let stockUnits = 0;
       allVariants.forEach(v => {
-        const dailyVelocity = (sold[v.id] || 0) / hDays;
+        const dailyVelocity = (sold.get(v.id) || 0) / hDays;
         const predictedDemand = dailyVelocity * cDays;
         const currentStock = v.stock_qty || 0;
         const needToBuy = Math.max(0, Math.ceil(predictedDemand - currentStock));

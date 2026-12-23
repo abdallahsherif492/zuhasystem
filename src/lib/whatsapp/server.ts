@@ -34,12 +34,14 @@ export async function memberOf(businessId: string): Promise<{ email: string } | 
     const store = await cookies();
     const sb = createServerClient(supabaseUrl, anonKey, { cookies: { getAll: () => store.getAll(), setAll() { /* read-only */ } } });
     // A dropped connection is not a signed-out user: asked once more, and said as it is.
-    const { data: { user }, error: authError } = await retried(() => sb.auth.getUser().then(r => isAuthRetryableFetchError(r.error) ? r : { ...r, error: null }));
-    if (!user?.email) return isAuthRetryableFetchError(authError) ? { error: UNREACHABLE, status: 503 } : { error: "سجّل دخول الأول.", status: 401 };
-    const { data, error } = await retried(() => admin.from("business_users").select("id").eq("business_id", businessId).ilike("user_email", user.email!).maybeSingle());
+    // The token is verified here with the project's public key (getClaims); a project that signs with the old shared secret is asked.
+    const { data: session, error: authError } = await retried(() => sb.auth.getClaims().then(r => isAuthRetryableFetchError(r.error) ? { data: null, error: r.error } : { data: r.data, error: null }));
+    const email = session?.claims?.email;
+    if (!email) return isAuthRetryableFetchError(authError) ? { error: UNREACHABLE, status: 503 } : { error: "سجّل دخول الأول.", status: 401 };
+    const { data, error } = await retried(() => admin.from("business_users").select("id").eq("business_id", businessId).ilike("user_email", email).maybeSingle());
     if (error) return { error: UNREACHABLE, status: 503 };
     if (!data) return { error: "مش عضو في البيزنس ده.", status: 403 };
-    return { email: user.email.toLowerCase() };
+    return { email: email.toLowerCase() };
 }
 
 /** The row; null when there is none; undefined when it could not be read. */

@@ -1,10 +1,11 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { setTeamNames } from "@/lib/team-names";
 import { supabase } from "@/lib/supabase";
 import { useRouter, usePathname } from "next/navigation";
 import { safeLocal } from "@/lib/safe-storage";
+import { changesCatalog, forgetCatalog } from "@/lib/catalog";
 
 export interface Business {
   id: string;
@@ -71,6 +72,25 @@ const BusinessContext = createContext<BusinessContextType>({
 
 export const useBusiness = () => useContext(BusinessContext);
 
+/** How old the loaded context may get before a page change reads it again, quietly. */
+const STALE_MS = 5 * 60_000;
+/**
+ * Pages that save the business's settings or the team's access over what is
+ * loaded here: they always start from a fresh read, and so does the page
+ * opened after them.
+ */
+const FRESH_PAGES = ["/settings", "/team", "/onboarding", "/getting-started", "/insights/planner", "/system-admin", "/login"];
+const needsFresh = (path: string) => FRESH_PAGES.some(p => path === p || path.startsWith(`${p}/`));
+/**
+ * The same object when nothing in it changed, so what follows it is not read
+ * again. `loose`: an integration's last sync time, stamped every half hour,
+ * is not a change (the pages that save settings compare it too).
+ */
+const keep = <T,>(prev: T, next: T, loose = false): T => {
+  const text = (v: T) => JSON.stringify(v, loose ? (k, x) => (k === "lastSyncAt" ? undefined : x) : undefined);
+  return text(prev) === text(next) ? prev : next;
+};
+
 export const BusinessProvider = ({ children }: { children: React.ReactNode }) => {
   const [activeBusiness, setActiveBusinessState] = useState<Business | null>(null);
   const [userRole, setUserRole] = useState<string | null>(null);
@@ -86,28 +106,20 @@ export const BusinessProvider = ({ children }: { children: React.ReactNode }) =>
   const router = useRouter();
   const pathname = usePathname();
 
+  // Read once, then kept: it used to be read again, behind the loading screen,
+  // on every page change, and since the guards take the page down while
+  // `loading` is on, every page loaded its data twice.
+  const loadedFor = useRef<{ email: string; at: number } | null>(null);
+  const lastPath = useRef<string | null>(null);
+
   useEffect(() => {
     const fetchBusinessContext = async () => {
-      setLoading(true);
-
       const { data: { user } } = await supabase.auth.getUser();
 
       if (!user) {
         return;
       }
-      setCurrentUser(user);
-
-      // Check System Admin
-      const { data: sysAdmin } = await supabase
-        .from('business_users')
-        .select('*')
-        .eq('user_email', user.email)
-        .ilike('role', '%super%')
-        .maybeSingle();
-        
-      if (sysAdmin) {
-        setIsSystemAdmin(true);
-      }
+      setCurrentUser((prev: any) => keep(prev, user));
 
       // Fetch User's Businesses
       const { data: userBusinesses, error } = await supabase
@@ -136,6 +148,12 @@ export const BusinessProvider = ({ children }: { children: React.ReactNode }) =>
         // with no error anywhere to explain it.
         .order('created_at', { ascending: true });
 
+      // System admin: exactly one membership with a super role, as the read of its own that this replaces had it.
+      const sysAdmin = (userBusinesses || []).filter((b: any) => /super/i.test(b.role || '')).length === 1;
+      if (sysAdmin) {
+        setIsSystemAdmin(true);
+      }
+
       if (userBusinesses && userBusinesses.length > 0) {
         // Formatted to match TS Interfaces
         const formatted = userBusinesses.map((b: any) => ({
@@ -147,8 +165,6 @@ export const BusinessProvider = ({ children }: { children: React.ReactNode }) =>
           business: b.business as Business
         }));
         
-        setBusinesses(formatted);
-
         // Retrieve saved active business from localStorage, or default to the first one
         const savedId = safeLocal.get('activeBusinessId');
         let active = formatted.find((b: any) => b.business.id === savedId);
@@ -182,14 +198,18 @@ export const BusinessProvider = ({ children }: { children: React.ReactNode }) =>
             );
         }
         
-        setActiveBusinessState(active.business);
+        const current = active;
+        const loose = !needsFresh(pathname);
+        setBusinesses(prev => keep(prev, formatted, loose));
+        setActiveBusinessState(prev => keep(prev, current.business, loose));
         setUserRole(active.role);
-        setAllowedPages(active.allowed_pages);
+        setAllowedPages(prev => keep(prev, current.allowed_pages));
         setShiftStart(active.shift_start);
         setShiftEnd(active.shift_end);
-        setWeekendDays(active.weekend_days);
+        setWeekendDays(prev => keep(prev, current.weekend_days));
+        loadedFor.current = { email: user.email || "", at: Date.now() };
         safeLocal.set('activeBusinessId', active.business.id);
-      } else {
+      } else if (!error) {
         // User has no businesses — send them to onboarding.
         //
         // The old 'skipOnboarding' opt-out is deliberately gone. It was set by
@@ -210,9 +230,24 @@ export const BusinessProvider = ({ children }: { children: React.ReactNode }) =>
         .single();
         
       if (settingsData) {
-        setPlatformSettings(settingsData as PlatformSettings);
+        setPlatformSettings(prev => keep(prev, settingsData as PlatformSettings));
       }
     };
+
+    // Loaded already, and neither this page nor the one before it changes what
+    // is loaded: the page opens at once, on what is held.
+    const from = lastPath.current;
+    lastPath.current = pathname;
+    if (changesCatalog(pathname) || (from && changesCatalog(from))) forgetCatalog();
+    const held = loadedFor.current;
+    if (held && !needsFresh(pathname) && !(from && needsFresh(from))) {
+      if (Date.now() - held.at < STALE_MS) return;
+      held.at = Date.now(); // one quiet read at a time
+      fetchBusinessContext().catch(e => console.error("[BusinessContext] Failed to refresh:", e));
+      return;
+    }
+
+    setLoading(true);
 
     // `loading` gates every dashboard page behind a spinner, so it must resolve
     // no matter what happens above. Without this, a rejected request — or a

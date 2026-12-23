@@ -1,14 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, ChevronsUpDown, Download, FileSpreadsheet, Loader2, Send, Truck, XCircle } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, ChevronsUpDown, Download, FileSpreadsheet, Loader2, Send, Truck, X, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -25,9 +25,6 @@ import {
 
 /** The couriers whose upload sheet the system fills, and what differs between them. */
 export type SheetCourier = "telegraph" | "engez" | "kangaroo";
-/** The owner's rule for every courier (22 Dec 2026): no opening before it is received. */
-const NO_OPENING = "غير مسموح بفتح الشحنة أو المعاينة قبل الاستلام";
-const withNotes = (n: string, ...rest: string[]) => [cellText(n), rest.join(" - ")].filter(Boolean).join(" | ");
 const COURIER: Record<SheetCourier, {
     title: string; name: string; url: string; max: number;
     /** Its colour on the banner and the button, so nobody sends to the wrong courier. */
@@ -38,14 +35,13 @@ const COURIER: Record<SheetCourier, {
     isIts?: (waybill: string, ref: string) => boolean;
     /** Kinds it does not take. */
     refuses?: Partial<Record<ShipmentKind, string>>;
-    senderLabel: string; file: string; notes: (orderNotes: string) => string;
+    senderLabel: string; file: string;
     build: (template: ArrayBuffer, rows: SheetRow[], max: number) => Promise<Uint8Array[]>;
 }> = {
     telegraph: {
         banner: "bg-sky-600", button: "bg-sky-600 hover:bg-sky-700", isIts: (w, ref) => w.toLowerCase() === ref.toLowerCase(),
         title: "شيت تليغراف", name: "تليغراف", url: TELEGRAPH_TEMPLATE_URL, areas: { listSheet: "الأقاليم", readBook: readAreaBook }, max: TELEGRAPH_MAX_PER_FILE,
         senderLabel: "الراسل الفرعي (كودكم عند تليغراف)", file: "telegraph",
-        notes: n => withNotes(n, "قابل للكسر", NO_OPENING),
         build: (t, rows, max) => buildTelegraphFiles(t, rows, max),
     },
     engez: {
@@ -53,7 +49,6 @@ const COURIER: Record<SheetCourier, {
         title: "شيت انجز", name: "انجز", url: ENGEZ_TEMPLATE_URL, areas: { listSheet: "Lists", readBook: readEngezBook }, max: ENGEZ_MAX_PER_FILE,
         isIts: w => /^NZ\d+$/i.test(w),
         senderLabel: "اسم الراسل الفرعي عند انجز", file: "engez",
-        notes: n => withNotes(n, "قابل للكسر", NO_OPENING, "الشحن على المستلم"),
         build: (t, rows, max) => buildSheetFiles(t, rows, engezValues, max),
     },
     kangaroo: {
@@ -62,7 +57,6 @@ const COURIER: Record<SheetCourier, {
         isIts: (w, ref) => w.toLowerCase() === ref.toLowerCase(),
         refuses: { return: "كانجارو مالهاش خدمة استرجاع من العميل، ابعته مع شركة تانية" },
         senderLabel: "اسم الراسل عند كانجارو", file: "kangaroo",
-        notes: n => withNotes(n, "قابل للكسر", NO_OPENING, "الشحن على المستلم"),
         build: (t, rows, max) => buildSheetFiles(t, rows, kangarooValues, max),
     },
 };
@@ -228,6 +222,8 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
     const [rows, setRows] = useState<Row[]>([]);
     const [sender, setSender] = useState("");
     const [showAll, setShowAll] = useState(false);
+    // Orders changed here stay on screen once fixed, so the choice can be seen and undone.
+    const [touched, setTouched] = useState<Set<string>>(new Set());
     // A few hundred editable rows at once would freeze the page; more on demand.
     const [limit, setLimit] = useState(100);
     const [building, setBuilding] = useState(false);
@@ -240,7 +236,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
     useEffect(() => {
         if (!open) return;
         let gone = false;
-        setLoading(true); setError(null); setRows([]); setFiles([]); setShowAll(false); setLimit(100); setResults([]); setShipped("ask"); setProgress(0);
+        setLoading(true); setError(null); setRows([]); setFiles([]); setShowAll(false); setTouched(new Set()); setLimit(100); setResults([]); setShipped("ask"); setProgress(0);
         setSender(safeLocal.get(senderKey) || (courier === "telegraph" ? SENDER_DEFAULT[businessId] : null) || (businessId === "96e0b0f1-2a87-4b2d-90ba-cc5e9d9ce363" ? "Zuha Store" : businessName));
         (async () => {
             try {
@@ -297,11 +293,14 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
     const blocked = included.filter(x => x.problems.some(p => p.level === "block"));
     const toCheck = included.filter(x => !x.problems.some(p => p.level === "block") && x.problems.length > 0);
     const failedNow = new Map(results.filter(x => !x.ok).map(x => [x.orderId, x.message]));
-    const visible = showAll ? checked : checked.filter(x => x.problems.length > 0 || !x.r.include || failedNow.has(x.r.id));
+    const visible = showAll ? checked : checked.filter(x => x.problems.length > 0 || !x.r.include || touched.has(x.r.id) || failedNow.has(x.r.id));
     const total = included.reduce((s, x) => s + (Number(x.r.amount) || 0), 0);
     const sizes = chunkSizes(included.length, cfg.max);
 
-    const patch = (id: string, change: Partial<Row>) => setRows(prev => prev.map(r => r.id === id ? { ...r, ...change } : r));
+    const patch = (id: string, change: Partial<Row>) => {
+        setRows(prev => prev.map(r => r.id === id ? { ...r, ...change } : r));
+        setTouched(prev => (prev.has(id) ? prev : new Set(prev).add(id)));
+    };
     const setKind = (r: Row, kind: ShipmentKind) => {
         const amount = kind === "return" ? (r.fromNotes !== null ? fmt(r.fromNotes) : "") : fmt(r.collect);
         const amountWhy = kind === "return" ? (r.fromNotes !== null ? "المبلغ من الملاحظة: اللي المندوب هيدّيه للعميل" : "اكتب المبلغ: بالسالب لو المندوب هيدّي العميل فلوس")
@@ -322,7 +321,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                 const res = await courierSendAction(businessId, courier, included.slice(i, i + SEND_AT_ONCE).map(({ r }) => ({
                     orderId: r.id, kind: r.kind, gov: r.gov!, area: r.area!, name: r.name, phone: r.phone, phone2: r.phone2, address: r.address,
                     items: r.itemsText, contents: r.kind === "normal" ? r.arLabels || r.contents : r.contents, pieces: r.pieces,
-                    amount: Number(r.amount), notes: cfg.notes(r.notes), sender: who,
+                    amount: Number(r.amount), notes: cellText(r.notes), sender: who,
                 })));
                 if (res.error) failure = res.error;
                 all.push(...res.results);
@@ -377,7 +376,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
             const sheetRows: SheetRow[] = included.map(({ r }) => ({
                 ref: r.ref, kind: r.kind, name: r.name, gov: r.gov!, area: r.area!, phone: egyptMobile(r.phone)!, phone2: r.phone2,
                 address: r.address, contents: r.contents, amount: Number(r.amount),
-                notes: cfg.notes(r.notes), sender: who, items: r.itemsText, pieces: r.pieces,
+                notes: cellText(r.notes), sender: who, items: r.itemsText, pieces: r.pieces,
                 ...(courier !== "telegraph" ? { contents: r.kind === "normal" ? r.arLabels || r.contents : r.contents } : {}),
             }));
             const out = await cfg.build(template, sheetRows, cfg.max);
@@ -399,21 +398,24 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
 
     return (
         <Dialog open={open} onOpenChange={o => { if (!building) onOpenChange(o); }}>
-            <DialogContent dir="rtl" className="max-h-[94dvh] w-[calc(100vw-1rem)] max-w-6xl overflow-y-auto p-4 sm:p-6">
-                <DialogHeader className="ps-8 text-start">
-                    <DialogTitle className={cn("flex items-center gap-3 rounded-lg px-4 py-3 text-white", cfg.banner)}>
-                        {send ? <Send className="h-6 w-6 shrink-0" /> : <FileSpreadsheet className="h-6 w-6 shrink-0" />}
-                        <span className="flex flex-col gap-1">
-                            <span className="text-sm font-medium leading-tight">{send ? "إرسال مباشر لشركة الشحن" : "شيت لشركة الشحن"}</span>
-                            <span className="text-2xl font-bold leading-tight">{cfg.name}</span>
-                        </span>
-                    </DialogTitle>
-                    <DialogDescription>
-                        كل أوردر بمحافظته ومنطقته من قايمة {cfg.name}، والمبلغ اللي المندوب هيحصّله (الإجمالي ناقص المدفوع).
-                        {send ? `راجع اللي متعلّم عليه، وبعدها ابعتهم مرة واحدة. ${courier !== "engez" ? "رقم البوليصة هو رقم الأوردر." : `كل أوردر بياخد رقم بوليصته من ${cfg.name} على طول.`}` : "راجع اللي متعلّم عليه، والشيت مش هيتحمّل وفيه أوردر ناقصه حاجة."}
-                    </DialogDescription>
+            {/* sm:max-w-* and not max-w-*: the dialog's own sm:max-w-lg would win over it. */}
+            <DialogContent dir="rtl" showCloseButton={false}
+                className="flex h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-[100rem]">
+                <DialogHeader className={cn("shrink-0 flex-row items-center gap-3 px-4 py-3 text-start text-white sm:px-6 sm:text-start", cfg.banner)}>
+                    {send ? <Send className="h-6 w-6 shrink-0" /> : <FileSpreadsheet className="h-6 w-6 shrink-0" />}
+                    <div className="min-w-0 flex-1">
+                        <DialogTitle className="text-xl font-bold leading-tight sm:text-2xl">{send ? `إرسال لـ ${cfg.name}` : `شيت ${cfg.name}`}</DialogTitle>
+                        <DialogDescription className="mt-1 text-sm text-white/90">
+                            {send ? `راجع المحافظة والمنطقة، وبعدها ابعتهم مرة واحدة. ${courier !== "engez" ? "رقم البوليصة هو رقم الأوردر." : `كل أوردر بياخد رقم بوليصته من ${cfg.name} على طول.`}`
+                                : "راجع المحافظة والمنطقة. الشيت مش هيتحمّل وفيه أوردر ناقصه حاجة."}
+                        </DialogDescription>
+                    </div>
+                    <DialogClose disabled={building} className="shrink-0 rounded-md p-2 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white disabled:opacity-40">
+                        <X className="h-5 w-5" /><span className="sr-only">قفل</span>
+                    </DialogClose>
                 </DialogHeader>
 
+                <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
                 {loading ? (
                     <div className="flex h-40 items-center justify-center gap-2 text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" />بيجهّز الأوردرات…</div>
                 ) : error ? (
@@ -442,8 +444,8 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                         )}
                         <div className="flex flex-wrap items-end gap-3">
                             <label className="space-y-1">
-                                <span className="block text-xs font-semibold text-muted-foreground">{cfg.senderLabel}</span>
-                                <Input value={sender} onChange={e => setSender(e.target.value)} className="h-9 w-44" dir="ltr" />
+                                <span className="block text-sm font-medium text-muted-foreground">{cfg.senderLabel}</span>
+                                <Input value={sender} onChange={e => setSender(e.target.value)} className="h-10 w-56" dir="ltr" />
                             </label>
                             <div className="flex flex-wrap gap-2 text-sm">
                                 <span className="rounded-full bg-emerald-50 px-3 py-1 font-semibold text-emerald-700">{included.length - blocked.length - toCheck.length} تمام</span>
@@ -464,7 +466,11 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                                 <CheckCircle2 className="h-5 w-5" />كل الأوردرات اتحددت محافظتها ومنطقتها ورقمها ومبلغها من غير ما تحتاج مراجعة.
                             </div>
                         ) : (
-                            <div className="divide-y rounded-lg border">
+                            <div className="rounded-lg border">
+                                <div className={cn(ROW_GRID, "sticky -top-4 z-10 hidden rounded-t-lg border-b bg-muted px-4 py-2 text-sm font-semibold text-muted-foreground xl:grid")}>
+                                    <span /><span>الأوردر</span><span>العنوان</span><span>المحافظة</span><span>المنطقة</span><span>الموبايل</span><span>النوع</span><span>التحصيل</span>
+                                </div>
+                                <div className="divide-y">
                                 {visible.slice(0, limit).map(({ r, problems }) => {
                                     const block = problems.some(p => p.level === "block");
                                     if (r.sent) return (
@@ -481,40 +487,49 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                                         </div>
                                     );
                                     return (
-                                        <div key={r.id} className={cn("space-y-2 p-3", !r.include ? "opacity-50" : block ? "bg-red-50/60 dark:bg-red-950/20" : problems.length ? "bg-amber-50/50 dark:bg-amber-950/20" : "")}>
-                                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                                                <Checkbox checked={r.include} onCheckedChange={v => patch(r.id, { include: !!v })} aria-label={send ? "يتبعت" : "في الشيت"} />
-                                                <span className="font-mono text-sm font-bold" dir="ltr">{r.ref}</span>
-                                                <span className="font-semibold">{r.name || "—"}</span>
-                                                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={r.address}>{r.address}</span>
-                                            </div>
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <Select value={r.gov ?? undefined} onValueChange={g => patch(r.id, { gov: g, area: book[g]?.length === 1 ? book[g][0] : null, placeCertainty: "sure", placeWhy: undefined })} dir="rtl">
-                                                    <SelectTrigger className={cn("h-9 w-36", !r.gov && "border-red-400")}><SelectValue placeholder="المحافظة" /></SelectTrigger>
-                                                    <SelectContent>{govs.map(g => <SelectItem key={g} value={g}>{g}</SelectItem>)}</SelectContent>
-                                                </Select>
-                                                <AreaPicker areas={r.gov ? book[r.gov] || [] : []} value={r.area} disabled={!r.gov}
-                                                    invalid={!r.area} onChange={a => patch(r.id, { area: a, placeCertainty: "sure", placeWhy: undefined })} />
-                                                <Input value={r.phone} onChange={e => patch(r.id, { phone: e.target.value, phoneRaw: e.target.value })} dir="ltr"
-                                                    className={cn("h-9 w-36 font-mono", !egyptMobile(r.phone) && "border-red-400 text-red-700")} aria-label="الموبايل" />
-                                                <Select value={r.kind} onValueChange={k => setKind(r, k as ShipmentKind)} dir="rtl">
-                                                    <SelectTrigger className="h-9 w-28"><SelectValue /></SelectTrigger>
-                                                    <SelectContent>{(["normal", "exchange", "return"] as ShipmentKind[]).map(k => <SelectItem key={k} value={k}>{KIND_LABEL[k]}</SelectItem>)}</SelectContent>
-                                                </Select>
-                                                <label className="flex items-center gap-1.5 text-sm">
-                                                    <span className="text-muted-foreground">التحصيل</span>
-                                                    <Input value={r.amount} onChange={e => patch(r.id, { amount: e.target.value.replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660)) })} inputMode="decimal" dir="ltr"
-                                                        className={cn("h-9 w-24 font-mono", !Number.isFinite(r.amount.trim() === "" ? NaN : Number(r.amount)) && "border-red-400")} />
+                                        <div key={r.id} className={cn("space-y-2 px-4 py-3", !r.include ? "opacity-50" : block ? "bg-red-50/60 dark:bg-red-950/20" : problems.length ? "bg-amber-50/50 dark:bg-amber-950/20" : "")}>
+                                            <div className={cn(ROW_GRID, "grid grid-cols-2 items-start md:grid-cols-6")}>
+                                                <label className="col-span-2 flex cursor-pointer items-start gap-3 md:col-span-2 xl:contents">
+                                                    <Checkbox checked={r.include} onCheckedChange={v => patch(r.id, { include: !!v })} aria-label={send ? "يتبعت" : "في الشيت"} className="mt-1 size-5 xl:mt-2.5" />
+                                                    <span className="min-w-0">
+                                                        <span className="block truncate font-semibold" title={r.name}>{r.name || "—"}</span>
+                                                        <span className="block text-end font-mono text-sm text-muted-foreground" dir="ltr">{r.ref}</span>
+                                                    </span>
                                                 </label>
+                                                <p className="col-span-2 break-words text-sm leading-relaxed md:col-span-4 xl:col-span-1">{r.address || "مفيش عنوان"}</p>
+                                                <Field label="المحافظة" className="md:col-span-3">
+                                                    <Select value={r.gov ?? undefined} onValueChange={g => patch(r.id, { gov: g, area: book[g]?.length === 1 ? book[g][0] : null, placeCertainty: "sure", placeWhy: undefined })} dir="rtl">
+                                                        <SelectTrigger className={cn("h-10 w-full bg-background data-[size=default]:h-10", !r.gov && "border-red-400")}><SelectValue placeholder="المحافظة" /></SelectTrigger>
+                                                        <SelectContent>{govs.map(g => <SelectItem key={g} value={g} className="py-2">{g}</SelectItem>)}</SelectContent>
+                                                    </Select>
+                                                </Field>
+                                                <Field label="المنطقة" className="md:col-span-3">
+                                                    <AreaPicker areas={r.gov ? book[r.gov] || [] : []} value={r.area} disabled={!r.gov} address={r.address}
+                                                        invalid={!r.area} onChange={a => patch(r.id, { area: a, placeCertainty: "sure", placeWhy: undefined })} />
+                                                </Field>
+                                                <Field label="الموبايل" className="md:col-span-2">
+                                                    <Input value={r.phone} onChange={e => patch(r.id, { phone: e.target.value, phoneRaw: e.target.value })} dir="ltr"
+                                                        className={cn("h-10 w-full bg-background px-2 font-mono", !egyptMobile(r.phone) && "border-red-400 text-red-700")} aria-label="الموبايل" />
+                                                </Field>
+                                                <Field label="النوع" className="md:col-span-2">
+                                                    <Select value={r.kind} onValueChange={k => setKind(r, k as ShipmentKind)} dir="rtl">
+                                                        <SelectTrigger className="h-10 w-full bg-background data-[size=default]:h-10"><SelectValue /></SelectTrigger>
+                                                        <SelectContent>{(["normal", "exchange", "return"] as ShipmentKind[]).map(k => <SelectItem key={k} value={k}>{KIND_LABEL[k]}</SelectItem>)}</SelectContent>
+                                                    </Select>
+                                                </Field>
+                                                <Field label="التحصيل" className="col-span-2 md:col-span-2">
+                                                    <Input value={r.amount} onChange={e => patch(r.id, { amount: e.target.value.replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660)) })} inputMode="decimal" dir="ltr"
+                                                        className={cn("h-10 w-full bg-background font-mono", !Number.isFinite(r.amount.trim() === "" ? NaN : Number(r.amount)) && "border-red-400")} aria-label="التحصيل" />
+                                                </Field>
                                             </div>
                                             {r.kind === "return" && r.notes.trim() && (
-                                                <p className="rounded bg-background/80 px-2 py-1 text-xs text-muted-foreground">الملاحظة: {cellText(r.notes)}</p>
+                                                <p className="rounded bg-background/80 px-2 py-1 text-sm text-muted-foreground">الملاحظة: {cellText(r.notes)}</p>
                                             )}
                                             {failedNow.has(r.id) && (
                                                 <p className="flex items-center gap-1 text-sm font-semibold text-red-700"><XCircle className="h-4 w-4 shrink-0" />ماتبعتش: {failedNow.get(r.id)}</p>
                                             )}
                                             {problems.length > 0 && (
-                                                <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                                                <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
                                                     {problems.map((p, i) => (
                                                         <li key={i} className={cn("flex items-center gap-1", p.level === "block" ? "font-semibold text-red-700" : "text-amber-800 dark:text-amber-300")}>
                                                             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />{p.text}
@@ -525,6 +540,7 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                                         </div>
                                     );
                                 })}
+                                </div>
                             </div>
                         )}
 
@@ -547,7 +563,9 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
                     </div>
                 )}
 
-                <DialogFooter className="flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
+                </div>
+
+                <DialogFooter className="shrink-0 flex-col items-stretch gap-2 border-t bg-background px-4 py-3 sm:px-6 sm:flex-row sm:items-center sm:justify-between">
                     <p className="text-sm text-muted-foreground">
                         {included.length} أوردر، التحصيل {fmt(Math.round(total * 100) / 100)} جنيه
                         {!send && sizes.length > 1 && <> · هيتقسم على {sizes.length} ملفات ({sizes.join(" + ")})</>}
@@ -567,28 +585,45 @@ export function TelegraphSheetDialog({ open, onOpenChange, businessId, businessN
     );
 }
 
-function AreaPicker({ areas, value, onChange, disabled, invalid }: {
+/** One order's columns on a wide screen; below that its fields wrap under each other. */
+const ROW_GRID = "gap-x-3 gap-y-2 xl:grid-cols-[1.25rem_minmax(8rem,1fr)_minmax(13rem,2.2fr)_9rem_minmax(12rem,1.4fr)_8.5rem_6.5rem_5.5rem]";
+
+/** A field with its name above it, which on a wide screen is the column's heading instead. */
+function Field({ label, className, children }: { label: string; className?: string; children: React.ReactNode }) {
+    return (
+        <div className={cn("min-w-0 space-y-1 xl:col-span-1", className)}>
+            <span className="block text-sm text-muted-foreground xl:hidden">{label}</span>
+            {children}
+        </div>
+    );
+}
+
+function AreaPicker({ areas, value, onChange, disabled, invalid, address }: {
     areas: string[]; value: string | null; onChange: (a: string) => void; disabled?: boolean; invalid?: boolean;
+    /** Shown over the list, so the area can be read off it while choosing. */
+    address?: string;
 }) {
     const [open, setOpen] = useState(false);
     return (
-        <Popover open={open} onOpenChange={setOpen}>
+        // modal: inside a dialog the list does not scroll with the mouse wheel otherwise.
+        <Popover open={open} onOpenChange={setOpen} modal>
             <PopoverTrigger asChild>
-                <Button variant="outline" role="combobox" aria-expanded={open} disabled={disabled}
-                    className={cn("h-9 w-44 justify-between gap-2 px-2 text-sm font-normal", invalid && "border-red-400 text-red-700")}>
-                    <span className="truncate">{value ?? "اختار المنطقة"}</span>
-                    <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
+                <Button variant="outline" role="combobox" aria-expanded={open} aria-label="المنطقة" disabled={disabled}
+                    className={cn("h-10 w-full justify-between gap-2 bg-background px-3 text-sm font-normal", invalid && "border-red-400 text-red-700")}>
+                    <span className="truncate" title={value ?? undefined}>{value ?? "اختار المنطقة"}</span>
+                    <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
                 </Button>
             </PopoverTrigger>
-            <PopoverContent className="w-64 p-0" align="start" dir="rtl">
-                <Command filter={(itemValue, search) => (itemValue.includes(norm(search)) ? 1 : 0)}>
-                    <CommandInput placeholder="دوّر على المنطقة…" />
-                    <CommandList>
+            <PopoverContent className="flex max-h-[min(30rem,var(--radix-popover-content-available-height))] w-[min(28rem,calc(100vw-2rem))] flex-col p-0" align="start" dir="rtl" collisionPadding={16}>
+                <Command className="h-auto min-h-0 flex-1" filter={(itemValue, search) => (itemValue.includes(norm(search)) ? 1 : 0)}>
+                    {address && <p className="max-h-24 shrink-0 overflow-y-auto border-b bg-muted/60 px-3 py-2 text-sm leading-relaxed">{address}</p>}
+                    <CommandInput placeholder={`دوّر في ${areas.length} منطقة…`} className="h-11 shrink-0 text-base" />
+                    <CommandList className="max-h-none min-h-0 flex-1">
                         <CommandEmpty>مفيش منطقة بالاسم ده</CommandEmpty>
                         <CommandGroup>
                             {areas.map(a => (
-                                <CommandItem key={a} value={`${norm(a)} #${a}`} onSelect={() => { onChange(a); setOpen(false); }}>
-                                    <span className="truncate">{a}</span>
+                                <CommandItem key={a} value={`${norm(a)} #${a}`} onSelect={() => { onChange(a); setOpen(false); }} className="py-2.5 text-base">
+                                    <span>{a}</span>
                                     {value === a && <Check className="ms-auto h-4 w-4" />}
                                 </CommandItem>
                             ))}

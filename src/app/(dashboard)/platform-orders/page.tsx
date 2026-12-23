@@ -1,6 +1,7 @@
 "use client";
 
 import { activeCatalog } from "@/lib/products";
+import { loadCatalog } from "@/lib/catalog";
 import { useEffect, useState, useMemo, useRef, Suspense } from "react";
 
 import { supabase } from "@/lib/supabase";
@@ -212,7 +213,6 @@ function PlatformOrdersContent() {
     useEffect(() => {
         if (activeBusiness) {
             fetchOrders();
-            fetchVariants();
             fetchProducts();
             fetchAccounts();
             loadBundles(supabase, activeBusiness.id).then(r => setBundles(r.bundles));
@@ -231,26 +231,14 @@ function PlatformOrdersContent() {
     };
 
 
-    const fetchVariants = async () => {
-        if (!activeBusiness) return;
-        const { data } = await supabase
-            .from('variants')
-            .select('id, title, sku, sale_price, cost_price, products!inner(name)')
-            .eq('products.business_id', activeBusiness.id);
-        if (data) setVariants(data as any[]);
-    };
-
+    /** The catalogue, and from it every option by itself (archived ones too: an order may hold one). */
     const fetchProducts = async () => {
         if (!activeBusiness) return;
-        const { data, error } = await supabase
-            .from('products')
-            // sku is needed so the add-product search can match on it
-            .select('*, variants(*)')
-            .eq('business_id', activeBusiness.id)
-            .order('name');
-        if (error) console.error("Error fetching products:", error);
+        const all = await loadCatalog(activeBusiness.id);
+        if (!all.length) return;
+        setVariants(all.flatMap(p => p.variants.map((v: any) => ({ id: v.id, title: v.title, sku: v.sku, sale_price: v.sale_price, cost_price: v.cost_price, products: { name: p.name } }))));
         // Archived products are not offered (20261117_products_inventory.sql).
-        if (data) setProducts(activeCatalog(data));
+        setProducts(activeCatalog(all));
     };
 
     const fetchOrders = async () => {

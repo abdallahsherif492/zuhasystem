@@ -11,16 +11,19 @@ import { useEffect, useRef } from "react";
  * come; before this, they showed only after the page was opened again.
  * At most once a minute: switching windows fires «focus» again and again, and
  * every read is a request Supabase logs (its free plan counts the log volume).
+ * `skip`: another reader is about to do it (the live feed being joined again).
  */
-export function useResync(run: () => void, enabled = true, everyMs = 300_000) {
+export function useResync(run: () => void, enabled = true, everyMs = 300_000, skip?: () => boolean) {
     const ref = useRef(run);
-    useEffect(() => { ref.current = run; });
+    const skipRef = useRef(skip);
+    useEffect(() => { ref.current = run; skipRef.current = skip; });
     useEffect(() => {
         if (!enabled) return;
         let last = Date.now();
         const go = () => {
             if (document.visibilityState !== "visible" || Date.now() - last < 60_000) return;
             last = Date.now();
+            if (skipRef.current?.()) return;
             ref.current();
         };
         document.addEventListener("visibilitychange", go);
@@ -34,18 +37,4 @@ export function useResync(run: () => void, enabled = true, everyMs = 300_000) {
             clearInterval(timer);
         };
     }, [enabled, everyMs]);
-}
-
-/**
- * For a live channel's subscribe(): calls `again` each time the channel joins
- * after its first time (it dropped and came back), since what arrived while
- * it was down is not replayed.
- */
-export function onRejoin(again: () => void) {
-    let joined = false;
-    return (status: string) => {
-        if (status !== "SUBSCRIBED") return;
-        if (joined) again();
-        joined = true;
-    };
 }

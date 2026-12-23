@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { GREATER_CAIRO } from "@/lib/egypt-places";
+import { normalizeGovernorate } from "@/lib/governorates";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { Button } from "@/components/ui/button";
@@ -151,7 +153,7 @@ export default function CustomersPage() {
             let matchesGov = true;
             if (selectedGovs.length > 0) {
                 if (selectedGovs.includes("ALL_EXCEPT_CAIRO_GIZA")) {
-                    matchesGov = customer.governorate !== "Cairo" && customer.governorate !== "Giza";
+                    matchesGov = !GREATER_CAIRO.has(normalizeGovernorate(customer.governorate) || customer.governorate || ""); // New Cairo is Cairo here
                 } else {
                     matchesGov = selectedGovs.includes(customer.governorate || "");
                 }

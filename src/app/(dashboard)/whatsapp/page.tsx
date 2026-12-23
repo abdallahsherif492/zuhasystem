@@ -31,7 +31,9 @@ import { SavedRepliesManager, fillReply, useSavedReplies } from "@/components/wh
 import { CANCEL_REASON_FALLBACK, FLOW_CANCEL_REASONS, cancelReasonLabel, type CancelReason } from "@/lib/orders/cancel-reasons";
 import { applyToChats, chatFromRow, chatsOf, type ChatListRow, isAlbum, preview, UNSUPPORTED_NOTE, tappedButtonId, windowUntil, type Chat, type WaMessage } from "@/lib/whatsapp/chats";
 import { clockLabel } from "@/lib/orders/confirm-queue";
-import { onRejoin, useResync } from "@/hooks/use-resync";
+import { useResync } from "@/hooks/use-resync";
+import { followMessages, liveFeedPaused } from "@/lib/whatsapp/live";
+import { readTab, writeTab } from "@/lib/tab-cache";
 
 /**
  * المحادثات, laid out like WhatsApp: the chats on one side, the conversation
@@ -83,6 +85,15 @@ function listTime(iso: string) {
  */
 const chatsKept = new Map<string, { at: string; fullAt: number; chats: Chat[] }>();
 const FULL_EVERY_MS = 6 * 3_600_000;
+type KeptChats = { at: string; fullAt: number; chats: Chat[] };
+/** The kept list, from this tab's storage after a reload. */
+function keptChats(key: string): KeptChats | undefined {
+    if (!chatsKept.has(key) && typeof window !== "undefined") {
+        const saved = readTab<KeptChats>(`chats:${key}`);
+        if (saved?.chats?.length) chatsKept.set(key, saved);
+    }
+    return chatsKept.get(key);
+}
 const byLatest = (a: Chat, b: Chat) => Date.parse(b.last.sent_at) - Date.parse(a.last.sent_at);
 /** The chats that changed, in place of their old rows, the list newest first. */
 function mergeChats(base: Chat[], changed: Chat[]): Chat[] {
@@ -106,13 +117,21 @@ function Chats() {
     // open chat's messages are read when it opens. Both follow the live feed
     // without reading anything again.
     const listKey = `${businessId}:${me}`;
-    const [chats, setChats] = useState<Chat[] | null>(() => (businessId ? chatsKept.get(listKey)?.chats ?? null : null));
+    const [chats, setChats] = useState<Chat[] | null>(() => (businessId ? keptChats(listKey)?.chats ?? null : null));
     // Whose list `chats` holds: after switching business it is the old one until read.
     const chatsKey = useRef<string | null>(businessId && chatsKept.has(listKey) ? listKey : null);
     useEffect(() => {
         const kept = chatsKept.get(listKey);
         if (chats && kept && chatsKey.current === listKey) kept.chats = chats;
     }, [chats, listKey]);
+    // Leaving, reloading or hiding the page: the list goes to the tab's storage.
+    useEffect(() => {
+        const save = () => { const k = chatsKept.get(listKey); if (k?.chats.length) writeTab(`chats:${listKey}`, k); };
+        const onHide = () => { if (document.visibilityState === "hidden") save(); };
+        window.addEventListener("pagehide", save);
+        document.addEventListener("visibilitychange", onHide);
+        return () => { window.removeEventListener("pagehide", save); document.removeEventListener("visibilitychange", onHide); };
+    }, [listKey]);
     const [thread, setThread] = useState<WaMessage[] | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
     const [filter, setFilter] = useState<Filter>(params.get("phone") ? "all" : "waiting");
@@ -128,14 +147,14 @@ function Chats() {
     // Read again when the live feed may have missed messages (see useResync).
     const [tick, setTick] = useState(0);
     const resync = useCallback(() => setTick(t => t + 1), []);
-    useResync(resync, !!businessId, 180_000);
+    useResync(resync, !!businessId, 180_000, () => liveFeedPaused(businessId));
 
     useEffect(() => {
         if (!businessId) return;
         let gone = false;
         (async () => {
             const key = `${businessId}:${me}`;
-            const kept = chatsKept.get(key);
+            const kept = keptChats(key);
             const onlyChanged = !!kept && Date.now() - kept.fullAt < FULL_EVERY_MS;
             // A minute back: a message being saved while the list was read is read again, not missed.
             const since = onlyChanged ? new Date(Date.parse(kept.at) - 60_000).toISOString() : null;
@@ -168,27 +187,21 @@ function Chats() {
 
     useEffect(() => {
         if (!businessId) return;
-        const channel = supabase.channel(`wa-messages-${businessId}`)
-            .on("postgres_changes", { event: "*", schema: "public", table: "whatsapp_messages", filter: `business_id=eq.${businessId}` }, payload => {
-                const row = payload.new as WaMessage;
-                if (!row?.id) return;
-                const isNew = payload.eventType === "INSERT";
-                setChats(prev => (prev ? applyToChats(prev, row, isNew, me) : prev));
-                if (row.customer_phone !== openRef.current) return;
-                setThread(prev => {
-                    if (!prev) return prev;
-                    const i = prev.findIndex(m => m.id === row.id || (row.wa_message_id && m.wa_message_id === row.wa_message_id));
-                    if (i === -1) {
-                        // Our own message arriving before its send answered: it takes the stand-in's place.
-                        const stand = row.direction === "out" ? prev.findIndex(m => m.id.startsWith("tmp-") && (m.body || "") === (row.body || "")) : -1;
-                        if (stand !== -1) { const next = prev.slice(); next[stand] = row; return next; }
-                        return [...prev, row];
-                    }
-                    const next = prev.slice(); next[i] = { ...prev[i], ...row }; return next;
-                });
-            })
-            .subscribe(onRejoin(resync));
-        return () => { supabase.removeChannel(channel); };
+        return followMessages(businessId, (row: WaMessage, isNew) => {
+            setChats(prev => (prev ? applyToChats(prev, row, isNew, me) : prev));
+            if (row.customer_phone !== openRef.current) return;
+            setThread(prev => {
+                if (!prev) return prev;
+                const i = prev.findIndex(m => m.id === row.id || (row.wa_message_id && m.wa_message_id === row.wa_message_id));
+                if (i === -1) {
+                    // Our own message arriving before its send answered: it takes the stand-in's place.
+                    const stand = row.direction === "out" ? prev.findIndex(m => m.id.startsWith("tmp-") && (m.body || "") === (row.body || "")) : -1;
+                    if (stand !== -1) { const next = prev.slice(); next[stand] = row; return next; }
+                    return [...prev, row];
+                }
+                const next = prev.slice(); next[i] = { ...prev[i], ...row }; return next;
+            });
+        }, resync, true);
     }, [businessId, me, resync]);
 
     // The open chat's messages (the last 300), read when it opens. Read again

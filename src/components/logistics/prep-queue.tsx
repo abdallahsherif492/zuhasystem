@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Clock, Loader2, PackageCheck, Printer } from "lucide-react";
+import { ChevronDown, Clock, Loader2, PackageCheck, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
@@ -11,9 +11,13 @@ import {
     AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+    DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { loadPrepOrders } from "@/lib/purchases/prep-orders";
 import { rankForPrep, type Ranked } from "@/lib/purchases/prep-priority";
 import { governorateArabic, normalizeGovernorate } from "@/lib/governorates";
+import { GREATER_CAIRO } from "@/lib/egypt-places";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { syncStatusToEasyOrders } from "@/lib/easyorders";
 
@@ -22,8 +26,9 @@ import { syncStatusToEasyOrders } from "@/lib/easyorders";
  * page:
  *   - how many confirmed orders the shelf can fill now, in the purchases
  *     page's order (deposit first, then the oldest), with their waybills one
- *     click away, and once the print tab is closed, whether to move them on
- *     to Processing;
+ *     click away (all, Cairo and Giza only, or the other governorates only),
+ *     and once the print tab is closed, whether to move the
+ *     printed ones on to Processing;
  *   - the confirmed orders waiting at the shelf for more than a day.
  */
 
@@ -51,14 +56,23 @@ export function PrepQueue({ onMoved }: { onMoved?: () => void }) {
 
     // Ready and not yet in Processing: the ones whose waybills are still to print.
     const ready = useMemo(() => (orders || []).filter(o => o.ready && PENDING.includes(o.status)), [orders]);
+    const groups = useMemo(() => {
+        // "New Cairo" counts as Cairo. No governorate: in neither part, only in «اطبع كله».
+        const known = ready.map(o => ({ o, gov: normalizeGovernorate(o.customer.governorate) || o.customer.governorate?.trim() || "" }));
+        return {
+            cairo: known.filter(x => GREATER_CAIRO.has(x.gov)).map(x => x.o),
+            rest: known.filter(x => x.gov && !GREATER_CAIRO.has(x.gov)).map(x => x.o),
+            unknown: known.filter(x => !x.gov).length,
+        };
+    }, [ready]);
     const late = useMemo(() => (orders || [])
         .map(o => ({ o, h: hoursSince(o.confirmed_at || o.created_at) }))
         .filter(x => x.h >= LATE_HOURS)
         .sort((a, b) => b.h - a.h), [orders]);
 
-    const print = () => {
-        if (!ready.length) return;
-        const batch = ready.slice();
+    const print = (which: Ranked[]) => {
+        if (!which.length) return;
+        const batch = which.slice();
         // The same print page as the orders page, in the same order as the list.
         const win = window.open(`/orders/print?ids=${batch.map(o => o.id).join(",")}`, "_blank");
         if (!win) { toast.error("المتصفح منع فتح صفحة الطباعة. اسمح بالـ pop-ups للموقع وجرّب تاني."); return; }
@@ -116,9 +130,24 @@ export function PrepQueue({ onMoved }: { onMoved?: () => void }) {
                     <p className="text-2xl font-bold tabular-nums">{orders ? ready.length.toLocaleString("en-US") : <Loader2 className="h-5 w-5 animate-spin" />}</p>
                     <p className="text-xs text-muted-foreground">بضاعتهم في المخزن، العربون والأقدم الأول</p>
                 </div>
-                <Button onClick={print} disabled={!ready.length} className="gap-2">
-                    <Printer className="h-4 w-4" />اطبع البوالص
-                </Button>
+                <DropdownMenu dir="rtl">
+                    <DropdownMenuTrigger asChild>
+                        <Button disabled={!ready.length} className="gap-2">
+                            <Printer className="h-4 w-4" />اطبع البوالص<ChevronDown className="h-4 w-4" />
+                        </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="min-w-56">
+                        {([["اطبع كله", ready], ["اطبع قاهرة وجيزة فقط", groups.cairo], ["اطبع محافظات فقط", groups.rest]] as const).map(([label, list]) => (
+                            <DropdownMenuItem key={label} disabled={!list.length} onSelect={() => print(list)} className="justify-between gap-6 py-2.5">
+                                <span>{label}</span><span className="font-semibold tabular-nums text-muted-foreground">{list.length}</span>
+                            </DropdownMenuItem>
+                        ))}
+                        {groups.unknown > 0 && (<>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{groups.unknown} من غير محافظة، بيتطبعوا مع «اطبع كله» بس</DropdownMenuLabel>
+                        </>)}
+                    </DropdownMenuContent>
+                </DropdownMenu>
             </div>
 
             <div className="rounded-lg border bg-card">

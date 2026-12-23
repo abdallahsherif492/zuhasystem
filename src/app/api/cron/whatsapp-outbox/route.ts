@@ -51,11 +51,19 @@ export async function GET(request: Request) {
     return NextResponse.json({ ...r, taps, silent, starts, workload, warmed, feed }, { status: r.ok ? 200 : 500 });
 }
 
+let hookKey: { at: number; secret: string } | null = null;
+/** The key the database signs with, kept 10 minutes on this server (a key that does not match is checked against a fresh read). */
+async function hookKeyIs(key: string): Promise<boolean> {
+    if (hookKey && Date.now() - hookKey.at < 600_000 && hookKey.secret === key) return true;
+    const { data } = await admin.from("app_hooks").select("secret").eq("name", "whatsapp_outbox").maybeSingle();
+    hookKey = data?.secret ? { at: Date.now(), secret: data.secret } : null;
+    return !!data?.secret && data.secret === key;
+}
+
 export async function POST(request: Request) {
     const key = request.headers.get("x-hook-key");
     if (!key) return NextResponse.json({ error: "no key" }, { status: 401 });
-    const { data } = await admin.from("app_hooks").select("secret").eq("name", "whatsapp_outbox").maybeSingle();
-    if (!data?.secret || data.secret !== key) return NextResponse.json({ error: "bad key" }, { status: 401 });
+    if (!(await hookKeyIs(key))) return NextResponse.json({ error: "bad key" }, { status: 401 });
     // The supplier products' task finished a run (supplier_feed insert, 20261207).
     const body = await request.json().catch(() => null) as { supplier_feed?: boolean; ai_sales?: boolean; courier_watch?: boolean } | null;
     if (body?.supplier_feed) return NextResponse.json({ feed: await sendSupplierFeeds() });

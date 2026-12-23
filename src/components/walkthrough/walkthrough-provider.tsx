@@ -209,7 +209,10 @@ export function WalkthroughProvider({ children }: { children: React.ReactNode })
     if (!activeBusiness) return;
 
     try {
-      const existingConfig = activeBusiness.theme_config || {};
+      // Read now, not taken from the page's copy: the whole settings are written back.
+      const { data, error } = await supabase.from("businesses").select("theme_config").eq("id", activeBusiness.id).single();
+      if (error) throw error;
+      const existingConfig = data?.theme_config || {};
       await supabase
         .from("businesses")
         .update({

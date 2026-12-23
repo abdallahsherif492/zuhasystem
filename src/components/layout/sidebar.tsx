@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { clearTab } from "@/lib/tab-cache";
 import { usePathname } from "next/navigation";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -13,9 +14,7 @@ import { LayoutDashboard, AlertTriangle, Package, ShoppingCart, Settings, Users,
 
 import Image from "next/image";
 import { useState, useEffect } from "react";
-import { MISSED_ORDERS_IN_QUEUE } from "@/components/orders/missed-order";
-import { useWhatsAppWaiting } from "@/hooks/use-whatsapp-waiting";
-import { WAITING_STATUSES } from "@/lib/orders/confirm-queue";
+import { useNavCounts } from "@/hooks/use-nav-counts";
 
 interface SidebarProps extends React.HTMLAttributes<HTMLDivElement> { }
 
@@ -24,6 +23,7 @@ export function Sidebar({ className }: SidebarProps) {
     const { currentUser, userRole, activeBusiness } = useBusiness();
     const handleLogout = async () => {
         await supabase.auth.signOut();
+        clearTab();
         window.location.href = "/login";
     };
 
@@ -98,48 +98,7 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
     // Orders waiting to be confirmed. Shown beside "New from stores" so the
     // queue is visible without opening it — previously the only way to know
     // work had arrived was to go and look.
-    const [waitingCount, setWaitingCount] = useState(0);
-    const [requestsUnread, setRequestsUnread] = useState(0);
-    const waChats = useWhatsAppWaiting(activeBusiness?.id);
-    useEffect(() => {
-        if (!activeBusiness) return;
-        let cancelled = false;
-        const load = async () => {
-            // A hidden tab does not need a live counter.
-            if (document.visibilityState === "hidden") return;
-            // Missed orders join the queue as Waiting orders; whoever has the
-            // system open moves them in (20261101_missed_orders_in_queue.sql).
-            // While they are switched off they are not counted either.
-            if (MISSED_ORDERS_IN_QUEUE) {
-                await supabase.rpc("missed_leads_promote", { p_business_id: activeBusiness.id });
-            }
-            let query = supabase
-                .from("orders")
-                .select("id", { count: "exact", head: true })
-                .eq("business_id", activeBusiness.id)
-                .in("status", WAITING_STATUSES);
-            if (!MISSED_ORDERS_IN_QUEUE) query = query.or("order_type.is.null,order_type.neq.missed");
-            const [{ count }, unread] = await Promise.all([
-                query,
-                // Requests with something I have not read (20261213_order_requests.sql).
-                supabase.rpc("order_requests_unread", { p_business_id: activeBusiness.id }),
-            ]);
-            if (!cancelled) {
-                setWaitingCount(count ?? 0);
-                setRequestsUnread(unread.error ? 0 : Number(unread.data) || 0);
-            }
-        };
-        load();
-        // Refresh periodically: platform orders arrive by webhook, not by
-        // anything the user did in this tab. Every 5 minutes, and as soon as
-        // the tab is back in front: every read is a request Supabase logs, and
-        // its free plan counts the log volume. Not on every page change any
-        // more: that was most of its 2,200 reads a day.
-        const timer = setInterval(load, 300_000);
-        const onVisible = () => { if (document.visibilityState === "visible") load(); };
-        document.addEventListener("visibilitychange", onVisible);
-        return () => { cancelled = true; clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
-    }, [activeBusiness]);
+    const { orders: waitingCount, requests: requestsUnread, chats: waChats } = useNavCounts(activeBusiness?.id);
     // Route keys survive language changes. Open the everyday groups first.
     const [expandedGroups, setExpandedGroups] = useState<string[]>(["/dashboard", "/orders"]);
     
