@@ -38,7 +38,7 @@ const localOf = (phone: string) => { const to = waNumber(phone); return /^20(1\d
 type Row = { id: string; business_id: string; key: string; photos: string[]; message: string | null; evaluation: string | null; sent_to: Record<string, string>; name: string | null; sku: string | null; price?: number | null; verdict?: string | null; vendor?: string | null };
 
 /** Where the products are shown in full. */
-export const SUPPLIER_PAGE = `${SITE_URL}/whatsapp/supplier-products`;
+export const SUPPLIER_PAGE = `${SITE_URL}/new-products`;
 const MARK: Record<string, string> = { winner: "⭐", maybe: "🟡", addon: "🧩" };
 
 /** The run as one message: a line a product (the best first), then the link. */

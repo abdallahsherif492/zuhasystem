@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Ban, Bot, FileText, Gift, Megaphone, Receipt, Send, Store, Truck, Zap } from "lucide-react";
+import { Ban, Bot, FileText, Gift, Megaphone, Receipt, Send, Truck, Zap } from "lucide-react";
 import { BlockedList } from "@/components/whatsapp/blocked-list";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WhatsAppBulkSend } from "@/components/whatsapp/bulk-send";
@@ -19,9 +19,9 @@ import { CASES, type MessageCase } from "@/lib/whatsapp/template-fields";
 import { UpsellSettings } from "@/components/whatsapp/upsell-settings";
 import { OfferResults } from "@/components/whatsapp/offer-results";
 import { TeamAlertsSettings } from "@/components/whatsapp/team-alerts-settings";
+import { CourierAlertsSettings } from "@/components/whatsapp/courier-alerts-settings";
 import { WorkloadAlertsSettings } from "@/components/whatsapp/workload-alerts-settings";
 import { WhatsAppCost } from "@/components/whatsapp/whatsapp-cost";
-import { SupplierFeedSettings } from "@/components/whatsapp/supplier-feed-settings";
 import { OrderCampaign } from "@/components/whatsapp/order-campaign";
 import { ConfirmStepsSettings } from "@/components/whatsapp/confirm-steps-settings";
 import { CONFIRM_TEMPLATES, ORDER_EVENTS, deliveryTimes, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
@@ -44,7 +44,7 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
         { key: "flows", label: "الأتمتة", icon: Zap },
         { key: "offers", label: "العروض والنتايج", icon: Gift },
         { key: "team", label: "فريق الشحن", icon: Truck },
-        ...(manager ? [{ key: "campaign", label: "ابعت لأوردرات", icon: Megaphone }, { key: "bulk", label: "إرسال للقديم", icon: Send }, { key: "cost", label: "التكلفة", icon: Receipt }, { key: "suppliers", label: "الموردين", icon: Store }] : []),
+        ...(manager ? [{ key: "campaign", label: "ابعت لأوردرات", icon: Megaphone }, { key: "bulk", label: "إرسال للقديم", icon: Send }, { key: "cost", label: "التكلفة", icon: Receipt }] : []),
         ...(owner ? [{ key: "blocked", label: "المتبلّكين", icon: Ban }] : []),
     ];
     const [tab, setTab] = useState(() => {
@@ -116,7 +116,7 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
 
     // In tabs: the page was nine sections one under the other.
     return (
-        <Tabs value={tab} onValueChange={pickTab} dir="rtl" className="min-w-0 space-y-4">
+        <Tabs value={TABS.some(t => t.key === tab) ? tab : "auto"} onValueChange={pickTab} dir="rtl" className="min-w-0 space-y-4">
             <TabsList className="flex h-auto w-full justify-start gap-1 overflow-x-auto bg-muted/60 p-1 [scrollbar-width:none]">
                 {TABS.map(t => (
                     <TabsTrigger key={t.key} value={t.key} className="shrink-0 gap-1.5 px-3 py-2 text-sm data-[state=active]:font-bold">
@@ -246,6 +246,7 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
             </TabsContent>
 
             <TabsContent value="team" className="mt-0 space-y-4">
+                {settings && <CourierAlertsSettings businessId={businessId} settings={settings} set={set} manager={manager} saving={saving} onSave={save} />}
                 {settings && (
                     <WorkloadAlertsSettings businessId={businessId} value={settings.workload_alerts} team={settings.team_alerts} manager={manager} saving={saving}
                         onChange={workload_alerts => set({ workload_alerts })} onSave={save} />
@@ -280,12 +281,6 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
                 </TabsContent>
             )}
 
-            {manager && settings && (
-                <TabsContent value="suppliers" className="mt-0">
-                    <SupplierFeedSettings businessId={businessId} value={settings.supplier_feed} manager={manager} saving={saving}
-                        onChange={supplier_feed => set({ supplier_feed })} onSave={save} />
-                </TabsContent>
-            )}
         </Tabs>
     );
 }

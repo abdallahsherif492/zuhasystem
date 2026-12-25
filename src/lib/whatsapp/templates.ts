@@ -222,6 +222,18 @@ export const TEMPLATES: TemplateDef[] = [
         example: ["مريم", "📞 18 أوردر مستنيين تأكيد من أكتر من ساعتين، أقدمهم من 7 ساعات — 💬 9 عملاء كاتبين على الواتساب ومستنيين رد"],
     },
     {
+        // To the moderators and the owners, the moment a courier says the customer dodged it or nobody paid the shipping (lib/shipping/loss-alerts.ts).
+        name: "team_delivery_alert", purpose: "للمودريتورز والأونرز: عميل اتهرّب، أو شحنة راجعة من غير ما الشحن يتحصّل، لحظة بلحظة من شركات الشحن",
+        body: "🚨 *تنبيه شحن يا {{1}}*\n\n{{2}}\n\nبرجاء التواصل مع العميل على طول، والتفاصيل على السيستم في صفحة متابعة الشحن.",
+        example: ["مريم", "تهرّب: 24B4EF7B ساره 01012345678 (تليغراف) — رفض يستلم والشحن ما اتدفعش (85 ج): 7C1A90DE محمد 01112345678 (كنجارو)"],
+    },
+    {
+        // To the owners after a search that found something, when their 24-hour window is closed (lib/finder/tell.ts).
+        name: "team_new_products", purpose: "لأصحاب المتجر: نتيجة البحث عن منتجات جديدة، أحسن 3 بتقييمهم وسعرهم",
+        body: "📋 *نتيجة البحث النهارده يا {{1}}*\n\nالبحث اللي شغّلته في السيستم خلص، ودي نتيجته:\n{{2}}\n\nالقرار والتفاصيل على السيستم في صفحة «منتجات جديدة».",
+        example: ["عبدالله", "طقم أدوات مطبخ 43 قطعة (تقييم 75، بـ 449 ج) — رف فوق الميكروويف (تقييم 74، بـ 460 ج)"],
+    },
+    {
         // To the owners when products from the suppliers' channels passed Zuha's rules and the 24-hour window
         // is closed: «ابعتهم» opens it, and the products' pictures and messages follow free (lib/whatsapp/supplier-feed.ts).
         name: "supplier_feed_ready", purpose: "لأصحاب المتجر: منتجات جديدة من قنوات الموردين عدّت على قواعد زُهى، «ابعتهم» عشان توصل بالصور",

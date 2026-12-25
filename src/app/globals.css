@@ -99,7 +99,7 @@
   --secondary: #1E293B; /* Slightly lighter navy for secondary dark */
   --secondary-foreground: #F8FAFC;
   --muted: color-mix(in oklch, var(--secondary) 15%, var(--background));
-  --muted-foreground: color-mix(in oklch, var(--secondary) 60%, var(--background));
+  --muted-foreground: #94A3B8; /* a mix of two dark navies could not be read */
   --accent: color-mix(in oklch, var(--primary) 15%, var(--background));
   --accent-foreground: var(--primary);
   --destructive: oklch(0.704 0.191 22.216);

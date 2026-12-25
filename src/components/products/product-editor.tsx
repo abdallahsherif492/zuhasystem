@@ -18,6 +18,7 @@ import {
     AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { formOf, type BoardProduct } from "@/lib/finder/board";
 import { COST_WARNING, costWarning, egp, isMissingRpc, margin, productError, suggestSku, type ProductRow } from "@/lib/products";
 
 interface Draft {
@@ -44,14 +45,16 @@ const blank = (title = "Default"): Draft => ({ key: k(), title, sku: "", sale_pr
  * (colours, sizes), each with its own code, price, cost and stock.
  * Existing stock is shown, not edited: it moves with orders and the stock
  * page, and writing it back from a form open for a while undid real sales.
+ * `from`: one of «منتجات جديدة», whose name, words, price and cost fill a new product.
  */
-export function ProductEditor({ productId }: { productId?: string }) {
+export function ProductEditor({ productId, from }: { productId?: string; from?: string | null }) {
     const { activeBusiness, currentUser } = useBusiness();
     const router = useRouter();
     const businessId = activeBusiness?.id;
     const isNew = !productId;
 
-    const [loaded, setLoaded] = useState(isNew);
+    const [loaded, setLoaded] = useState(isNew && !from);
+    const [found, setFound] = useState<BoardProduct | null>(null);
     const [notFound, setNotFound] = useState(false);
     const [name, setName] = useState("");
     const [description, setDescription] = useState("");
@@ -102,6 +105,22 @@ export function ProductEditor({ productId }: { productId?: string }) {
             });
         return () => { gone = true; };
     }, [businessId, productId]);
+
+    useEffect(() => {
+        if (!businessId || !isNew || !from) return;
+        let gone = false;
+        fetch(`/api/new-products?business_id=${businessId}&id=${from}`).then(r => r.json()).catch(() => ({})).then((r: { product?: BoardProduct }) => {
+            if (gone) return;
+            if (r.product) {
+                const f = formOf(r.product);
+                setFound(r.product);
+                setName(f.name); setDescription(f.description); setVendor(f.vendor);
+                setVariants([{ ...blank(), sku: f.sku, sale_price: f.price, cost_price: f.cost }]);
+            } else toast.error("بيانات المنتج ماتحمّلتش، اكتبها بإيدك.");
+            setLoaded(true);
+        });
+        return () => { gone = true; };
+    }, [businessId, isNew, from]);
 
     const edit = (key: string, patch: Partial<Draft>) => setVariants(vs => vs.map(v => (v.key === key ? { ...v, ...patch } : v)));
 
@@ -178,6 +197,13 @@ export function ProductEditor({ productId }: { productId?: string }) {
         });
         toast.success(isNew ? "المنتج اتضاف." : "اتحفظ.");
         if (zeroCost) toast.warning("فيه اختيار تكلفته صفر، الربح هيتحسب غلط لحد ما تكتبها.");
+        // From «منتجات جديدة»: its test follows this product's orders and ads from now on.
+        if (found && savedId) {
+            const linked = await fetch("/api/new-products", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ business_id: businessId, action: "made", id: found.id, product_id: savedId }) }).then(r => r.ok).catch(() => false);
+            if (!linked) toast.error("المنتج اتحفظ، بس ماترتبطش بتجربته في «منتجات جديدة».");
+            router.push("/new-products?tab=trying");
+            return;
+        }
         router.push("/products");
     };
 
@@ -217,6 +243,14 @@ export function ProductEditor({ productId }: { productId?: string }) {
                 <h1 className="text-2xl font-bold">{isNew ? "منتج جديد" : name || "منتج"}</h1>
                 {archived && <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs text-muted-foreground">مؤرشف</span>}
             </div>
+
+            {found && (
+                <p className="flex items-center gap-3 rounded-2xl border bg-muted/40 p-3 text-sm leading-6">
+                    {/* eslint-disable-next-line @next/next/no-img-element -- the supplier's picture, already small */}
+                    {found.photos[0] && <img src={found.photos[0]} alt="" className="h-14 w-14 shrink-0 rounded-xl border bg-white object-cover" />}
+                    <span>متعبّي من «منتجات جديدة»: الاسم والوصف والسعر والتكلفة. راجعهم وعدّل اللي عايزه قبل ما تحفظ.</span>
+                </p>
+            )}
 
             {/* Basics */}
             <section className="space-y-4 rounded-2xl border bg-card p-5">

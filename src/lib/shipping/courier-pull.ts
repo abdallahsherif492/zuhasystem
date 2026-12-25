@@ -19,6 +19,8 @@ import { syncStatusToEasyOrders } from "@/lib/easyorders";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { logIntegrationActivity } from "@/lib/logs/integration-logger";
 import { engezMeaning, engezStatusId, nextStatus, type EngezConfig, type EngezMeaning } from "./engez";
+import { noteLoss } from "./loss-alerts";
+import type { Fee } from "./losses";
 import { kangarooStatuses, type KangarooConfig, type KangarooShipment } from "./kangaroo";
 
 export interface CourierWord {
@@ -29,6 +31,8 @@ export interface CourierWord {
     reason?: string | null;
     attempts: number;
     agent?: string | null;
+    /** A parcel going back: did they pay the shipping at the door? */
+    fee?: Fee;
 }
 
 export interface PulledOrder {
@@ -71,7 +75,7 @@ export function kangarooWord(s: KangarooShipment): CourierWord {
     if (meaning?.state === "DTR" && s.CollectedValue !== null && s.CollectedValue !== undefined && Math.abs(Number(s.CollectedValue) - Number(s.COD)) > 1) {
         return { meaning: { status: null, state: null, needsPerson: true }, name: `اتسلم بمبلغ ${s.CollectedValue} بدل ${s.COD}`, attempts: s.TotalAttempts || 0 };
     }
-    return { meaning, name, reason, attempts: s.TotalAttempts || 0, agent: clean(s.RunnerName) };
+    return { meaning, name, reason, attempts: s.TotalAttempts || 0, agent: clean(s.RunnerName), ...(meaning?.state === "RTS" ? { fee: Number(s.CollectedValue) > 0 ? "paid" as const : "unpaid" as const } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -96,7 +100,9 @@ export function engezWord(history: string[]): CourierWord | null {
     const s = steps[at] ?? steps.find(x => x.m?.moving) ?? steps[0];
     // On its way back: why, when the page says the customer refused it.
     const why = s.m?.state === "RTS" ? steps.slice(at).find(x => x.id !== null && [19, 20, 25].includes(x.id)) : undefined;
-    return { meaning: s.m, name: s.name, ...(why ? { reason: why.name } : {}), attempts: steps.filter(x => x.m?.state === "DEX").length };
+    // 20 «رفض الاستلام و تم دفع الشحن»; 25 and 19: refused, and nothing paid. Without one of them the page does not say.
+    const fee: Fee = why?.id === 20 ? "paid" : why || s.id === 25 || s.id === 19 ? "unpaid" : null;
+    return { meaning: s.m, name: s.name, ...(why ? { reason: why.name } : {}), ...(fee ? { fee } : {}), attempts: steps.filter(x => x.m?.state === "DEX").length };
 }
 
 async function engezTrack(waybill: string): Promise<string[]> {
@@ -149,6 +155,7 @@ async function apply(businessId: string, courier: Courier, o: PulledOrder, w: Co
     if (error) throw new Error(error.message);
     if (!data?.length) return false;
     const ref = o.ref_code || o.id.slice(0, 8);
+    if (c.patch.courier_state) await noteLoss(businessId, courier, o.id, { state: String(c.patch.courier_state), reason: (c.patch.courier_reason as string | null) || w.name, fee: w.fee ?? null, attempts: w.attempts, agent: w.agent ?? o.courier_agent });
     if (c.status) {
         await logBusinessAction({
             businessId, userEmail: `System / ${courier}`, actionType: "update_status", entityType: "order", entityId: o.id,

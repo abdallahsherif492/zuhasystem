@@ -1,0 +1,49 @@
+import { admin } from "@/lib/whatsapp/server";
+import { SITE_URL } from "@/lib/whatsapp/templates";
+import { localPhone, tellTeam } from "@/lib/whatsapp/tell-team";
+import { finderSettingsOf } from "./settings";
+
+/** After a run: the best new ones, three at the most, and the best cheaper supplier it met, in one message with a link. Nothing good enough: no message. */
+export const FINDER_PAGE = `${SITE_URL}/new-products`;
+interface Row { id: string; name: string; rating: number; cost: number | null; price: number | null; detail: { reasons?: string[]; money?: { left: number } | null } | null }
+const egp = (n: number | null) => n ? `${Math.round(n).toLocaleString("en-US")} ج` : "";
+
+export interface Saving { name: string; cost: number; offer: number; vendor: string; month: number }
+const savingLine = (s: Saving) => `${s.name} لقيناه بـ ${Math.round(s.offer)} بدل ${Math.round(s.cost)} عند ${s.vendor}`;
+
+export function finderText(rows: Row[], waiting: number, saving: Saving | null = null): string {
+    return [
+        rows.length ? `🆕 *${rows.length === 1 ? "منتج جديد يستاهل تبص عليه" : `أحسن ${rows.length} منتجات جديدة النهارده`}*` : "",
+        ...rows.map((r, i) => [`*${i + 1}) ${r.name}* ⭐ ${r.rating}`, [r.cost ? `هتشتريه ${egp(r.cost)}` : "السعر: اسأل المورد", r.price ? `وتبيعه ${egp(r.price)}` : ""].filter(Boolean).join(" "), (r.detail?.reasons?.find(x => /\d/.test(x)) ?? r.detail?.reasons?.[0]) || ""].filter(Boolean).join("\n")),
+        waiting > rows.length ? `و${waiting - rows.length} كمان مستنيين قرارك.` : "",
+        saving ? `💰 ${savingLine(saving)}${saving.month >= 100 ? `، حوالي ${egp(saving.month)} توفير في الشهر` : ""}.` : "",
+        rows.length ? FINDER_PAGE : `${FINDER_PAGE}?tab=savings`,
+    ].filter(Boolean).join("\n\n");
+}
+
+/** Of the posts this run read: the one that saves most on something the shop already buys. Told once, by the run that met it. */
+async function bestSaving(businessId: string, runId: string): Promise<Saving | null> {
+    const [{ data: read }, { data: cheaper }] = await Promise.all([
+        admin.from("finder_posts").select("url").eq("run_id", runId).not("own_ref", "is", null).limit(300),
+        admin.rpc("finder_cheaper", { p_business: businessId }),
+    ]);
+    const urls = new Set((read || []).map(p => p.url as string)), c = ((cheaper || []) as { name: string; skus: string[] | null; cost: number; offer: number; vendor: string; url: string; last30: number }[]).find(x => urls.has(x.url));
+    return c ? { name: c.skus?.[0] || String(c.name).split("|")[0].trim(), cost: Number(c.cost), offer: Number(c.offer), vendor: c.vendor, month: Math.round((Number(c.cost) - Number(c.offer)) * (c.last30 || 0)) } : null;
+}
+
+export async function tellOwners(businessId: string, themeConfig: unknown, runId: string): Promise<number> {
+    const f = finderSettingsOf(themeConfig);
+    const readers = [...new Map(f.members.filter(m => m.phone.replace(/\D/g, "").length >= 10).map(m => [localPhone(m.phone), m])).values()];
+    if (!f.tell || !readers.length) return 0;
+    const [{ data }, { count }, saving] = await Promise.all([
+        admin.from("finder_products").select("id, name, rating, cost, price, detail").eq("business_id", businessId).eq("run_id", runId).eq("status", "new").is("told_at", null).in("section", ["win", "think"]).gte("rating", f.tell_from).order("rating", { ascending: false }).limit(3),
+        admin.from("finder_products").select("id", { count: "exact", head: true }).eq("business_id", businessId).eq("status", "new").in("section", ["win", "think"]),
+        bestSaving(businessId, runId),
+    ]);
+    const rows = (data || []) as unknown as Row[];
+    if (!rows.length && (saving?.month || 0) < 300) return 0;
+    const line = rows.map(r => `${r.name} (تقييم ${r.rating}${r.cost ? `، بـ ${Math.round(r.cost)} ج` : ""})`).concat(saving ? [`💰 ${savingLine(saving)}`] : []).join(" — ").slice(0, 600);
+    const sent = await tellTeam(businessId, readers, { text: finderText(rows, count || rows.length, saving), templates: ["team_new_products"], params: r => [r.name || "فندم", line], kind: "new_products", payload: { ids: rows.map(r => r.id) } });
+    if (sent.length && rows.length) await admin.from("finder_products").update({ told_at: new Date().toISOString() }).in("id", rows.map(r => r.id));
+    return sent.length;
+}

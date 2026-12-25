@@ -15,6 +15,7 @@ import { sendWorkloadAlerts, type WorkloadResult } from "@/lib/whatsapp/workload
 import { warmProductPictures } from "@/lib/whatsapp/media-cache";
 import { runSalesReplies } from "@/lib/ai/sales-agent";
 import { runCourierWatch } from "@/lib/shipping/courier-watch";
+import { runStep } from "@/lib/finder/run";
 import { runAdsDaily } from "@/lib/ads/autopilot";
 
 /**
@@ -71,7 +72,7 @@ export async function POST(request: Request) {
     if (!key) return NextResponse.json({ error: "no key" }, { status: 401 });
     if (!(await hookKeyIs(key))) return NextResponse.json({ error: "bad key" }, { status: 401 });
     // The supplier products' task finished a run (supplier_feed insert, 20261207).
-    const body = await request.json().catch(() => null) as { supplier_feed?: boolean; ai_sales?: boolean; courier_watch?: boolean; ads_daily?: boolean; submit_templates?: string; templates?: string[]; confirm_waiting?: string; max?: number; dry?: boolean } | null;
+    const body = await request.json().catch(() => null) as { supplier_feed?: boolean; ai_sales?: boolean; courier_watch?: boolean; ads_daily?: boolean; submit_templates?: string; templates?: string[]; confirm_waiting?: string; max?: number; dry?: boolean; product_finder?: string } | null;
     if (body?.supplier_feed) return NextResponse.json({ feed: await sendSupplierFeeds() });
     // A chat nobody answered for the AI's delay (ai_sales_tick, 20261220): «البائع الذكي».
     if (body?.ai_sales) return NextResponse.json({ ai: await runSalesReplies() });
@@ -79,6 +80,8 @@ export async function POST(request: Request) {
     if (body?.courier_watch) return NextResponse.json({ courier: await runCourierWatch() });
     // The day's ads report, and the budget changes it may make by itself (ads_autopilot_tick, 20261228).
     if (body?.ads_daily) return NextResponse.json({ ads: await runAdsDaily() });
+    // «منتجات جديدة»: one step of a run; the database makes the next call (finder_next, 20261231).
+    if (body?.product_finder) return NextResponse.json({ finder: await runStep(body.product_finder) });
     // One-off jobs started from the database by hand: the system's new templates to Meta (and their state), and
     // «التأكيد على 3 مراحل» for the orders that were already Waiting (lib/whatsapp/confirm-waiting.ts).
     if (body?.submit_templates) {

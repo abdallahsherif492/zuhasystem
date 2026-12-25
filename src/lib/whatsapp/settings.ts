@@ -1,3 +1,4 @@
+import type { LossKind } from "@/lib/shipping/losses";
 import type { Flow, FlowCondition } from "@/lib/whatsapp/flow-types";
 import type { MessageCase, SavedTemplate } from "@/lib/whatsapp/template-fields";
 /**
@@ -50,6 +51,8 @@ export interface WhatsAppSettings {
     team_alerts: { enabled: boolean; members: TeamMember[] };
     /** «تنبيهات ضغط الشغل»: a few WhatsApp messages a day to the moderators on shift when work piles up (lib/whatsapp/workload-alerts.ts). */
     workload_alerts: WorkloadAlerts;
+    /** «تهرّب / الشحن ما اتحصّلش» (lib/shipping/loss-alerts.ts): which cases, and the owners too. */
+    courier_alerts: { enabled: boolean; owners: boolean; kinds: Record<LossKind, boolean> };
     /** «منتجات الموردين»: new products from the suppliers' Telegram channels that pass Zuha's rules, to these numbers (lib/whatsapp/supplier-feed.ts). */
     supplier_feed: { enabled: boolean; members: { name: string; phone: string }[] };
     /** «ادفع دلوقتي بخصم»: the confirmation's second button (lib/whatsapp/prepay.ts); the screenshot is awaited this many hours. */
@@ -127,6 +130,7 @@ export const WHATSAPP_DEFAULTS: WhatsAppSettings = {
     case_templates: {},
     team_alerts: { enabled: false, members: [] },
     workload_alerts: { enabled: false, max_per_day: 5, gap_hours: 2, late_hours: 2, min_late: 10, unanswered_minutes: 30, min_unanswered: 5 },
+    courier_alerts: { enabled: false, owners: true, kinds: { evaded: true, refused: true, cancelled: true, no_answer: true, sender: false, other: true } },
     supplier_feed: { enabled: false, members: [] },
     prepay: { enabled: true, window_hours: 6 },
 };
@@ -136,6 +140,7 @@ export function whatsappSettingsOf(themeConfig: { whatsapp?: Partial<WhatsAppSet
     return { ...WHATSAPP_DEFAULTS, ...saved, events: { ...WHATSAPP_DEFAULTS.events, ...(saved.events || {}) }, flows: Array.isArray(saved.flows) ? saved.flows : [], upsell: { ...WHATSAPP_DEFAULTS.upsell, ...(saved.upsell || {}) }, templates: saved.templates || {}, case_templates: saved.case_templates || {},
         team_alerts: { enabled: !!saved.team_alerts?.enabled, members: Array.isArray(saved.team_alerts?.members) ? saved.team_alerts!.members : [] },
         workload_alerts: { ...WHATSAPP_DEFAULTS.workload_alerts, ...(saved.workload_alerts || {}) },
+        courier_alerts: { ...WHATSAPP_DEFAULTS.courier_alerts, ...(saved.courier_alerts || {}), kinds: { ...WHATSAPP_DEFAULTS.courier_alerts.kinds, ...(saved.courier_alerts?.kinds || {}) } },
         supplier_feed: { enabled: !!saved.supplier_feed?.enabled, members: Array.isArray(saved.supplier_feed?.members) ? saved.supplier_feed!.members : [] },
         prepay: { ...WHATSAPP_DEFAULTS.prepay, ...(saved.prepay || {}) },
         address_check: { ...WHATSAPP_DEFAULTS.address_check, ...(saved.address_check || {}) },

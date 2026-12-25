@@ -9,11 +9,12 @@ import { MISSED_ORDERS_IN_QUEUE } from "@/components/orders/missed-order";
 
 /**
  * The menu's counters: store orders waiting to be confirmed, requests with
- * something this person has not read, and WhatsApp chats waiting for a reply
+ * something this person has not read, WhatsApp chats waiting for a reply
  * (the customer wrote last), which the tab's title shows too, so it is seen
- * from another tab.
+ * from another tab, and for owners and admins the new products still to be
+ * decided on today.
  *
- * One read for the three (nav_counts, 20261226; before it, three): when the
+ * One read for all of them (nav_counts, 20261226; before it, three): when the
  * page opens, when a WhatsApp message comes in or goes out (at most once a
  * minute: a store order sends one too), when the tab comes back to the front,
  * and every 5 minutes while it is in front. None in the background: every
@@ -22,10 +23,10 @@ import { MISSED_ORDERS_IN_QUEUE } from "@/components/orders/missed-order";
  */
 const MIN_GAP_MS = 60_000;
 
-export interface NavCounts { orders: number; requests: number; chats: number }
+export interface NavCounts { orders: number; requests: number; chats: number; products: number }
 
 export function useNavCounts(businessId: string | undefined): NavCounts {
-    const [counts, setCounts] = useState<NavCounts>({ orders: 0, requests: 0, chats: 0 });
+    const [counts, setCounts] = useState<NavCounts>({ orders: 0, requests: 0, chats: 0, products: 0 });
     const loadRef = useRef<() => void>(() => {});
     const resync = useCallback(() => loadRef.current(), []);
     useResync(resync, !!businessId, 300_000, () => liveFeedPaused(businessId));
@@ -41,7 +42,7 @@ export function useNavCounts(businessId: string | undefined): NavCounts {
             if (together) {
                 const { data, error } = await supabase.rpc("nav_counts", { p_business: businessId });
                 if (gone) return;
-                if (!error && data) { setCounts(data as NavCounts); return; }
+                if (!error && data) { setCounts({ products: 0, ...(data as Omit<NavCounts, "products">) }); return; }
                 if (error?.code !== "PGRST202") return; // could not be read now: the numbers shown stay
                 together = false;
             }
@@ -57,7 +58,7 @@ export function useNavCounts(businessId: string | undefined): NavCounts {
                 supabase.rpc("order_requests_unread", { p_business_id: businessId }),
                 supabase.rpc("whatsapp_waiting_count", { p_business: businessId }),
             ]);
-            if (!gone) setCounts({ orders: orders.count ?? 0, requests: Number(requests.data) || 0, chats: Number(chats.data) || 0 });
+            if (!gone) setCounts({ orders: orders.count ?? 0, requests: Number(requests.data) || 0, chats: Number(chats.data) || 0, products: 0 });
         };
         loadRef.current = () => { void load(); };
         void load();

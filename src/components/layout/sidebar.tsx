@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { canOpenPage } from "@/lib/navigation-access";
 import { useStarterMode, STARTER_PAGES } from "@/hooks/use-starter-mode";
 import { Button } from "@/components/ui/button";
-import { LayoutDashboard, AlertTriangle, Package, ShoppingCart, Settings, Users, Truck, Banknote, LineChart, ShoppingBag, Megaphone, Box, DollarSign, ShieldCheck, FileText, Ticket, CreditCard, Clock, Inbox, Calendar, LogOut, Globe, ChevronDown, ChevronRight, BarChart3, PieChart, History, BookOpen, Wallet, Upload, LifeBuoy, XCircle, Layers, Target, MessageCircle, RotateCcw } from "lucide-react";
+import { LayoutDashboard, AlertTriangle, Package, ShoppingCart, Settings, Users, Truck, Banknote, LineChart, ShoppingBag, Megaphone, Box, DollarSign, ShieldCheck, FileText, Ticket, CreditCard, Clock, Inbox, Calendar, LogOut, Globe, ChevronDown, ChevronRight, BarChart3, PieChart, History, BookOpen, Wallet, Upload, LifeBuoy, XCircle, Layers, Target, MessageCircle, RotateCcw, PackageSearch } from "lucide-react";
 
 import Image from "next/image";
 import { useState, useEffect } from "react";
@@ -98,7 +98,7 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
     // Orders waiting to be confirmed. Shown beside "New from stores" so the
     // queue is visible without opening it — previously the only way to know
     // work had arrived was to go and look.
-    const { orders: waitingCount, requests: requestsUnread, chats: waChats } = useNavCounts(activeBusiness?.id);
+    const { orders: waitingCount, requests: requestsUnread, chats: waChats, products: toDecide } = useNavCounts(activeBusiness?.id);
     // Route keys survive language changes. Open the everyday groups first.
     const [expandedGroups, setExpandedGroups] = useState<string[]>(["/dashboard", "/orders"]);
     
@@ -115,6 +115,8 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
             title: t("Overview"),
             items: [
                 { title: t("Dashboard"), href: "/dashboard", icon: LayoutDashboard, exactMatch: true },
+                // A few decisions a day, so it sits where it is seen, not inside the catalog's closed group.
+                { title: "منتجات جديدة", href: "/new-products", icon: PackageSearch, adminOnly: true },
                 { title: t("Start here"), href: "/getting-started", icon: BookOpen },
                 { title: t("System Guide"), href: "/guide", icon: BookOpen },
                 { title: t("My day"), href: "/my-hr/today", icon: Target },
@@ -350,6 +352,9 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
                                                 >
                                                     <item.icon className={cn("mr-3 h-4 w-4", isActive ? "text-primary-foreground" : "opacity-70")} />
                                                     <span className="flex-1 text-start">{item.title}</span>
+                                                    {item.href === "/new-products" && toDecide > 0 && (
+                                                        <span className={cn("ms-2 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-bold tabular-nums", isActive ? "bg-primary-foreground text-primary" : "bg-primary text-primary-foreground")} title="منتجات مستنية قرارك النهارده">{toDecide}</span>
+                                                    )}
                                                     {item.href === "/whatsapp" && waChats > 0 && (
                                                         <span className="ms-2 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#25d366] px-1.5 text-[11px] font-bold tabular-nums text-white">{waChats}</span>
                                                     )}

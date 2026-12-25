@@ -7,6 +7,7 @@ import { admin } from "@/lib/whatsapp/server";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { logIntegrationActivity } from "@/lib/logs/integration-logger";
 import { syncStatusToEasyOrders } from "@/lib/easyorders";
+import { noteLoss, sendLossAlerts } from "./loss-alerts";
 import { ENGEZ_CANCELLED, engezMeaning, engezOrderRef, nextStatus, type EngezConfig } from "./engez";
 
 export interface EngezEvent {
@@ -100,6 +101,12 @@ export async function applyEngezEvent(businessId: string, config: EngezConfig, e
     if (Object.keys(patch).length) {
         const { error } = await admin.from("orders").update(patch).eq("business_id", businessId).eq("id", order.id);
         if (error) throw new Error(error.message);
+    }
+    // «رفض الاستلام و رفض والدفع» (25), «رفض قبل الوصول» (19), or a customer who dodged the courier: told to the team at once.
+    if (patch.courier_state_at) {
+        const id = Number(e.status_id), fee = id === 20 || Number(e.actual_cod) > 0 ? "paid" as const : id === 25 || id === 19 ? "unpaid" as const : null;
+        await noteLoss(businessId, "Engez", order.id, { state: (patch.courier_state as string | null) ?? null, reason: [clean(e.status_ar), patch.courier_reason].filter(Boolean).join(": ") || null, fee, attempts: (patch.courier_attempts as number | undefined) ?? order.courier_attempts });
+        await sendLossAlerts(businessId).catch(err => console.error("courier alerts", err));
     }
     if (status) {
         await logBusinessAction({

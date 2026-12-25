@@ -26,6 +26,12 @@ export const aiConfigured = () => !!process.env.OPENROUTER_API_KEY;
 
 export async function chat(opts: {
     model: string; messages: ChatMessage[]; tools?: ToolDef[]; json?: boolean; maxTokens?: number; timeoutMs?: number; temperature?: number;
+    /** Pictures (links or data: URLs) the last message is about. */
+    images?: string[];
+    /** The exact shape of the answer (a JSON schema); the model cannot answer otherwise. */
+    schema?: Record<string, unknown>;
+    /** How long it may think before answering; "none" for the ones that answer at once. */
+    reasoning?: "none" | "minimal" | "low" | "medium";
 }): Promise<ChatResult | { error: string }> {
     const key = process.env.OPENROUTER_API_KEY;
     if (!key) return { error: "OPENROUTER_API_KEY مش متسجل على السيرفر" };
@@ -40,9 +46,12 @@ export async function chat(opts: {
             },
             body: JSON.stringify({
                 model: opts.model,
-                messages: opts.messages,
+                messages: opts.images?.length ? opts.messages.map((m, i) => i < opts.messages.length - 1 ? m
+                    : { ...m, content: [{ type: "text", text: m.content || "" }, ...opts.images!.map(url => ({ type: "image_url", image_url: { url } }))] }) : opts.messages,
                 ...(opts.tools?.length ? { tools: opts.tools } : {}),
-                ...(opts.json ? { response_format: { type: "json_object" } } : {}),
+                ...(opts.schema ? { response_format: { type: "json_schema", json_schema: { name: "answer", strict: true, schema: opts.schema } } }
+                    : opts.json ? { response_format: { type: "json_object" } } : {}),
+                ...(opts.reasoning ? { reasoning: opts.reasoning === "none" ? { enabled: false } : { effort: opts.reasoning } } : {}),
                 max_tokens: opts.maxTokens ?? 800,
                 temperature: opts.temperature ?? 0.3,
                 usage: { include: true },

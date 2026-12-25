@@ -12,6 +12,8 @@
  * Orders it saw as DEX/HTR last time and that left those lists are looked up
  * one by one, so the card moves on (out again, delivered, going back).
  */
+import { noteLoss, sendLossAlerts } from "./loss-alerts";
+import { telegrafFee } from "./losses";
 import { admin } from "@/lib/whatsapp/server";
 import { engezOf } from "./engez";
 import { kangarooOf } from "./kangaroo";
@@ -22,7 +24,7 @@ import { logIntegrationActivity } from "@/lib/logs/integration-logger";
 import { syncStatusToEasyOrders } from "@/lib/easyorders";
 
 const API = "https://system.telegraphex.com:8443/graphql";
-const FIELDS = "code refNumber status { code name } cancellationReason { name } attempts deliveryDate lastDeliveryAgent { name }";
+const FIELDS = "code refNumber status { code name } cancellationReason { name } attempts deliveryDate lastDeliveryAgent { name } returnType { name }";
 /** The lists asked for each run, and how many pages of 100 each may take. */
 const LISTS: [code: string, pages: number][] = [["DEX", 3], ["HTR", 3], ["RTS", 3]];
 /** Shipments that left the lists, looked up one by one per run. */
@@ -36,7 +38,7 @@ interface Shipment {
     cancellationReason: { name: string } | null;
     attempts: number | null;
     deliveryDate: string | null;
-    lastDeliveryAgent: { name: string } | null;
+    returnType?: { name: string } | null; lastDeliveryAgent: { name: string } | null;
 }
 
 interface WatchedOrder {
@@ -180,6 +182,7 @@ export async function watchBusiness(businessId: string, cfg: { username: string;
         const { error: upErr } = await admin.from("orders").update(patch).eq("business_id", businessId).eq("id", o.id);
         if (upErr) { console.error("courier-watch update", o.id, upErr.message); continue; }
         changed++;
+        if (news) await noteLoss(businessId, "Telegraph", o.id, { state: w.state, reason: w.reason, fee: telegrafFee(s.returnType?.name), attempts: w.attempts, agent: w.agent });
         if (statusChanged) {
             logBusinessAction({
                 businessId,
@@ -234,5 +237,7 @@ export async function runCourierWatch(): Promise<WatchResult[]> {
         }
     }
     await others;
+    // «تهرّب / الشحن ما اتحصّلش»: what the three of them have just told, to the team (loss-alerts.ts).
+    await Promise.all(businesses.map(b => sendLossAlerts(b.id).catch(e => console.error("courier alerts", e))));
     return out;
 }
