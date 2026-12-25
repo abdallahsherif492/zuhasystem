@@ -3,8 +3,9 @@ import type { DepositNeed } from "@/lib/whatsapp/settings";
 
 /**
  * The deposit some orders need before anyone confirms them (Settings → WhatsApp → «لازم ديبوزت»). The database works
- * it out (deposit_needs, 20261229) and refuses the confirmation without it (trg_block_unpaid_deposit); this is how the
- * pages know beforehand, and how they read the refusal.
+ * it out (deposit_needs, 20261229) and refuses the confirmation of an order nothing was paid on
+ * (trg_block_unpaid_deposit, 20270105: whatever they sent is enough); this is how the pages know beforehand, and how
+ * they read the refusal.
  */
 export interface OrderDeposit extends DepositNeed { paid?: number; waived_by?: string | null }
 
@@ -18,11 +19,10 @@ export async function depositNeeds(businessId: string, orderIds: string[]): Prom
     return out;
 }
 
-/** What is still to be paid before the order can be confirmed; 0: nothing in the way. */
+/** What is to be paid before the order can be confirmed; 0: nothing in the way. Money on the order, less than was asked for too, is the deposit. */
 export function depositMissing(need: OrderDeposit | null | undefined, paidNow?: number | null): number {
-    if (!need || need.waived_by) return 0;
-    const left = need.amount - Math.max(Number(need.paid) || 0, Number(paidNow) || 0);
-    return left > 1 ? Math.round(left) : 0;
+    if (!need || need.waived_by || Math.max(Number(need.paid) || 0, Number(paidNow) || 0) > 0) return 0;
+    return Math.round(need.amount);
 }
 
 /** The need, out of the database's refusal to confirm; null for any other error. */

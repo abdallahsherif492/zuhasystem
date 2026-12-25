@@ -49,21 +49,34 @@ export async function log(businessId: string, orderId: string, change: string, f
 }
 
 /**
- * The deposit this order needs before it is confirmed; null when none, or when it is already on it. The database
- * answers (deposit_need, 20261229): the same answer stops a moderator's confirmation. A dear order (`total_over`) is
- * asked here only: a moderator may confirm it without. With the rule off, a customer EasyOrders rates low is still
- * asked for the fixed deposit, as before.
+ * The deposit this order needs before it is confirmed; null when none, or when there is money on it: what they sent is
+ * the deposit, whatever it is (the owner's rule: once they have paid, nothing stops the order). The database answers
+ * (deposit_need, 20270105): the same answer stops a moderator's confirmation, and it is the number they were already
+ * told when there is one. A dear order (`total_over`) is asked here only: a moderator may confirm it without. With the
+ * rule off, a customer EasyOrders rates low is still asked for the fixed deposit, as before.
  */
 export async function depositNeed(businessId: string, o: { id: string; order_type?: string | null; shipping_cost?: number | null; paid_amount?: number | null; total_amount?: number | null; customer_info: unknown }, s: WhatsAppSettings): Promise<DepositNeed | null> {
+    if ((Number(o.paid_amount) || 0) > 0) return null;
     let need: DepositNeed | null = null;
     if (s.deposit_rule.enabled) {
         const { data, error } = await admin.rpc("deposit_need", { p_business: businessId, p_order: o.id, p_info: o.customer_info ?? {}, p_type: o.order_type ?? "new", p_shipping: o.shipping_cost ?? null });
         if (error) console.error("deposit_need", error.message);
         else need = data as DepositNeed | null;
         const { total_over: over, total_amount: amount } = s.deposit_rule;
-        if (!need && over > 0 && amount > 0 && Number(o.total_amount) > over && ["new", "missed"].includes(o.order_type ?? "new")) need = { reason: "total", amount, ref: null, days: null, over };
+        if (!need && over > 0 && amount > 0 && Number(o.total_amount) > over && ["new", "missed"].includes(o.order_type ?? "new")) need = { reason: "total", amount: (await depositChat(businessId, o.id))?.amount || amount, ref: null, days: null, over };
     } else if (deliveryRateOf(o.customer_info) === "low") need = { reason: "low_rate", amount: s.deposit_amount, ref: null, days: null };
-    return need && (Number(o.paid_amount) || 0) + 1 < need.amount ? need : null;
+    return need;
+}
+
+/**
+ * What the chat says about this order's deposit (deposit_chat, 20270105): the number they were told last, by the system
+ * or by hand, and the first picture they sent since that no transfer has taken. Null: they were never asked.
+ */
+export interface DepositChat { amount: number | null; asked_at: string; picture: { wa_id: string | null; media_id: string | null; at: string } | null }
+export async function depositChat(businessId: string, orderId: string): Promise<DepositChat | null> {
+    const { data, error } = await admin.rpc("deposit_chat", { p_business: businessId, p_order: orderId });
+    if (error) console.error("deposit_chat", error.message);
+    return (data as DepositChat | null) ?? null;
 }
 
 export const NEED_WHY: Record<DepositNeed["reason"], string> = {

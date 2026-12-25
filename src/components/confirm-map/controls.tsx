@@ -118,7 +118,7 @@ function Deposit({ s, set, can }: Ctx) {
     return (
         <>
             <Group>
-                <Toggle title="ديبوزت قبل التأكيد" text="من غيره محدش يقدر يأكد الأوردر، لا السيستم ولا المودريتورز. الأونر والأدمن بس، وبيتسجل باسمهم." on={d.enabled} can={can} onChange={enabled => put({ enabled })} />
+                <Toggle title="ديبوزت قبل التأكيد" text="من غير أي تحويل محدش يقدر يأكد الأوردر، لا السيستم ولا المودريتورز. الأونر والأدمن بس، وبيتسجل باسمهم. وأي مبلغ وصل واتسجل كفاية." on={d.enabled} can={can} onChange={enabled => put({ enabled })} />
                 {d.enabled && (
                     <>
                         <small>بيتطلب بقيمة الشحن من العميل اللي:</small>

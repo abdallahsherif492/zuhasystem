@@ -124,7 +124,11 @@ export interface DepositRule {
     total_over: number; total_amount: number;
 }
 /** What deposit_need answers for an order that needs one; «total» is worked out in depositNeed (confirm-core.ts). */
-export interface DepositNeed { reason: "low_rate" | "moderate_rate" | "returned" | "returning" | "on_road" | "total"; amount: number; ref: string | null; days: number | null; over?: number }
+export interface DepositNeed {
+    reason: "low_rate" | "moderate_rate" | "returned" | "returning" | "on_road" | "total"; amount: number; ref: string | null; days: number | null; over?: number;
+    /** The number they were already told, by the system or by hand (20270105): not the price of the shipping. */
+    told?: boolean;
+}
 
 export interface OrderRule { match: "all" | "any"; conditions: FlowCondition[] }
 

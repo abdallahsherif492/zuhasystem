@@ -77,6 +77,8 @@ export function addressLine(o: StepOrder): string {
     return gov && !plain(address).includes(plain(gov)) ? `${address}، ${gov}` : address;
 }
 export const phonesOf = (o: StepOrder) => [...new Set([o.customer_info?.phone, o.customer_info?.phone2].flatMap(p => phonesIn(String(p || ""))))];
+/** There is money on the order: that is its deposit, whatever was asked for. */
+export const hasMoney = (o: Pick<StepOrder, "paid_amount">) => (Number(o.paid_amount) || 0) > 0;
 export const due = (o: Pick<StepOrder, "total_amount" | "paid_amount">) => Math.round(Math.max(0, (Number(o.total_amount) || 0) - (Number(o.paid_amount) || 0)));
 export const ref = (o: { id: string; ref_code?: string | null }) => String(o.ref_code || o.id.slice(0, 8)).toUpperCase();
 /** The products as the customer reads them, and their names to know «الفوط» by. */

@@ -7,7 +7,7 @@ import type { Step } from "@/lib/whatsapp/confirm-map";
 import { advance, askTime } from "@/lib/whatsapp/confirm-flow";
 import { askFee, tellWarehouse } from "@/lib/whatsapp/cancel-flow";
 import { ADDRESS_REMINDER_TEMPLATE, ADDRESS_TEMPLATE, RESUME_TEMPLATE, stepsOn, TWIN_OUT_TEMPLATE, TWIN_TEMPLATE, whatsappSettingsOf } from "@/lib/whatsapp/settings";
-import { cairoHour, DAY, editable, HOUR, load, MIN, move, now, send, since, TABLE, toPerson, waiting, windowOpen, type StepRow, type X } from "@/lib/whatsapp/confirm-row";
+import { cairoHour, DAY, due, editable, HOUR, load, MIN, move, now, send, since, TABLE, toPerson, waiting, windowOpen, type StepRow, type X } from "@/lib/whatsapp/confirm-row";
 
 /**
  * The hourly run of the confirmation (api/cron/whatsapp-outbox): whoever stopped in the middle gets one reminder, and it
@@ -16,6 +16,7 @@ import { cairoHour, DAY, editable, HOUR, load, MIN, move, now, send, since, TABL
  *  - Never answered the first message: one template about what was asked (`remind_hours`), then the moderators call.
  *  - Answered, then stopped: the open question once more (`nudge_hours`), while it is free to write to them.
  *  - Put off, and the day has come: back to the question they were at.
+ *  - Their deposit was written on the order by hand, and nobody confirmed it: on with the next question.
  *  - The warehouse did not tap: reminded every hour, twice; then a moderator is told.
  *  - «تحب نلغي الطلب؟» left without an answer: a person calls. The shipping of a refused parcel: asked once more, then a person.
  *
@@ -36,8 +37,11 @@ export async function runConfirmTimers(): Promise<{ first: number; again: number
     for (const row of (pulls || []) as StepRow[]) if (await quietly(() => pullAgain(row))) out.pull++;
     if (hour < 10 || hour >= 21) return out;
 
-    const { data: due } = await admin.from(TABLE).select("*").eq("step", "later").lte("resume_at", now()).limit(100);
-    for (const row of (due || []) as StepRow[]) if (await quietly(() => comeBack(row))) out.back++;
+    const { data: back } = await admin.from(TABLE).select("*").eq("step", "later").lte("resume_at", now()).limit(100);
+    for (const row of (back || []) as StepRow[]) if (await quietly(() => comeBack(row))) out.back++;
+
+    const { data: paid } = await admin.from(TABLE).select("*").eq("step", "deposit").eq("deposit_state", "paid").gte("asked_at", ago(3 * DAY)).limit(50);
+    for (const row of (paid || []) as StepRow[]) if (await quietly(() => afterMoney(row))) out.back++;
 
     const { data } = await admin.from(TABLE).select("*").is("nudged_at", null).in("step", WAITS).is("resume_at", null)
         .gte("asked_at", ago(3 * DAY)).lte("asked_at", ago(50 * 60_000)).order("asked_at", { ascending: false }).limit(600);
@@ -69,6 +73,14 @@ async function at(row: StepRow): Promise<X | null> {
     if (!stepsOn(s)) return null;
     const it = await load(row.business_id, row.order_id);
     return it?.row && it.row.updated_at === row.updated_at ? { businessId: row.business_id, s, phone: row.customer_phone, row: it.row, o: it.o } : null;
+}
+
+/** The money of the question they stand at was written on the order from its page: thanked for it, and asked what is left. */
+async function afterMoney(row: StepRow): Promise<boolean> {
+    const x = await at(row);
+    if (!x || !waiting(x.o) || !(await free(x)) || !(await windowOpen(x.businessId, x.phone))) return false;
+    await advance(x, { lead: SAY.depositIn({ left: due(x.o) }) });
+    return true;
 }
 
 /** They never answered: one template about the very question that is open. */

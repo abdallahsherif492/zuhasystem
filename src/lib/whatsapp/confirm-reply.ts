@@ -15,7 +15,7 @@ import { askFee, feeAnswer, keepPulled, reopen, wantsCancel } from "@/lib/whatsa
 import { advance, answerTwin, askAddress, askTime, done, saveTime, standing, TWIN_DONE, TWIN_TAPPED } from "@/lib/whatsapp/confirm-flow";
 import type { WhatsAppSettings } from "@/lib/whatsapp/settings";
 import {
-    ack, addressLine, alive, cairoAt, cairoToday, cancelled, cut, DAY, dayName, daysFrom, daysOf, due, editable, flag, FRESH, HOUR, itemsOf, load, lower, MIN, move, namesOf, now, open,
+    ack, addressLine, alive, cairoAt, cairoToday, cancelled, cut, DAY, dayName, daysFrom, daysOf, due, editable, flag, FRESH, hasMoney, HOUR, itemsOf, load, lower, MIN, move, namesOf, now, open,
     PHONE_LINE, phonesOf, plusDays, reading, rule, send, since, TABLE, teamWrote, tell, timeSaid, toPerson, waiting, withLine, type X,
 } from "@/lib/whatsapp/confirm-row";
 
@@ -171,7 +171,10 @@ export async function flowReply(businessId: string, m: Incoming, s: WhatsAppSett
 
     // -- What it says --------------------------------------------------------
 
-    switch (actOn(step, said.kind)) {
+    const act = actOn(step, said.kind);
+    // Their deposit was written on the order by hand meanwhile: nothing about it is asked or explained any more.
+    if (step === "deposit" && depositIn(x) && (act === "wait" || act === "explain" || said.kind === "pay_how")) { await advance(x); return true; }
+    switch (act) {
         case "quiet": return true;
         case "next": await onward(x, said); return true;
         case "save": {
@@ -213,12 +216,15 @@ async function onward(x: X, said: Said): Promise<void> {
         await advance(x, { lead: said.kind === "keep" ? SAY.kept() : undefined });
 }
 
+/** The deposit is in, or on its way: seen by a moderator, written on the order, let off, or its picture is being checked. */
+const depositIn = (x: X) => hasMoney(x.o) || ["proof", "paid", "waived"].includes(String(x.row.deposit_state));
+
 /** The open question once more, in short, after `first`. Asked less than a minute ago: its buttons are still in front of them, and they are pointed at. */
 export async function again(x: X, first?: string): Promise<void> {
     switch (x.row.step) {
         case "address": await tell(x, lead(first, SAY.addressWait({ missing: missingText(reading(x)) })), 10); return;
         case "edit": await tell(x, lead(first, SAY.fix()), 10); return;
-        case "deposit": await tell(x, lead(first, SAY.depositWait()), 10); return;
+        case "deposit": if (depositIn(x)) await advance(x, { lead: first }); else await tell(x, lead(first, SAY.depositWait()), 10); return;
     }
     if (since(x.row.asked_at) < MIN) { await tell(x, first || SAY.pick(), 10); return; }
     switch (x.row.step) {

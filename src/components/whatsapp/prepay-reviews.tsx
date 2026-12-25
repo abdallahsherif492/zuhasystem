@@ -83,11 +83,12 @@ function Item({ row: r, businessId, accounts, onChat, onDone }: {
 }) {
     const [treasury, setTreasury] = useState("");
     const deposit = r.kind === "deposit", shipping = r.kind === "shipping", asked = deposit || shipping;
-    // Some send the whole price instead of the deposit.
+    // Some send the whole price instead of the deposit, and some less: whatever arrived is enough.
     const [amount, setAmount] = useState(String(Math.round(r.amount)));
     const [busy, setBusy] = useState<"verify" | "reject" | null>(null);
     const act = async (action: "verify" | "reject") => {
         if (action === "verify" && !treasury) { toast.info("اختار الخزنة اللي الفلوس دخلت فيها."); return; }
+        if (action === "verify" && asked && !(Number(amount) > 0)) { toast.info("اكتب المبلغ اللي وصل."); return; }
         setBusy(action);
         const res = await fetch("/api/whatsapp/prepay", {
             method: "POST", headers: { "Content-Type": "application/json" },

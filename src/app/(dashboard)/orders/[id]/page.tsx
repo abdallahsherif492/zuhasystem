@@ -322,11 +322,13 @@ export default function OrderDetailsPage() {
 
     // --- Save Logic ---
 
-    async function handleSave() {
+    /** `over`: what was just settled elsewhere (the deposit's window), before the form shows it. */
+    async function handleSave(over: Partial<typeof editForm> = {}) {
+        const form = { ...editForm, ...over };
         setSaving(true);
         try {
             // Validate Shipping Company if Status is 'Shipped'
-            if (editForm.status === 'Shipped' && !editForm.shippingCompanyId) {
+            if (form.status === 'Shipped' && !form.shippingCompanyId) {
                 toast.error("Please select a Shipping Company for shipped orders.");
                 setSaving(false);
                 return;
@@ -335,7 +337,7 @@ export default function OrderDetailsPage() {
             // 1. Calculations
             const newSubtotal = editItems.reduce((acc, i) => acc + (i.sale_price * i.quantity), 0);
             const newTotalCost = editItems.reduce((acc, i) => acc + (i.cost_price * i.quantity), 0);
-            const newTotal = Math.max(0, newSubtotal + editForm.shippingCost - editForm.discount);
+            const newTotal = Math.max(0, newSubtotal + form.shippingCost - form.discount);
 
             // 2. Oversell guard only — the DATABASE owns stock movement (see the
             //    inventory ledger migration), so nothing here mutates stock.
@@ -384,22 +386,22 @@ export default function OrderDetailsPage() {
             let actual_shipping_cost = 0;
             try {
                 let companyToUse = null;
-                if (editForm.shippingCompanyId) {
-                    const { data } = await supabase.from('shipping_companies').select('rates').eq('id', editForm.shippingCompanyId).single();
+                if (form.shippingCompanyId) {
+                    const { data } = await supabase.from('shipping_companies').select('rates').eq('id', form.shippingCompanyId).single();
                     companyToUse = data;
                 } else {
                     const { data } = await supabase.from('shipping_companies').select('rates').eq('business_id', activeBusiness!.id).eq('is_default', true).single();
                     companyToUse = data;
                 }
 
-                if (companyToUse && companyToUse.rates && companyToUse.rates[editForm.customerGov]) {
-                    actual_shipping_cost = Number(companyToUse.rates[editForm.customerGov]);
+                if (companyToUse && companyToUse.rates && companyToUse.rates[form.customerGov]) {
+                    actual_shipping_cost = Number(companyToUse.rates[form.customerGov]);
                 } else {
-                    const isCairoGiza = editForm.customerGov === 'Cairo' || editForm.customerGov === 'Giza' || editForm.customerGov === 'New Cairo' || editForm.customerGov === 'القاهرة' || editForm.customerGov === 'الجيزة';
+                    const isCairoGiza = form.customerGov === 'Cairo' || form.customerGov === 'Giza' || form.customerGov === 'New Cairo' || form.customerGov === 'القاهرة' || form.customerGov === 'الجيزة';
                     actual_shipping_cost = isCairoGiza ? 65 : 75;
                 }
             } catch(e) {
-                const isCairoGiza = editForm.customerGov === 'Cairo' || editForm.customerGov === 'Giza' || editForm.customerGov === 'New Cairo' || editForm.customerGov === 'القاهرة' || editForm.customerGov === 'الجيزة';
+                const isCairoGiza = form.customerGov === 'Cairo' || form.customerGov === 'Giza' || form.customerGov === 'New Cairo' || form.customerGov === 'القاهرة' || form.customerGov === 'الجيزة';
                 actual_shipping_cost = isCairoGiza ? 65 : 75;
             }
 
@@ -407,34 +409,34 @@ export default function OrderDetailsPage() {
             // --- End Actual Shipping Cost Calculation ---
 
             const orderUpdatePayload = {
-                created_at: new Date(editForm.createdAt).toISOString(),
-                status: editForm.status,
+                created_at: new Date(form.createdAt).toISOString(),
+                status: form.status,
                 customer_info: {
                     // Keeps what the form does not edit, such as the store's
                     // delivery rating.
                     ...(order?.customer_info || {}),
-                    name: editForm.customerName,
-                    phone: editForm.customerPhone,
-                    phone2: editForm.customerPhone2,
-                    address: editForm.customerAddress,
-                    governorate: editForm.customerGov
+                    name: form.customerName,
+                    phone: form.customerPhone,
+                    phone2: form.customerPhone2,
+                    address: form.customerAddress,
+                    governorate: form.customerGov
                 },
-                shipping_cost: editForm.shippingCost,
-                discount: editForm.discount,
+                shipping_cost: form.shippingCost,
+                discount: form.discount,
                 total_amount: newTotal,
                 subtotal: newSubtotal,
                 total_cost: newTotalCost,
-                channel: editForm.channel,
+                channel: form.channel,
                 // A product added by hand with no one credited: the order is theirs (commission).
-                closed_by: editForm.closedBy || (editItems.some(i => !i.id) && currentUser?.email ? currentUser.email : editForm.closedBy),
-                shipping_company_id: editForm.shippingCompanyId || null,
+                closed_by: form.closedBy || (editItems.some(i => !i.id) && currentUser?.email ? currentUser.email : form.closedBy),
+                shipping_company_id: form.shippingCompanyId || null,
                 actual_shipping_cost: actual_shipping_cost,
                 
 
-                notes: editForm.notes,
-                tags: editForm.tags.split(",").map(t => t.trim()).filter(Boolean),
-                payment_status: editForm.paymentStatus,
-                paid_amount: editForm.paymentStatus === "Not Paid" ? 0 : editForm.paymentStatus === "Paid" ? newTotal : editForm.paidAmount,
+                notes: form.notes,
+                tags: form.tags.split(",").map(t => t.trim()).filter(Boolean),
+                payment_status: form.paymentStatus,
+                paid_amount: form.paymentStatus === "Not Paid" ? 0 : form.paymentStatus === "Paid" ? newTotal : form.paidAmount,
             };
 
             const { error: rpcError } = await supabase.rpc('update_order_and_items', {
@@ -459,17 +461,17 @@ export default function OrderDetailsPage() {
             }
 
             const auditChanges: ActionDiff[] = [];
-            if (order?.status !== editForm.status) {
-                auditChanges.push({ field: "Status", old_value: order?.status, new_value: editForm.status });
+            if (order?.status !== form.status) {
+                auditChanges.push({ field: "Status", old_value: order?.status, new_value: form.status });
             }
             if (order?.total_amount !== newTotal) {
                 auditChanges.push({ field: "Total Amount", old_value: `${order?.total_amount} EGP`, new_value: `${newTotal} EGP` });
             }
-            if (order?.customer_info?.phone !== editForm.customerPhone) {
-                auditChanges.push({ field: "Customer Phone", old_value: order?.customer_info?.phone, new_value: editForm.customerPhone });
+            if (order?.customer_info?.phone !== form.customerPhone) {
+                auditChanges.push({ field: "Customer Phone", old_value: order?.customer_info?.phone, new_value: form.customerPhone });
             }
-            if (order?.shipping_cost !== editForm.shippingCost) {
-                auditChanges.push({ field: "Shipping Cost", old_value: `${order?.shipping_cost} EGP`, new_value: `${editForm.shippingCost} EGP` });
+            if (order?.shipping_cost !== form.shippingCost) {
+                auditChanges.push({ field: "Shipping Cost", old_value: `${order?.shipping_cost} EGP`, new_value: `${form.shippingCost} EGP` });
             }
             if (auditChanges.length === 0) {
                 auditChanges.push({ field: "Order Details", old_value: "Previous Info", new_value: "Updated Order Info" });
@@ -478,10 +480,10 @@ export default function OrderDetailsPage() {
             logBusinessAction({
                 businessId: activeBusiness!.id,
                 userEmail: currentUser?.email || "Staff",
-                actionType: order?.status !== editForm.status ? "update_status" : "edit",
+                actionType: order?.status !== form.status ? "update_status" : "edit",
                 entityType: "order",
                 entityId: orderId,
-                entityName: orderLogName(orderId, { name: editForm.customerName, phone: editForm.customerPhone }),
+                entityName: orderLogName(orderId, { name: form.customerName, phone: form.customerPhone }),
                 changes: auditChanges
             });
 
@@ -490,12 +492,14 @@ export default function OrderDetailsPage() {
             //    by the database trigger on orders.status inside the RPC above,
             //    so no stock handling is needed here.
 
-            const paymentStatusChanged = editForm.paymentStatus !== order.payment_status;
-            const paidAmountChanged = editForm.paidAmount !== order.paid_amount;
-            const isPaidNow = editForm.paymentStatus === "Paid" || editForm.paymentStatus === "Partially Paid";
+            const paymentStatusChanged = form.paymentStatus !== order.payment_status;
+            const paidAmountChanged = form.paidAmount !== order.paid_amount;
+            const isPaidNow = form.paymentStatus === "Paid" || form.paymentStatus === "Partially Paid";
 
-            if (isPaidNow && (paymentStatusChanged || paidAmountChanged)) {
-                const pAmount = editForm.paymentStatus === "Paid" ? newTotal : editForm.paidAmount;
+            // Being confirmed with money that was typed on another page and is in no treasury yet: asked for now, or never.
+            const confirming = String(order.status || "").toLowerCase() === "waiting" && !["waiting", "cancelled", "canceled"].includes(String(form.status).toLowerCase());
+            if (isPaidNow && (paymentStatusChanged || paidAmountChanged || confirming)) {
+                const pAmount = form.paymentStatus === "Paid" ? newTotal : form.paidAmount;
                 // Only the part the treasury does not hold yet: a 50 deposit
                 // raised to the full price used to book 50 + the full price.
                 const due = await depositDue(activeBusiness!.id, orderId, Number(pAmount) || 0);
@@ -503,20 +507,20 @@ export default function OrderDetailsPage() {
                     setCompletedOrder({
                         id: orderId,
                         amount: due,
-                        cName: editForm.customerName,
-                        cPhone: editForm.customerPhone
+                        cName: form.customerName,
+                        cPhone: form.customerPhone
                     });
                     setShowTransactionDialog(true);
                 }
             }
 
-            if (activeBusiness && order.status !== editForm.status) {
-                syncStatusToEasyOrders(orderId, editForm.status, activeBusiness.id).catch(err => {
+            if (activeBusiness && order.status !== form.status) {
+                syncStatusToEasyOrders(orderId, form.status, activeBusiness.id).catch(err => {
                     console.error("Failed to sync status to EasyOrders:", err);
                 });
                 
                 // VROBO Integration for manual status change
-                if (editForm.status === "Returning" || editForm.status === "Hold To redeliver") {
+                if (form.status === "Returning" || form.status === "Hold To redeliver") {
                     console.log(`[VROBO] Initiating sync for order ${orderId}...`);
                     processOrderForVrobo(orderId).then(res => {
                         console.log(`[VROBO] Result for ${orderId}:`, res);
@@ -532,7 +536,7 @@ export default function OrderDetailsPage() {
         } catch (error: any) {
             console.error("Error updating order:", error);
             const need = refusedForDeposit(error);
-            if (need) setGated({ id: orderId, name: editForm.customerName, phone: editForm.customerPhone, need, paid: Number(order?.paid_amount) || 0 });
+            if (need) setGated({ id: orderId, name: form.customerName, phone: form.customerPhone, need, paid: Number(order?.paid_amount) || 0 });
             else toast.error(error.message || "Failed to update order");
         } finally {
             setSaving(false);
@@ -560,8 +564,10 @@ export default function OrderDetailsPage() {
                     onReady={paid => {
                         setGated(null);
                         setOrder((o: any) => (o ? { ...o, paid_amount: paid } : o));
-                        setEditForm(f => ({ ...f, paidAmount: paid, paymentStatus: paid > 0 ? (paid + 1 >= calculateCurrentTotal() ? "Paid" : "Partially Paid") : f.paymentStatus }));
-                        toast.success("تمام، الأوردر جاهز يتأكد: دوس Save Changes تاني.");
+                        const pay = { paidAmount: paid, paymentStatus: paid > 0 ? (paid + 1 >= calculateCurrentTotal() ? "Paid" : "Partially Paid") : editForm.paymentStatus };
+                        setEditForm(f => ({ ...f, ...pay }));
+                        // «سجّل الديبوزت وأكّد الأوردر»: the save that was stopped goes on by itself.
+                        void handleSave(pay);
                     }} />
             )}
             {/* Header */}
@@ -579,7 +585,7 @@ export default function OrderDetailsPage() {
                     {isEditing ? (
                         <>
                             <Button variant="outline" onClick={() => { setIsEditing(false); fetchOrderDetails(); }} disabled={saving}>Cancel</Button>
-                            <Button onClick={handleSave} disabled={saving}>
+                            <Button onClick={() => handleSave()} disabled={saving}>
                                 {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                                 Save Changes
                             </Button>

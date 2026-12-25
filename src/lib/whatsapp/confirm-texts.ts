@@ -89,7 +89,7 @@ export const SAY = {
 
     // -- the deposit -------------------------------------------------------
     deposit: (v: { need: DepositNeed; amount: number; before: number; payTo: string }) => [
-        `${DEPOSIT_WHY[v.need.reason](v.need)}${DEPOSIT_WHY[v.need.reason](v.need) ? "فعلشان" : "علشان"} نأكد الطلب ونجهّزه محتاجين ديبوزت *${egp(v.amount)}*${v.need.reason === "total" ? "" : " بقيمة الشحن"}.`,
+        `${DEPOSIT_WHY[v.need.reason](v.need)}${DEPOSIT_WHY[v.need.reason](v.need) ? "فعلشان" : "علشان"} نأكد الطلب ونجهّزه محتاجين ديبوزت *${egp(v.amount)}*${v.need.reason === "total" || v.need.told ? "" : " بقيمة الشحن"}.`,
         `💵 وبيتخصم من حسابك: هتدفع للمندوب ${egp(v.before - v.amount)} بدل ${egp(v.before)}.`,
         "", v.payTo, "",
         "وابعتلنا صورة التحويل هنا، وهنكمّل تأكيد الطلب على طول ✅",
@@ -97,6 +97,10 @@ export const SAY = {
     depositWhy: (v: { amount: number; before: number }) => `فاهمين حضرتك 🌸 الديبوزت مش زيادة على الطلب: الـ *${egp(v.amount)}* بيتخصموا من حسابك، وهتدفع للمندوب ${egp(v.before - v.amount)} بس.\nبنطلبه لأن شركة الشحن بتحاسبنا على التوصيل حتى لو الطلب رجع من غير استلام.\n\nتحب نكمّل إزاي؟`,
     depositHow: (v: { amount: number; payTo: string }) => `حوّل *${egp(v.amount)}* على:\n${v.payTo}\n\nوابعتلنا صورة التحويل هنا، وهنكمّل تأكيد الطلب على طول ✅`,
     depositWait: () => "تمام 🌸 مستنيين صورة التحويل هنا، وأول ما توصل هنكمّل على طول.",
+    depositSeen: () => "استلمنا صورة التحويل ✅ وبنراجعها.",
+    depositIn: (v: { left: number }) => `تم تأكيد التحويل ✅ والباقي عند الاستلام ${egp(v.left)}.`,
+    /** Outside the steps: a moderator does the rest. */
+    depositSeenAlone: () => "استلمنا صورة التحويل ✅ شكراً! هنراجعها ونأكدلك الطلب في أقرب وقت 🌸",
     depositPerson: () => "تمام 🌸 هنكلم حضرتك نشوف الأنسب ونكمّل الطلب.",
     depositRemind: (v: { amount: number; payTo: string }) => `فاكرينك 🌸 طلبك لسه محجوز ومستني الديبوزت *${egp(v.amount)}* (وبيتخصم من اللي هتدفعه للمندوب):\n${v.payTo}\n\nوابعتلنا صورة التحويل هنا.`,
 

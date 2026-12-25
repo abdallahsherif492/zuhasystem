@@ -193,7 +193,7 @@ export const MAP: MapNode[] = [
         goes: [{ to: "deposit", when: "أيوه تمام", tone: "good" }, { to: "edit", when: "محتاج تعديل", tone: "person" }],
     },
     {
-        id: "deposit", lane: "way", title: "ديبوزت؟", about: "بيتطلب هنا وبس، ومرة واحدة، قبل أي تأكيد. ومن غير صورة تحويل راجعها مودريتور مفيش أوردر بيتأكد.", steps: ["deposit"], controls: ["deposit"],
+        id: "deposit", lane: "way", title: "ديبوزت؟", about: "بيتطلب هنا وبس، ومرة واحدة، قبل أي تأكيد. لو المودريتور طلبه بإيده، نفس المبلغ والصورة اللي بعده هي التحويل. وأي مبلغ وصل كفاية: طالما العميل حوّل الأوردر ما بيقفش.", steps: ["deposit"], controls: ["deposit"],
         goes: [{ to: "address", when: "مش مطلوب، أو اتدفع", tone: "good" }, { to: "person", when: "رفض بعد ما شرحناله", tone: "person" }],
     },
     {

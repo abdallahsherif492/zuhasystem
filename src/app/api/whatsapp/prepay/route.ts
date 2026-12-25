@@ -24,6 +24,7 @@ export async function POST(request: Request) {
     if (!body.business_id || !body.id || !["verify", "reject"].includes(String(body.action))) {
         return NextResponse.json({ error: "بيانات ناقصة." }, { status: 400 });
     }
+    if (body.action === "verify" && body.amount != null && !(Number(body.amount) > 0)) return NextResponse.json({ error: "اكتب المبلغ اللي وصل." }, { status: 400 });
     const who = await memberOf(body.business_id);
     if ("error" in who) return NextResponse.json({ error: who.error }, { status: who.status });
     const r = await reviewPrepay(body.business_id, body.id, body.action as "verify" | "reject", who.email, body.treasury, Number(body.amount) || undefined);

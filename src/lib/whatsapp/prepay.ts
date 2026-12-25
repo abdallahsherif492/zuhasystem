@@ -1,8 +1,9 @@
 import { admin, businessOf, noInspectionLine } from "@/lib/whatsapp/server";
 import { say } from "@/lib/whatsapp/system-text";
-import { depositNeed } from "@/lib/whatsapp/confirm-core";
+import { depositChat, depositNeed, orderAskedAbout } from "@/lib/whatsapp/confirm-core";
 import { teamTalking } from "@/lib/whatsapp/confirm-row";
 import { egp, payTo, SAY } from "@/lib/whatsapp/confirm-texts";
+import { customerOrders } from "@/lib/whatsapp/twins";
 import { PREPAY_PERCENT, whatsappSettingsOf, type DepositNeed, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 
 /**
@@ -26,7 +27,9 @@ import { PREPAY_PERCENT, whatsappSettingsOf, type DepositNeed, type WhatsAppSett
  *
  * «الديبوزت» (kind «deposit», 20261229) goes the same way: the shipping paid ahead by a customer who needs to
  * (deposit_need) before the order is confirmed. No discount; the money comes off what the courier collects; and until
- * a moderator has seen it, the order stays Waiting (lib/whatsapp/confirm-flow.ts goes on with the other steps).
+ * a moderator has seen it, the order stays Waiting (lib/whatsapp/confirm-flow.ts goes on with the other steps). Asked
+ * for by hand, or by the system before the steps began, it is the same: the picture that follows is taken here
+ * (takeSentDeposit). And whatever arrived is enough: less than what was asked for never stops the order.
  *
  * «مصاريف الشحن» (kind «shipping», 20270102): what the courier's trip cost, from a customer who does not want a parcel
  * that has already left (lib/whatsapp/cancel-flow.ts). The same picture, the same review; nothing changes in the order
@@ -183,9 +186,11 @@ export async function depositDesk(businessId: string, orderId: string): Promise<
             .gte("sent_at", new Date(Date.now() - 23.5 * HOUR).toISOString()),
     ]);
     const row = open as Prepay | null, sums = need ? depositSums(o, need) : { paid: Number(o.paid_amount) || 0, dueBefore: 0, amount: 0 };
+    // No transfer is open: what the chat says. A picture sent after a moderator asked by hand is a transfer's picture too.
+    const mine = row?.kind === "deposit" ? row : null, chat = need && !row ? await depositChat(businessId, orderId) : null;
     return {
-        need, amount: sums.amount, paid: sums.paid, state: row?.kind !== "deposit" ? "none" : row.status === "proof" ? "proof" : "asked",
-        asked_at: row?.kind === "deposit" ? row.requested_at : null, proof_media_id: row?.kind === "deposit" ? row.proof_media_id : null,
+        need, amount: sums.amount, paid: sums.paid, state: mine?.status === "proof" || chat?.picture ? "proof" : mine || chat ? "asked" : "none",
+        asked_at: mine?.requested_at ?? chat?.asked_at ?? null, proof_media_id: mine ? mine.proof_media_id : chat?.picture?.media_id ?? null,
         can_write: !!wrote, text: need ? depositText(s, need, sums.amount, sums.dueBefore) : "",
     };
 }
@@ -210,9 +215,11 @@ export async function recordDeposit(businessId: string, orderId: string, email: 
     let id = mine?.id ?? null;
     if (mine?.status === "awaiting") await admin.from("whatsapp_prepay").update({ status: "proof", proof_at: at, updated_at: at }).eq("id", mine.id).eq("status", "awaiting");
     if (!id) {
+        const sent = (await depositChat(businessId, orderId))?.picture;
         const { data, error } = await admin.from("whatsapp_prepay").insert({
             business_id: businessId, order_id: orderId, customer_phone: localPhone((o.customer_info as { phone?: string } | null)?.phone) || "-", kind: "deposit",
             due_before: Math.max(0, (Number(o.total_amount) || 0) - paid), discount: 0, amount, status: "proof", proof_at: at, expires_at: at,
+            proof_wa_id: sent?.wa_id ?? null, proof_media_id: sent?.media_id ?? null,
         }).select("id").single();
         if (error || !data) return { ok: false, error: "ماتسجلش، جرّب تاني." };
         id = data.id as string;
@@ -226,23 +233,63 @@ export async function recordDeposit(businessId: string, orderId: string, email: 
 }
 
 /**
+ * The deposit's picture came when nothing here was waiting for it: one of us had asked for it by hand, or the system had
+ * before the steps began. Into the review like any other, with the number they were told (else `asked`, what the rule
+ * asks for). Returns that number; 0: there is no such picture.
+ */
+export async function takeSentDeposit(businessId: string, o: { id: string; total_amount: unknown; paid_amount: unknown }, phone: string, asked = 0): Promise<number> {
+    const chat = await depositChat(businessId, o.id);
+    if (!chat?.picture) return 0;
+    const amount = Number(chat.amount) || asked || whatsappSettingsOf((await businessOf(businessId))?.theme_config).deposit_amount;
+    const { error } = await admin.from("whatsapp_prepay").insert({
+        business_id: businessId, order_id: o.id, customer_phone: phone, kind: "deposit", discount: 0, amount,
+        due_before: Math.max(0, (Number(o.total_amount) || 0) - (Number(o.paid_amount) || 0)), expires_at: new Date().toISOString(),
+        status: "proof", proof_wa_id: chat.picture.wa_id, proof_media_id: chat.picture.media_id, proof_at: chat.picture.at,
+    });
+    // 23505: another picture of the same album was a moment faster, and it is in the review.
+    if (error) { if (error.code !== "23505") { console.error("whatsapp sent deposit", error.message); return 0; } }
+    else await admin.from("orders").update({ last_attempt_note: `العميل بعت صورة ديبوزت ${egp(amount)}: راجعها من «تحويلات للمراجعة» في المحادثات.` }).eq("id", o.id);
+    return amount;
+}
+
+/** A picture with no transfer open: the deposit's, when it was asked for in the chat. While one of us is talking to them nothing is said: the chat is theirs, and the picture waits in the review. */
+async function sentAfterAsking(businessId: string, m: { customer_phone: string; context_id?: string | null }): Promise<boolean> {
+    const phone = m.customer_phone, open = (await customerOrders(businessId, [phone])).filter(c => c.status === "waiting");
+    if (!open.length) return false;
+    // Two orders waiting: the one we wrote to them about last comes first.
+    const about = open.length > 1 ? await orderAskedAbout(businessId, phone, m.context_id ?? null) : null;
+    for (const w of open.sort((a, b) => Number(b.id === about) - Number(a.id === about)).slice(0, 3)) {
+        const { data: o } = await admin.from("orders").select("id, total_amount, paid_amount").eq("business_id", businessId).eq("id", w.id).maybeSingle();
+        if (!o || !(await takeSentDeposit(businessId, o, phone))) continue;
+        const talking = (await teamTalking(businessId, phone) ?? Infinity) < 3 * HOUR;
+        const { depositMoved } = await import("@/lib/whatsapp/confirm-flow");
+        if (!(await depositMoved(businessId, o.id, talking ? "seen" : "proof", SAY.depositSeen())) && !talking) await say(businessId, phone, SAY.depositSeenAlone(), o.id);
+        return true;
+    }
+    return false;
+}
+
+/**
  * A picture or a file from a customer with an offer open: the transfer's
  * screenshot. The discount comes off the order now; the money waits for a
  * moderator. Late (after the window) still counts while the order is not shipped.
  */
-export async function prepayProof(businessId: string, m: { customer_phone: string; type?: string; wa_message_id?: string | null; payload?: unknown }): Promise<boolean> {
+export async function prepayProof(businessId: string, m: { customer_phone: string; type?: string; wa_message_id?: string | null; context_id?: string | null; payload?: unknown }): Promise<boolean> {
     if (!["image", "document"].includes(String(m.type))) return false;
     const { data: offers, error } = await admin.from("whatsapp_prepay").select("*")
         .eq("business_id", businessId).eq("customer_phone", m.customer_phone).in("status", ["awaiting", "expired"])
         .gte("requested_at", new Date(Date.now() - 3 * 24 * HOUR).toISOString())
         .order("requested_at", { ascending: false }).limit(1);
-    if (error || !offers?.length) return false;
+    if (error) return false;
+    if (!offers?.length) return sentAfterAsking(businessId, m);
     const offer = offers[0] as Prepay;
     const late = offer.status === "expired" || Date.parse(offer.expires_at) < Date.now();
 
     const { data: o } = await admin.from("orders").select("id, status, discount, total_amount, paid_amount")
         .eq("business_id", businessId).eq("id", offer.order_id).maybeSingle();
-    if (!o || !(offer.kind === "shipping" ? ON_ITS_WAY : OPEN).has(lower(o.status))) return false; // shipped already: a person handles it from the chat
+    if (!o || !(offer.kind === "shipping" ? ON_ITS_WAY : OPEN).has(lower(o.status))) return sentAfterAsking(businessId, m); // shipped already: a person handles it from the chat, unless it is for another order
+    // Its money is on the order already (written there by hand): this picture is no second transfer.
+    if (offer.kind === "deposit" && (Number(o.paid_amount) || 0) > 0) return false;
 
     const media = (m.payload as { image?: { id?: string }; document?: { id?: string } } | null);
     // Taken by this message only: an album's other pictures find it taken.
@@ -263,9 +310,7 @@ export async function prepayProof(businessId: string, m: { customer_phone: strin
         await admin.from("orders").update({ last_attempt_note: `العميل بعت صورة ديبوزت ${egp(offer.amount)}: راجعها من «تحويلات للمراجعة» في المحادثات.` }).eq("id", o.id);
         // On with the steps while the money is checked; not in the steps: a moderator does the rest.
         const { depositMoved } = await import("@/lib/whatsapp/confirm-flow");
-        if (!(await depositMoved(businessId, o.id, "proof", "استلمنا صورة التحويل ✅ وبنراجعها."))) {
-            await say(businessId, m.customer_phone, "استلمنا صورة التحويل ✅ شكراً! هنراجعها ونأكدلك الطلب في أقرب وقت 🌸", o.id);
-        }
+        if (!(await depositMoved(businessId, o.id, "proof", SAY.depositSeen()))) await say(businessId, m.customer_phone, SAY.depositSeenAlone(), o.id);
         return true;
     }
 
@@ -357,7 +402,8 @@ export async function prepayToReview(businessId: string) {
 /**
  * The moderator's answer. «الفلوس وصلت»: the money in the treasury chosen, the
  * order paid by it. «ماوصلتش»: the discount taken back, cash on delivery.
- * `amount`: what really arrived, for a deposit (some send the whole price).
+ * `amount`: what really arrived, for a deposit: some send the whole price, some less than what was asked for, and once
+ * they have paid nothing stops the order.
  * `quiet`: written down by a moderator who is confirming the order now: nothing goes to the customer.
  */
 export async function reviewPrepay(businessId: string, id: string, action: "verify" | "reject", email: string, treasury?: string, amount?: number, quiet = false)
@@ -373,7 +419,6 @@ export async function reviewPrepay(businessId: string, id: string, action: "veri
     const arrived = (deposit || shipping) && amount ? Math.round(amount) : Number(offer.amount);
     if (deposit && action === "verify") {
         const left = Math.max(0, (Number(o.total_amount) || 0) - (Number(o.paid_amount) || 0));
-        if (arrived + 1 < Number(offer.amount)) return { ok: false, error: `المبلغ أقل من الديبوزت المطلوب (${egp(offer.amount)}).` };
         if (arrived > left + 1) return { ok: false, error: `المبلغ أكبر من اللي على الأوردر (${egp(left)}).` };
     }
 
@@ -405,7 +450,7 @@ export async function reviewPrepay(businessId: string, id: string, action: "veri
         await logChange(businessId, o.id, "Deposit Payment", null, `${arrived} EGP (${treasury}) — ${shipping ? "مصاريف شحن أوردر رفضه العميل" : deposit ? "ديبوزت الشحن" : `دفع مسبق بخصم ${PREPAY_PERCENT}٪`}`, email);
         if (deposit) {
             const { depositMoved } = await import("@/lib/whatsapp/confirm-flow");
-            if (await depositMoved(businessId, o.id, quiet ? "recorded" : "paid", `تم تأكيد التحويل ✅ والباقي عند الاستلام ${egp(total - nowPaid)}.`)) return { ok: true };
+            if (await depositMoved(businessId, o.id, quiet ? "recorded" : "paid", SAY.depositIn({ left: total - nowPaid }))) return { ok: true };
         }
         if (shipping) {
             const { feeMoved } = await import("@/lib/whatsapp/cancel-flow");

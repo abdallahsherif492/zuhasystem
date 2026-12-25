@@ -1,7 +1,7 @@
 import { admin, businessOf, noInspectionLine } from "@/lib/whatsapp/server";
 import { exceptionsHit, orderExcepted } from "@/lib/whatsapp/flows";
 import { offerUpsell } from "@/lib/whatsapp/upsell";
-import { closeTransfers, startDeposit } from "@/lib/whatsapp/prepay";
+import { closeTransfers, startDeposit, takeSentDeposit } from "@/lib/whatsapp/prepay";
 import { firstName, type OrderRow } from "@/lib/whatsapp/order-messages";
 import { TWIN_DROP_NEW_BUTTON, TWIN_KEEP_BUTTON, TWIN_MERGE_BUTTON, TWIN_NONE_BUTTON, TWIN_ONE_BUTTON } from "@/lib/whatsapp/templates";
 import { ADDRESS_TEMPLATE, STEPS_TEMPLATE, stepsOn, TWIN_OUT_TEMPLATE, TWIN_TEMPLATE, whatsappSettingsOf, type DepositNeed, type WhatsAppSettings } from "@/lib/whatsapp/settings";
@@ -15,7 +15,7 @@ import { readAddress } from "@/lib/orders/address";
 import { missingText, phonesIn } from "@/lib/orders/address-message";
 import { fixGovernorate, shippingNote } from "@/lib/orders/governorate-fix";
 import {
-    addressLine, alive, cancelled, cut, DAY, daysOf, due, editable, FRESH, HOUR, itemsOf, load, lower, MIN, move, now, open, phonesOf, reading, ref, reload, send, since, TABLE, tell,
+    addressLine, alive, cancelled, cut, DAY, daysOf, due, editable, FRESH, hasMoney, HOUR, itemsOf, load, lower, MIN, move, now, open, phonesOf, reading, ref, reload, send, since, TABLE, tell,
     TIME_LINE, timeSaid, toPerson, waiting, windowOpen, withLine, type Info, type StepOrder, type X,
 } from "@/lib/whatsapp/confirm-row";
 
@@ -49,7 +49,7 @@ export interface Go { lead?: string; direct?: boolean; nudge?: boolean }
 
 async function factsOf(x: X, direct = false): Promise<{ f: Facts; twin: TwinFacts | null; need: DepositNeed | null }> {
     const twin = await openTwin(x), ok = !!x.row.order_ok_at, state = x.row.deposit_state;
-    const settled = state === "proof" || state === "paid" || state === "waived" ? state : null;
+    const settled = hasMoney(x.o) ? "paid" : state === "proof" || state === "paid" || state === "waived" ? state : null;
     // Looked up only when it decides something.
     const need = twin || !ok || settled ? null : await depositNeed(x.businessId, x.o, x.s);
     return {
@@ -102,6 +102,12 @@ async function askForDeposit(x: X, need: DepositNeed, first?: string, nudge = fa
             return;
         }
     }
+    // They have sent it already: a moderator had asked for it by hand, or the system had before the steps began.
+    const sent = await takeSentDeposit(x.businessId, x.o, x.phone, need.amount);
+    if (sent) {
+        if (await move(x, { deposit_state: "proof", deposit_reason: need.reason, deposit_amount: sent })) await advance(x, { lead: lead(first, SAY.depositSeen()) });
+        return;
+    }
     if (!(await move(x, { step: "deposit", asked_at: now(), deposit_state: "asked", deposit_reason: need.reason, deposit_amount: need.amount, explained_at: null }))) return;
     await startDeposit(x.businessId, x.o.id, x.phone, need, first);
     await note(x.o.id, `محتاج ديبوزت ${need.amount} جنيه قبل ما يتأكد: ${needWhy(need)}. اتطلب من العميل على الواتساب.`);
@@ -126,8 +132,14 @@ async function gateOf(x: X): Promise<string[]> {
     const shipping = await shippingNote(x.businessId, x.o);
     if (shipping) out.push(shipping);
     // Money paid ahead answers for how they take their parcels, and for a dear order.
-    const hit = await exceptionsHit(x.businessId, x.o.id, x.s.auto_confirm_rule, x.row.deposit_state === "paid" ? ["delivery_rate", "total"] : []);
+    const hit = await exceptionsHit(x.businessId, x.o.id, x.s.auto_confirm_rule, x.row.deposit_state === "paid" || hasMoney(x.o) ? ["delivery_rate", "total"] : []);
     if (hit.length) out.push(`من الاستثناءات بتاعتكم: ${hit.join("، ")}`);
+    // Written on the order by hand and in no treasury yet: whoever confirms it is asked where the money went.
+    if (hasMoney(x.o)) {
+        const { data } = await admin.from("transactions").select("amount").eq("business_id", x.businessId).eq("order_id", x.o.id).eq("type", "revenue");
+        const left = Number(x.o.paid_amount) - (data || []).reduce((s, t) => s + (Number(t.amount) || 0), 0);
+        if (data && left > 1) out.push(`${egp(left)} متسجلة على الأوردر ولسه مادخلتش خزنة: أكّده من هنا واختار الخزنة`);
+    }
     return out;
 }
 
@@ -477,13 +489,14 @@ export async function askDeposit(businessId: string, orderId: string, need: Depo
 
 /**
  * The screenshot of the deposit arrived (it waits for a moderator), or a moderator saw the money, or did not find it.
- * «recorded»: written down by a moderator who confirms the order now; nothing is asked. False: the order is not in the steps.
+ * «recorded»: written down by a moderator who confirms the order now; «seen»: it arrived while one of us is talking to
+ * them. Nothing is said or asked after those two. False: the order is not in the steps.
  */
-export async function depositMoved(businessId: string, orderId: string, state: "proof" | "paid" | "asked" | "recorded", text: string): Promise<boolean> {
+export async function depositMoved(businessId: string, orderId: string, state: "proof" | "seen" | "paid" | "asked" | "recorded", text = ""): Promise<boolean> {
     const at = await load(businessId, orderId);
     if (!at?.row || cancelled(at.o) || !waiting(at.o)) return false;
     const x: X = { businessId, s: await settingsOf(businessId), phone: at.row.customer_phone, row: at.row, o: at.o };
-    if (state === "recorded") return move(x, { deposit_state: "paid" });
+    if (state === "recorded" || state === "seen") return move(x, { deposit_state: state === "seen" ? "proof" : "paid" });
     if (!stepsOn(x.s)) return false;
     if (!(await move(x, { deposit_state: state === "asked" ? null : state }))) return false;
     // A person is on it for something else they asked for, or it is put off: the money alone does not confirm it.
