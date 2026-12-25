@@ -1,6 +1,7 @@
 import { admin, businessOf, noInspectionLine } from "@/lib/whatsapp/server";
 import { say } from "@/lib/whatsapp/system-text";
-import { PREPAY_PERCENT, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
+import { depositNeed } from "@/lib/whatsapp/confirm-core";
+import { PREPAY_PERCENT, whatsappSettingsOf, type DepositNeed, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 
 /**
  * «تأكيد (انستا/محفظة -5%)»: paying ahead for 5% off, to bring the cash in
@@ -20,6 +21,10 @@ import { PREPAY_PERCENT, whatsappSettingsOf, type WhatsAppSettings } from "@/lib
  *  4. Halfway through the window, one reminder; at its end, the customer is
  *     told it stays cash on delivery at the full price.
  * Every message goes inside the 24-hour window the button opened (free).
+ *
+ * «الديبوزت» (kind «deposit», 20261229) goes the same way: the shipping paid ahead by a customer who needs to
+ * (deposit_need) before the order is confirmed. No discount; the money comes off what the courier collects; and until
+ * a moderator has seen it, the order stays Waiting (lib/whatsapp/confirm-flow.ts goes on with the other steps).
  */
 
 const HOUR = 3_600_000;
@@ -33,6 +38,7 @@ export interface Prepay {
     due_before: number; discount: number; amount: number; status: string;
     requested_at: string; expires_at: string; reminded_at: string | null;
     proof_wa_id: string | null; proof_media_id: string | null; proof_at: string | null; late: boolean;
+    kind?: "prepay" | "deposit" | null;
 }
 
 const firstName = (info: unknown) => String((info as { name?: string } | null)?.name || "").trim().split(/\s+/)[0] || "";
@@ -95,6 +101,119 @@ export async function startPrepay(businessId: string, orderId: string, phone: st
     return true;
 }
 
+/** Why the shipping is asked for first, in words that do not accuse anyone. */
+const DEPOSIT_WHY: Record<DepositNeed["reason"], string> = {
+    low_rate: "",
+    returned: "فيه طلب سابق باسم حضرتك رجع من غير استلام، ",
+    returning: "فيه طلب باسم حضرتك راجع دلوقتي من غير استلام، ",
+    on_road: "لسه عند حضرتك طلب مع شركة الشحن ما اتسلمش، ",
+};
+
+const depositText = (s: WhatsAppSettings, need: DepositNeed, amount: number, dueBefore: number) => [
+    `${DEPOSIT_WHY[need.reason]}${need.reason === "low_rate" ? "علشان" : "فعلشان"} نأكد الطلب ونجهّزه محتاجين ديبوزت بقيمة الشحن *${egp(amount)}*.`,
+    `وبيتخصم من حسابك: هتدفع للمندوب ${egp(dueBefore - amount)} بدل ${egp(dueBefore)}.`,
+    "",
+    payTo(s),
+    "",
+    "وابعتلنا صورة التحويل هنا، وهنكمّل تأكيد الطلب على طول ✅",
+].join("\n");
+/** What is left to pay on the order, and how much of it the deposit still asks for. */
+function depositSums(o: { total_amount: unknown; paid_amount: unknown }, need: DepositNeed) {
+    const paid = Number(o.paid_amount) || 0, dueBefore = Math.max(0, (Number(o.total_amount) || 0) - paid);
+    return { paid, dueBefore, amount: Math.min(Math.max(0, need.amount - paid), dueBefore || need.amount) };
+}
+
+/** The shipping, to pay before the order is confirmed: how much, where, and the screenshot. `first`: said before it, in the same message. */
+export async function startDeposit(businessId: string, orderId: string, phone: string, need: DepositNeed, first = ""): Promise<boolean> {
+    const s = whatsappSettingsOf((await businessOf(businessId))?.theme_config);
+    const { data: o } = await admin.from("orders").select("total_amount, paid_amount").eq("business_id", businessId).eq("id", orderId).maybeSingle();
+    if (!o) return false;
+    const { dueBefore, amount } = depositSums(o, need);
+    const { data: open } = await admin.from("whatsapp_prepay").select("*").eq("order_id", orderId).in("status", ["awaiting", "proof"]).maybeSingle();
+    if (open?.status === "proof") return true;
+    if (open && (open as Prepay).kind !== "deposit") await admin.from("whatsapp_prepay").update({ status: "expired", updated_at: new Date().toISOString() }).eq("id", open.id);
+    if (!open || (open as Prepay).kind !== "deposit") {
+        const { error } = await admin.from("whatsapp_prepay").insert({
+            business_id: businessId, order_id: orderId, customer_phone: phone, kind: "deposit", due_before: dueBefore, discount: 0, amount,
+            expires_at: new Date(Date.now() + s.deposit_rule.window_hours * HOUR).toISOString(),
+        });
+        if (error) { console.error("whatsapp deposit", error.message); return false; }
+    }
+    return say(businessId, phone, `${first ? `${first}\n\n` : ""}${depositText(s, need, amount, dueBefore)}`, orderId);
+}
+
+// ---------------------------------------------------------------------------
+// The deposit from the order's card (api/whatsapp/deposit, components/orders/deposit-gate.tsx)
+// ---------------------------------------------------------------------------
+
+export interface DepositDesk {
+    /** Null: nothing to ask for, or it is already on the order. */
+    need: DepositNeed | null;
+    /** Still to pay, and what the order already has. */
+    amount: number; paid: number;
+    state: "none" | "asked" | "proof";
+    asked_at: string | null; proof_media_id: string | null;
+    /** The customer wrote in the last 24 hours: a message from the company number reaches them. */
+    can_write: boolean;
+    /** The message, to send from another phone when it does not. */
+    text: string;
+}
+const localPhone = (p: unknown) => { const d = String(p || "").replace(/\D/g, "").slice(-10); return d.length === 10 ? `0${d}` : ""; };
+
+export async function depositDesk(businessId: string, orderId: string): Promise<DepositDesk | null> {
+    const s = whatsappSettingsOf((await businessOf(businessId))?.theme_config);
+    const { data: o } = await admin.from("orders").select("id, order_type, shipping_cost, total_amount, paid_amount, customer_info").eq("business_id", businessId).eq("id", orderId).maybeSingle();
+    if (!o) return null;
+    const phone = localPhone((o.customer_info as { phone?: string } | null)?.phone);
+    const [need, { data: open }, { count: wrote }] = await Promise.all([
+        depositNeed(businessId, o, s),
+        admin.from("whatsapp_prepay").select("*").eq("order_id", orderId).in("status", ["awaiting", "proof"]).maybeSingle(),
+        admin.from("whatsapp_messages").select("id", { count: "exact", head: true }).eq("business_id", businessId).eq("customer_phone", phone).eq("direction", "in")
+            .gte("sent_at", new Date(Date.now() - 23.5 * HOUR).toISOString()),
+    ]);
+    const row = open as Prepay | null, sums = need ? depositSums(o, need) : { paid: Number(o.paid_amount) || 0, dueBefore: 0, amount: 0 };
+    return {
+        need, amount: sums.amount, paid: sums.paid, state: row?.kind !== "deposit" ? "none" : row.status === "proof" ? "proof" : "asked",
+        asked_at: row?.kind === "deposit" ? row.requested_at : null, proof_media_id: row?.kind === "deposit" ? row.proof_media_id : null,
+        can_write: !!wrote, text: need ? depositText(s, need, sums.amount, sums.dueBefore) : "",
+    };
+}
+
+/**
+ * A moderator saw the deposit arrive (told on the call, or sent to another phone): the same booking as «الفلوس وصلت»,
+ * without a message to the customer; the moderator goes on to confirm. `seen`: what the order had when the page was
+ * opened, so a colleague's booking is not repeated.
+ */
+export async function recordDeposit(businessId: string, orderId: string, email: string, treasury: string, amount: number, seen: number): Promise<{ ok: true } | { ok: false; error: string }> {
+    const { data: o } = await admin.from("orders").select("id, status, total_amount, paid_amount, customer_info").eq("business_id", businessId).eq("id", orderId).maybeSingle();
+    if (!o || !OPEN.has(lower(o.status))) return { ok: false, error: "الأوردر ده اتشحن أو اتلغى." };
+    const paid = Number(o.paid_amount) || 0;
+    if (Math.abs(paid - seen) > 0.5) return { ok: false, error: `فيه ${egp(paid)} متسجلة على الأوردر ده خلاص. حدّث الصفحة قبل ما تسجّل تاني.` };
+    const { data: found } = await admin.from("whatsapp_prepay").select("*").eq("order_id", orderId).in("status", ["awaiting", "proof"]).maybeSingle();
+    const open = found as Prepay | null;
+    if (open && open.kind !== "deposit") {
+        if (open.status === "proof") return { ok: false, error: "على الأوردر ده صورة دفع مسبق بخصم مستنية مراجعة: راجعها من «تحويلات للمراجعة» في المحادثات." };
+        await admin.from("whatsapp_prepay").update({ status: "expired", updated_at: new Date().toISOString() }).eq("id", open.id).eq("status", "awaiting");
+    }
+    const at = new Date().toISOString(), mine = open?.kind === "deposit" ? open : null;
+    let id = mine?.id ?? null;
+    if (mine?.status === "awaiting") await admin.from("whatsapp_prepay").update({ status: "proof", proof_at: at, updated_at: at }).eq("id", mine.id).eq("status", "awaiting");
+    if (!id) {
+        const { data, error } = await admin.from("whatsapp_prepay").insert({
+            business_id: businessId, order_id: orderId, customer_phone: localPhone((o.customer_info as { phone?: string } | null)?.phone) || "-", kind: "deposit",
+            due_before: Math.max(0, (Number(o.total_amount) || 0) - paid), discount: 0, amount, status: "proof", proof_at: at, expires_at: at,
+        }).select("id").single();
+        if (error || !data) return { ok: false, error: "ماتسجلش، جرّب تاني." };
+        id = data.id as string;
+    }
+    const r = await reviewPrepay(businessId, id, "verify", email, treasury, amount, true);
+    if (r.ok) return r;
+    // Not booked: as it was before.
+    if (mine?.status === "awaiting") await admin.from("whatsapp_prepay").update({ status: "awaiting", proof_at: null }).eq("id", id).eq("status", "proof");
+    if (!mine) await admin.from("whatsapp_prepay").delete().eq("id", id).eq("status", "proof");
+    return r;
+}
+
 /**
  * A picture or a file from a customer with an offer open: the transfer's
  * screenshot. The discount comes off the order now; the money waits for a
@@ -122,6 +241,16 @@ export async function prepayProof(businessId: string, m: { customer_phone: strin
     }).eq("id", offer.id).eq("status", offer.status).select("id");
     if (!taken?.length) return true;
 
+    if (offer.kind === "deposit") {
+        await admin.from("orders").update({ last_attempt_note: `العميل بعت صورة ديبوزت ${egp(offer.amount)}: راجعها من «تحويلات للمراجعة» في المحادثات.` }).eq("id", o.id);
+        // On with the steps while the money is checked; not in the steps: a moderator does the rest.
+        const { depositMoved } = await import("@/lib/whatsapp/confirm-flow");
+        if (!(await depositMoved(businessId, o.id, "proof", "استلمنا صورة التحويل ✅ وبنراجعها."))) {
+            await say(businessId, m.customer_phone, "استلمنا صورة التحويل ✅ شكراً! هنراجعها ونأكدلك الطلب في أقرب وقت 🌸", o.id);
+        }
+        return true;
+    }
+
     // The 5% off the order now, so the price the customer sees is the one promised.
     const total = Number(o.total_amount) || 0;
     const { error: upd } = await admin.from("orders").update({
@@ -144,8 +273,10 @@ export async function runPrepayTimers() {
     const now = Date.now();
     const { data: open, error } = await admin.from("whatsapp_prepay").select("*").eq("status", "awaiting").limit(500);
     if (error) return; // before 20261212
+    const hour = Number(new Date().toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: "Africa/Cairo" }));
     for (const offer of (open || []) as Prepay[]) {
         const start = Date.parse(offer.requested_at), end = Date.parse(offer.expires_at);
+        if (offer.kind === "deposit") { await depositTimer(offer, start, end, hour); continue; }
         if (now >= end) {
             const { data: moved } = await admin.from("whatsapp_prepay").update({ status: "expired", updated_at: new Date().toISOString() })
                 .eq("id", offer.id).eq("status", "awaiting").select("id");
@@ -165,6 +296,22 @@ export async function runPrepayTimers() {
             ].join("\n"), offer.order_id);
         }
     }
+}
+
+/** One reminder of the deposit, in the day; then a moderator's turn (no message: the 24 hours are over). */
+async function depositTimer(offer: Prepay, start: number, end: number, hour: number) {
+    if (Date.now() >= end) {
+        const { data: moved } = await admin.from("whatsapp_prepay").update({ status: "expired", updated_at: new Date().toISOString() })
+            .eq("id", offer.id).eq("status", "awaiting").select("id");
+        if (moved?.length) await admin.from("orders").update({ last_attempt_note: `العميل ما بعتش الديبوزت (${egp(offer.amount)}): كلّمه، ومن غيره الأوردر ما يتأكدش.` }).eq("id", offer.order_id).ilike("status", "waiting");
+        return;
+    }
+    const s = whatsappSettingsOf((await businessOf(offer.business_id))?.theme_config);
+    if (offer.reminded_at || hour < 10 || hour >= 21 || Date.now() < start + s.confirm_steps.nudge_hours * HOUR) return;
+    const { data: marked } = await admin.from("whatsapp_prepay").update({ reminded_at: new Date().toISOString() }).eq("id", offer.id).is("reminded_at", null).select("id");
+    const { data: o } = marked?.length ? await admin.from("orders").select("status").eq("id", offer.order_id).maybeSingle() : { data: null };
+    if (lower(o?.status) !== "waiting") return;
+    await say(offer.business_id, offer.customer_phone, `فاكرينك 🌸 طلبك لسه محجوز ومستني الديبوزت *${egp(offer.amount)}* (وبيتخصم من اللي هتدفعه للمندوب):\n${payTo(s)}\n\nوابعتلنا صورة التحويل هنا.`, offer.order_id);
 }
 
 /** The transfers waiting for a moderator, with their order. */
@@ -187,8 +334,10 @@ export async function prepayToReview(businessId: string) {
 /**
  * The moderator's answer. «الفلوس وصلت»: the money in the treasury chosen, the
  * order paid by it. «ماوصلتش»: the discount taken back, cash on delivery.
+ * `amount`: what really arrived, for a deposit (some send the whole price).
+ * `quiet`: written down by a moderator who is confirming the order now: nothing goes to the customer.
  */
-export async function reviewPrepay(businessId: string, id: string, action: "verify" | "reject", email: string, treasury?: string)
+export async function reviewPrepay(businessId: string, id: string, action: "verify" | "reject", email: string, treasury?: string, amount?: number, quiet = false)
     : Promise<{ ok: true } | { ok: false; error: string }> {
     const { data } = await admin.from("whatsapp_prepay").select("*").eq("business_id", businessId).eq("id", id).maybeSingle();
     const offer = data as Prepay | null;
@@ -197,22 +346,29 @@ export async function reviewPrepay(businessId: string, id: string, action: "veri
     const { data: o } = await admin.from("orders").select("id, status, total_amount, paid_amount, discount, customer_info")
         .eq("business_id", businessId).eq("id", offer.order_id).maybeSingle();
     if (!o) return { ok: false, error: "الأوردر مش موجود." };
+    const deposit = offer.kind === "deposit";
+    const arrived = deposit && amount ? Math.round(amount) : Number(offer.amount);
+    if (deposit && action === "verify") {
+        const left = Math.max(0, (Number(o.total_amount) || 0) - (Number(o.paid_amount) || 0));
+        if (arrived + 1 < Number(offer.amount)) return { ok: false, error: `المبلغ أقل من الديبوزت المطلوب (${egp(offer.amount)}).` };
+        if (arrived > left + 1) return { ok: false, error: `المبلغ أكبر من اللي على الأوردر (${egp(left)}).` };
+    }
 
     // Taken by this answer only (two moderators at once: the second is told).
     const { data: taken } = await admin.from("whatsapp_prepay").update({
         status: action === "verify" ? "verified" : "rejected", reviewed_by: email, reviewed_at: new Date().toISOString(),
-        treasury: action === "verify" ? treasury : null, updated_at: new Date().toISOString(),
+        treasury: action === "verify" ? treasury : null, updated_at: new Date().toISOString(), ...(deposit ? { amount: arrived } : {}),
     }).eq("id", offer.id).eq("status", "proof").select("id");
     if (!taken?.length) return { ok: false, error: "زميلك راجعه قبلك." };
 
     const total = Number(o.total_amount) || 0;
     const paid = Number(o.paid_amount) || 0;
     if (action === "verify") {
-        const nowPaid = Math.min(total, paid + Number(offer.amount));
+        const nowPaid = Math.min(total, paid + arrived);
         const { error: txError } = await admin.from("transactions").insert({
             business_id: businessId, transaction_date: new Date().toISOString().split("T")[0], type: "revenue",
-            category: "orders_collection", order_id: o.id, amount: Number(offer.amount), account_name: treasury,
-            description: `دفع مسبق انستا/محفظة (خصم ${PREPAY_PERCENT}٪) للأوردر #${o.id.slice(0, 8)}${firstName(o.customer_info) ? ` (${(o.customer_info as { name?: string }).name})` : ""}`,
+            category: "orders_collection", order_id: o.id, amount: arrived, account_name: treasury,
+            description: `${deposit ? "ديبوزت الشحن" : `دفع مسبق انستا/محفظة (خصم ${PREPAY_PERCENT}٪)`} للأوردر #${o.id.slice(0, 8)}${firstName(o.customer_info) ? ` (${(o.customer_info as { name?: string }).name})` : ""}`,
         });
         if (txError) {
             await admin.from("whatsapp_prepay").update({ status: "proof", reviewed_by: null, reviewed_at: null, treasury: null }).eq("id", offer.id);
@@ -220,12 +376,27 @@ export async function reviewPrepay(businessId: string, id: string, action: "veri
         }
         await admin.from("orders").update({
             paid_amount: nowPaid, payment_status: nowPaid >= total ? "Paid" : "Partially Paid",
-            last_attempt_note: `التحويل المسبق ${egp(offer.amount)} اتأكد ودخل ${treasury}: المندوب مش هيحصّل ${nowPaid >= total ? "حاجة" : egp(total - nowPaid)}.`,
+            last_attempt_note: deposit ? `الديبوزت ${egp(arrived)} اتأكد ودخل ${treasury}: المندوب هيحصّل ${egp(total - nowPaid)}.`
+                : `التحويل المسبق ${egp(offer.amount)} اتأكد ودخل ${treasury}: المندوب مش هيحصّل ${nowPaid >= total ? "حاجة" : egp(total - nowPaid)}.`,
         }).eq("id", o.id);
-        await logChange(businessId, o.id, "Deposit Payment", null, `${offer.amount} EGP (${treasury}) — دفع مسبق بخصم ${PREPAY_PERCENT}٪`, email);
+        await logChange(businessId, o.id, "Deposit Payment", null, `${arrived} EGP (${treasury}) — ${deposit ? "ديبوزت الشحن" : `دفع مسبق بخصم ${PREPAY_PERCENT}٪`}`, email);
+        if (deposit) {
+            const { depositMoved } = await import("@/lib/whatsapp/confirm-flow");
+            if (await depositMoved(businessId, o.id, quiet ? "recorded" : "paid", `تم تأكيد التحويل ✅ والباقي عند الاستلام ${egp(total - nowPaid)}.`)) return { ok: true };
+        }
+        if (quiet) return { ok: true };
         await say(businessId, offer.customer_phone, nowPaid >= total
             ? "تم تأكيد التحويل ✅ طلبك مدفوع بالكامل، ومش هتدفع حاجة للمندوب. شكراً لثقتك 🌸"
             : `تم تأكيد التحويل ✅ والباقي عند الاستلام ${egp(total - nowPaid)} بس 🌸`, o.id);
+        return { ok: true };
+    }
+
+    if (deposit) {
+        await admin.from("orders").update({ last_attempt_note: `صورة الديبوزت (${egp(offer.amount)}) اتراجعت والفلوس ما وصلتش: ما يتأكدش من غيرها.` }).eq("id", o.id);
+        await logChange(businessId, o.id, "Deposit Payment", "صورة تحويل", "الفلوس ما وصلتش", email);
+        const text = "راجعنا الحساب وما وصلناش تحويل بالمبلغ ده 🙏 لو حوّلت فعلاً ابعتلنا صورة أوضح فيها رقم العملية.";
+        const { depositMoved } = await import("@/lib/whatsapp/confirm-flow");
+        if (!(await depositMoved(businessId, o.id, "asked", text))) await say(businessId, offer.customer_phone, text, o.id);
         return { ok: true };
     }
 

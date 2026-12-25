@@ -5,6 +5,7 @@ import { creditFollowUp } from "@/lib/whatsapp/credit";
 import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
 import { CONFIRM_TEMPLATES } from "@/lib/whatsapp/settings";
 import { deliveryRateOf } from "@/lib/easyorders-delivery-rate";
+import { normalizeGovernorate } from "@/lib/governorates";
 import type { Flow, FlowAction, FlowCondition, FlowEvent } from "@/lib/whatsapp/flow-types";
 
 /**
@@ -95,7 +96,9 @@ function test(c: FlowCondition, x: Ctx): boolean {
             return c.op === "gt" ? n > num(v) : n < num(v);
         }
         case "governorate": {
-            const is = arabicPlain(o.customer_info?.governorate).includes(arabicPlain(v)) && !!arabicPlain(v);
+            // Orders keep it in English («Minya»), the owner writes it in Arabic («المنيا»): both to the one stored name.
+            const mine = o.customer_info?.governorate, want = normalizeGovernorate(v);
+            const is = want ? normalizeGovernorate(mine) === want : !!arabicPlain(v) && arabicPlain(mine).includes(arabicPlain(v));
             return c.op === "is_not" ? !is : is;
         }
         case "sku": {
@@ -130,12 +133,14 @@ function test(c: FlowCondition, x: Ctx): boolean {
  * Is the order one of the exceptions of the automatic confirm / cancel
  * settings (the same conditions as the rules)? No conditions: no exceptions.
  */
-export async function orderExcepted(businessId: string, orderId: string, rule: { match: "all" | "any"; conditions: FlowCondition[] } | undefined, reply?: string) {
-    if (!rule?.conditions?.length) return false;
+export async function orderExcepted(businessId: string, orderId: string, rule: { match: "all" | "any"; conditions: FlowCondition[] } | undefined, reply?: string, except: FlowCondition["field"][] = []) {
+    // `except`: conditions answered another way (a deposit paid by someone who rarely takes their parcels).
+    const conditions = (rule?.conditions || []).filter(c => !except.includes(c.field));
+    if (!rule || !conditions.length) return false;
     const order = await loadOrder(businessId, orderId);
     if (!order) return false;
     const x: Ctx = { businessId, orderId, order, phone: order.customer_info?.phone || "", reply };
-    return rule.match === "any" ? rule.conditions.some(c => test(c, x)) : rule.conditions.every(c => test(c, x));
+    return rule.match === "any" ? conditions.some(c => test(c, x)) : conditions.every(c => test(c, x));
 }
 
 const matches = (f: Flow, x: Ctx) =>
@@ -219,14 +224,15 @@ export async function runEventFlows(businessId: string, orderId: string, event: 
     await run(flows, { businessId, orderId, order, phone: order.customer_info.phone }, f => `${orderId}:${event}:${f.id}`);
 }
 
-/** A customer's message, about the order it answers. */
-export async function runReplyFlows(businessId: string, orderId: string | null, phone: string, text: string, messageId: string) {
+/** A customer's message, about the order it answers. `wordsOnly`: only the rules that wait for certain words (the others would cut into the steps of confirming). */
+export async function runReplyFlows(businessId: string, orderId: string | null, phone: string, text: string, messageId: string, wordsOnly = false) {
     if (!orderId || !text) return;
-    const flows = (await flowsOf(businessId)).filter(f => f.trigger.type === "reply");
+    const flows = (await flowsOf(businessId)).filter(f => f.trigger.type === "reply" && (!wordsOnly || f.conditions.some(c => c.field === "reply")));
     if (!flows.length) return;
     const order = await loadOrder(businessId, orderId);
     if (!order) return;
-    await run(flows, { businessId, orderId, order, phone, reply: text }, () => `reply:${messageId}`);
+    // A rule that does not say which answer it waits for («محافظته كذا» only) speaks once an order, not at every message.
+    await run(flows, { businessId, orderId, order, phone, reply: text }, f => (f.conditions.some(c => c.field === "reply") ? `reply:${messageId}` : `reply:${orderId}`));
 }
 
 /**

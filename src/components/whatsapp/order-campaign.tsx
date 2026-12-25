@@ -277,7 +277,7 @@ export function OrderCampaign({ businessId, settings }: { businessId: string; se
                             <span className="w-14 font-mono text-sm text-muted-foreground" dir="ltr">{`{{${i + 1}}}`}</span>
                             <select value={p.field || "__text"} className="h-10 rounded-md border bg-background px-2 text-sm"
                                 onChange={e => setParams(ps => ps.map((x, j) => j === i ? (e.target.value === "__text" ? { text: x.text || "" } : { field: e.target.value as FieldKey }) : x))}>
-                                {FIELDS.map(f => <option key={f.key} value={f.key}>{f.label.replace(/_/g, " ")} من الأوردر</option>)}
+                                {FIELDS.filter(f => !f.twins).map(f => <option key={f.key} value={f.key}>{f.label.replace(/_/g, " ")} من الأوردر</option>)}
                                 <option value="__text">نص ثابت للكل</option>
                             </select>
                             {!p.field && <Input className="min-w-40 flex-1" placeholder="النص" value={p.text || ""} onChange={e => setParams(ps => ps.map((x, j) => j === i ? { text: e.target.value } : x))} />}

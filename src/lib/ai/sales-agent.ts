@@ -2,7 +2,10 @@ import { accountOf, admin, businessOf, noInspectionLine } from "@/lib/whatsapp/s
 import { reply } from "@/lib/whatsapp/system-text";
 import { cachedImageId } from "@/lib/whatsapp/media-cache";
 import { pickProducts } from "@/lib/whatsapp/upsell";
-import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
+import { whatsappSettingsOf, type DepositNeed } from "@/lib/whatsapp/settings";
+import { onlyDeposit } from "@/lib/whatsapp/confirm-flow";
+import { readAddress } from "@/lib/orders/address";
+import { missingText } from "@/lib/orders/address-message";
 import { governorateArabic, normalizeGovernorate } from "@/lib/governorates";
 import { customerShippingFee, customerShippingOf } from "@/lib/orders/customer-shipping";
 import { aiConfigured, chat, logRun, type ChatMessage, type ToolDef } from "@/lib/ai/openrouter";
@@ -63,7 +66,7 @@ function catalogueLines(products: Product[]): string {
     }).join("\n");
 }
 
-function systemPrompt(storeName: string, s: SalesSettings, products: Product[], themeConfig: unknown, deposit: { amount: number; instapay: string; wallet: string }, canOrder: boolean, noInspectionText: string): string {
+function systemPrompt(storeName: string, s: SalesSettings, products: Product[], themeConfig: unknown, canOrder: boolean, noInspectionText: string): string {
     const rates = customerShippingOf(themeConfig);
     const shipping = Object.entries(rates).map(([g, p]) => `${governorateArabic(g) || g} ${p}ج`).join("، ");
     return `انتِ «مساعدة المبيعات» بتاعة متجر ${storeName} على واتساب. بتردي على العملاء اللي محدش رد عليهم، بالعامية المصرية.
@@ -88,7 +91,7 @@ function systemPrompt(storeName: string, s: SalesSettings, products: Product[], 
 ${canOrder ? `عمل الأوردر:
 - محتاجة: الاسم، المحافظة، العنوان كامل (المنطقة + رقم العمارة/البيت + الدور، أو علامة مميزة جنبه لو مفيش رقم)، المنتج والعدد. رقم التليفون هو رقم الواتساب ده إلا لو قال غير كده.
 - قبل ما تعملي الأوردر: ابعتي ملخص (المنتجات وسعرها + الشحن + الإجمالي + العنوان) واسأليه «أأكد الطلب؟». اعملي create_order بس بعد ما يقول أيوه صريحة.
-- بعد create_order: لو اتأكد، قوليله إن طلبه اتأكد وهيتشحن خلال يومين عمل. لو الرد قال محتاج ديبوزت: اطلبي ${deposit.amount} جنيه على انستا باي ${deposit.instapay} أو محفظة ${deposit.wallet} وصورة التحويل.` : `الأوردرات: ماتعمليش أوردر بنفسك. لما العميل يقرر يشتري، خدي الاسم والعنوان والمحافظة والمنتج، وبعدين حوّلي لزميلة (handoff_to_human) عشان تسجله.`}
+- بعد create_order: لو اتأكد، قوليله إن طلبه اتأكد وهيتشحن خلال يومين عمل. لو الرد قال محتاج أو مستني ديبوزت: اعملي اللي مكتوب في الرد بالظبط، وماتقوليش إنه اتأكد.` : `الأوردرات: ماتعمليش أوردر بنفسك. لما العميل يقرر يشتري، خدي الاسم والعنوان والمحافظة والمنتج، وبعدين حوّلي لزميلة (handoff_to_human) عشان تسجله.`}
 
 حوّلي لزميلة (handoff_to_human) فوراً لو: شكوى، مشكلة في أوردر، تعديل أو إلغاء أو استرجاع أو استبدال، العميل متضايق، طلب يكلم حد، أو سؤال مش عارفة إجابته. وقوليله إن زميلتك هتكلمه في أقرب وقت.
 
@@ -162,6 +165,8 @@ async function createOrder(ctx: Ctx, args: Record<string, unknown>): Promise<str
     const gov = normalizeGovernorate(String(args.governorate || ""));
     if (!gov) return "المحافظة مش واضحة: اسألي العميل عن المحافظة.";
     const address = String(args.address || "").trim();
+    const wa = whatsappSettingsOf(ctx.themeConfig as never), read = readAddress(address, { rule: wa.address_check, governorate: gov });
+    if (wa.address_check.enabled && !read.complete) return `العنوان ناقص: اسألي العميل عن ${missingText(read)}.`;
     if (address.split(/\s+/).filter(w => /\p{L}{2,}/u.test(w)).length < 3) return "العنوان ناقص: اطلبي المنطقة ورقم العمارة والدور أو علامة مميزة.";
     const fee = customerShippingFee(ctx.themeConfig, gov);
     if (fee === null) return `مش بنشحن لـ ${governorateArabic(gov) || gov} حالياً. اعتذري للعميل.`;
@@ -187,13 +192,16 @@ async function createOrder(ctx: Ctx, args: Record<string, unknown>): Promise<str
         .ilike("customer_info->>phone", `%${digits(phone)}%`).gte("created_at", new Date(Date.now() - 3_600_000).toISOString()).limit(1);
     if (recent?.length) { ctx.orderId = recent[0].id; return `فيه أوردر اتسجل من شوية (#${recent[0].id.slice(0, 8)}): متعمليش واحد تاني.`; }
 
-    const h = await history(ctx.businessId, phone);
-    const needsDeposit = h.returned >= 2 && h.returned > h.delivered;
+    const h = await history(ctx.businessId, phone), name = String(args.customer_name || "").trim().slice(0, 120);
+    const info = { name, phone, address, governorate: gov, source: "ai-sales" };
+    // The owner's rule about who pays the shipping ahead (deposit_need, 20261229); before it is on, whoever returns more than they take.
+    const { data: rule } = wa.deposit_rule.enabled ? await admin.rpc("deposit_need", { p_business: ctx.businessId, p_order: null, p_info: info, p_type: "new", p_shipping: fee }) : { data: null };
+    const need = rule as DepositNeed | null;
+    const needsDeposit = !!need || (h.returned >= 2 && h.returned > h.delivered);
     const subtotal = lines.reduce((a, l) => a + Number(l.v.sale_price) * l.qty, 0);
     const totalCost = lines.reduce((a, l) => a + (Number(l.v.cost_price) || 0) * l.qty, 0);
     const { data: courier } = await admin.from("shipping_companies").select("rates").eq("business_id", ctx.businessId).eq("is_default", true).maybeSingle();
     const rate = Number((courier?.rates as Record<string, unknown> | null)?.[gov]) || 0;
-    const name = String(args.customer_name || "").trim().slice(0, 120);
 
     let customerId: string | null = null;
     const { data: existing } = await admin.from("customers").select("id").eq("business_id", ctx.businessId).eq("phone", phone).limit(1);
@@ -206,7 +214,7 @@ async function createOrder(ctx: Ctx, args: Record<string, unknown>): Promise<str
     const now = new Date().toISOString();
     const { data: order, error } = await admin.from("orders").insert({
         business_id: ctx.businessId, customer_id: customerId,
-        customer_info: { name, phone, address, governorate: gov, source: "ai-sales" },
+        customer_info: info,
         status: needsDeposit ? "Waiting" : "Pending", channel: "WhatsApp", tags: ["ai-sales", ...(needsDeposit ? ["needs-deposit"] : [])],
         ...(needsDeposit ? { last_attempt_note: `الـ AI عمل الأوردر من الشات وطلب ديبوزت (العميل ليه ${h.returned} مرتجع و${h.delivered} مستلم). استنى صورة التحويل.` } : { confirmed_by: "ai-sales", confirmed_at: now }),
         discount: 0, subtotal, shipping_cost: fee, actual_shipping_cost: rate, total_amount: subtotal + fee, total_cost: totalCost,
@@ -224,7 +232,12 @@ async function createOrder(ctx: Ctx, args: Record<string, unknown>): Promise<str
     });
     ctx.orderId = order.id;
     ctx.actions.push(`أوردر ${order.id.slice(0, 8)} ${subtotal + fee}ج`);
-    return JSON.stringify({ ok: true, order: order.id.slice(0, 8), total: subtotal + fee, status: needsDeposit ? "محتاج ديبوزت قبل الشحن" : "اتأكد" });
+    if (need) await onlyDeposit(ctx.businessId, order.id, ctx.phone, need);
+    return JSON.stringify({
+        ok: true, order: order.id.slice(0, 8), total: subtotal + fee,
+        status: need ? `مستني ديبوزت ${need.amount} جنيه: السيستم بعت للعميل المبلغ وأرقام التحويل. قوليله بس يبعت صورة التحويل هنا، وماتكرريش الأرقام`
+            : needsDeposit ? `محتاج ديبوزت قبل الشحن: اطلبي ${wa.deposit_amount} جنيه على انستا باي ${wa.deposit_instapay} أو محفظة ${wa.deposit_wallet} وصورة التحويل` : "اتأكد",
+    });
 }
 
 async function converse(ctx: Ctx, messages: ChatMessage[]) {
@@ -362,9 +375,8 @@ export async function answerChat(businessId: string, phone: string, messageId: s
 }
 
 async function fullPrompt(businessId: string, biz: { name?: string | null; theme_config?: unknown } | null, s: SalesSettings, products: Product[], orders: string) {
-    const w = whatsappSettingsOf(biz?.theme_config as never);
     const today = new Date().toLocaleDateString("ar-EG", { weekday: "long", day: "numeric", month: "long", timeZone: "Africa/Cairo" });
-    return `${systemPrompt(biz?.name || "زُهى", s, products, biz?.theme_config, { amount: w.deposit_amount, instapay: w.deposit_instapay, wallet: w.deposit_wallet }, s.can_create_orders, await noInspectionLine(businessId))}\n\n${orders}\nالنهارده: ${today}.`;
+    return `${systemPrompt(biz?.name || "زُهى", s, products, biz?.theme_config, s.can_create_orders, await noInspectionLine(businessId))}\n\n${orders}\nالنهارده: ${today}.`;
 }
 
 /**

@@ -1,4 +1,5 @@
 import { activeLast } from "@/lib/products";
+import { isSameOrder, storeOrderId } from '@/lib/store-order-id';
 import { processOutbox } from '@/lib/whatsapp/outbox';
 import { normalizeEgyptianPhone } from '@/lib/leads/bot-score';
 import { CUSTOMER_SHIPPING, governorateFromAddress } from '@/lib/egypt-places';
@@ -292,15 +293,20 @@ export async function POST(req: Request) {
 
         // Check if order already exists
         console.log(`[Shopify Webhook Debug] Checking if order ${shopifyOrderId} already exists...`);
-        const { data: existingOrder, error: existingError } = await supabase
+        // limit(1), not maybeSingle: with two copies saved, maybeSingle is an
+        // error, which read as "not found", so each of Shopify's retries added
+        // another copy (order #1175 was saved 9 times on 24 Dec 2026).
+        const { data: existingOrders, error: existingError } = await supabase
             .from('orders')
             .select('id')
+            .eq('business_id', businessId)
             .eq('shopify_id', shopifyOrderId)
-            .maybeSingle();
+            .order('created_at')
+            .limit(1);
+        // No answer is not "no order": a 500, and Shopify sends it again.
+        if (existingError) throw new Error(`existing order check: ${existingError.message}`);
 
-        if (existingError) console.error(`[Shopify Webhook Debug] Error checking existing order: ${existingError.message}`);
-
-        let orderId = existingOrder?.id;
+        let orderId = existingOrders?.[0]?.id;
         let isNewOrder = false;
 
         if (!orderId) {
@@ -309,6 +315,7 @@ export async function POST(req: Request) {
             const { data: newOrder, error: insertError } = await supabase
                 .from('orders')
                 .insert({
+                    id: storeOrderId('shopify', businessId, shopifyOrderId),
                     business_id: businessId,
                     customer_id: customerId,
                     shopify_id: shopifyOrderId,
@@ -337,6 +344,10 @@ export async function POST(req: Request) {
                 .select('id')
                 .single();
 
+            if (isSameOrder(insertError)) {
+                // The same order from another webhook, saved a moment ago: that one adds its items and message.
+                return NextResponse.json({ success: true, message: 'Order already processed' }, { status: 200 });
+            }
             if (insertError) {
                 console.error('[Shopify Webhook Debug] Order Insert Error:', insertError);
                 throw insertError;

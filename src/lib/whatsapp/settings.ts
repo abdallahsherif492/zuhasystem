@@ -18,8 +18,24 @@ export interface WhatsAppSettings {
     deposit_amount: number;
     deposit_instapay: string;
     deposit_wallet: string;
-    /** An address with fewer words than this is asked to be completed. */
+    /** An address with fewer words than this is asked to be completed (only where «راجع العنوان» is off). */
     min_address_words: number;
+    /**
+     * «راجع العنوان»: read by rules, no AI (lib/orders/address.ts), before the first message goes out. One that is
+     * not good enough to deliver to is asked for in that message. The area and a way to the door (a building with its
+     * floor and apartment, or a landmark) are always needed; these say what else is.
+     */
+    address_check: { enabled: boolean; street: boolean; floor: boolean; apartment: boolean };
+    /** «التأكيد على 3 مراحل» (lib/whatsapp/confirm-flow.ts): the order, then the address and number, then the delivery time. */
+    confirm_steps: { enabled: boolean; times: string[]; nudge_hours: number };
+    /** «الأوردرات المكررة» (lib/whatsapp/twins.ts): a customer with two orders is asked to merge, cancel one or both, before anything else. */
+    duplicates: { enabled: boolean };
+    /**
+     * «لازم ديبوزت بقيمة الشحن» before confirming: customers EasyOrders rates low, or with an order that came back, is
+     * coming back, or has been on the road for `road_days` or more (0: not asked). Worked out in the database
+     * (deposit_need, 20261229), which also stops anyone confirming such an order before the deposit is on it.
+     */
+    deposit_rule: DepositRule;
     /** Sent on their own, per event (whatsapp_outbox, 20261125). */
     events: Record<OrderEvent, boolean>;
     /** «الأتمتة»: rules (lib/whatsapp/flow-types.ts). */
@@ -76,6 +92,17 @@ export const ORDER_EVENTS: { key: OrderEvent; label: string; template: string }[
     { key: "delivered", label: "الأوردر اتسلم", template: "order_delivered" },
 ];
 
+/**
+ * When the customer would like it delivered: the answers offered at the last step. Up to 3 are buttons (20
+ * characters each), more are a list (24). These two halves are how the couriers' day really splits (10,126 Telegraf
+ * deliveries: 39% between 10 and 3, 44% between 3 and 9); customers' own notes mostly ask for «بعد الساعة 3/4/5».
+ */
+export const DELIVERY_TIMES = ["من 10 الصبح لـ 3", "من 3 العصر لـ 9", "أي وقت مناسب"];
+
+export interface DepositRule { enabled: boolean; low_rate: boolean; returned: boolean; returning: boolean; road_days: number; window_hours: number }
+/** What deposit_need answers for an order that needs one. */
+export interface DepositNeed { reason: "low_rate" | "returned" | "returning" | "on_road"; amount: number; ref: string | null; days: number | null }
+
 export interface OrderRule { match: "all" | "any"; conditions: FlowCondition[] }
 
 export const WHATSAPP_DEFAULTS: WhatsAppSettings = {
@@ -89,6 +116,10 @@ export const WHATSAPP_DEFAULTS: WhatsAppSettings = {
     deposit_instapay: "01011690491",
     deposit_wallet: "01100354568",
     min_address_words: 4,
+    address_check: { enabled: false, street: true, floor: true, apartment: true },
+    confirm_steps: { enabled: false, times: DELIVERY_TIMES, nudge_hours: 3 },
+    duplicates: { enabled: false },
+    deposit_rule: { enabled: false, low_rate: true, returned: true, returning: true, road_days: 5, window_hours: 24 },
     events: { new_order: true, confirmed: true, shipped: true, hold: true, returning: true, delivered: true },
     flows: [],
     upsell: { enabled: true, discount_percent: 10, count: 6, cheap_max: 150, offer_hours: 2 },
@@ -107,13 +138,30 @@ export function whatsappSettingsOf(themeConfig: { whatsapp?: Partial<WhatsAppSet
         workload_alerts: { ...WHATSAPP_DEFAULTS.workload_alerts, ...(saved.workload_alerts || {}) },
         supplier_feed: { enabled: !!saved.supplier_feed?.enabled, members: Array.isArray(saved.supplier_feed?.members) ? saved.supplier_feed!.members : [] },
         prepay: { ...WHATSAPP_DEFAULTS.prepay, ...(saved.prepay || {}) },
+        address_check: { ...WHATSAPP_DEFAULTS.address_check, ...(saved.address_check || {}) },
+        confirm_steps: { ...WHATSAPP_DEFAULTS.confirm_steps, ...(saved.confirm_steps || {}), times: deliveryTimes(saved.confirm_steps?.times) },
+        duplicates: { ...WHATSAPP_DEFAULTS.duplicates, ...(saved.duplicates || {}) },
+        deposit_rule: { ...WHATSAPP_DEFAULTS.deposit_rule, ...(saved.deposit_rule || {}) },
         auto_confirm_rule: { ...WHATSAPP_DEFAULTS.auto_confirm_rule, ...(saved.auto_confirm_rule || {}) },
         auto_cancel_rule: { ...WHATSAPP_DEFAULTS.auto_cancel_rule, ...(saved.auto_cancel_rule || {}) } };
 }
 
-/** The confirmation templates: the current one (with «إلغاء الطلب») first. */
-export const CONFIRM_TEMPLATES = ["order_confirm_v4", "order_confirm_v3", "order_confirm_v2", "order_confirm", "order_confirm_photo", "order_confirmation"];
-export const CONFIRM_TEMPLATE = CONFIRM_TEMPLATES[0];
+/** The times as they can be sent: short enough for WhatsApp, none twice, 10 at most; none left: the usual ones. */
+export function deliveryTimes(list: unknown): string[] {
+    const clean = [...new Set((Array.isArray(list) ? list : []).map(t => String(t || "").replace(/\s+/g, " ").trim()).filter(Boolean))].slice(0, 10);
+    const max = clean.length <= 3 ? 20 : 24;
+    const fit = clean.map(t => t.slice(0, max).trim());
+    return fit.length >= 2 ? [...new Set(fit)] : DELIVERY_TIMES;
+}
+
+/** The first message when the order goes through the steps, and when its address is not good enough. */
+export const STEPS_TEMPLATE = "order_confirm_v5";
+export const ADDRESS_TEMPLATE = "order_confirm_address";
+/** …and when the customer has another order: one still with us, or one already out. */
+export const TWIN_TEMPLATE = "order_duplicate";
+export const TWIN_OUT_TEMPLATE = "order_duplicate_shipped";
+/** The confirmation templates: every first message a new order may have got. */
+export const CONFIRM_TEMPLATES = [STEPS_TEMPLATE, ADDRESS_TEMPLATE, TWIN_TEMPLATE, TWIN_OUT_TEMPLATE, "order_confirm_v4", "order_confirm_v3", "order_confirm_v2", "order_confirm", "order_confirm_photo", "order_confirmation"];
 
 /** Why a customer cancels, offered as a list after «إلغاء الطلب». Titles: 24 characters at most. */
 export const CANCEL_CHOICES: { id: string; reason: string; title: string }[] = [

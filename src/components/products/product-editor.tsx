@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Archive, ArchiveRestore, ArrowRight, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeftRight, ArrowRight, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { cn } from "@/lib/utils";
@@ -18,7 +18,7 @@ import {
     AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { egp, isMissingRpc, margin, productError, suggestSku, type ProductRow } from "@/lib/products";
+import { COST_WARNING, costWarning, egp, isMissingRpc, margin, productError, suggestSku, type ProductRow } from "@/lib/products";
 
 interface Draft {
     key: string;
@@ -125,9 +125,14 @@ export function ProductEditor({ productId }: { productId?: string }) {
 
     const zeroCost = variants.some(v => num(v.cost_price) === 0);
 
-    const save = async () => {
+    // A cost that is not under the price is asked about before saving (P90 sat with the two swapped for ten days).
+    const badCosts = variants.filter(v => costWarning(num(v.sale_price), num(v.cost_price)));
+    const [askCost, setAskCost] = useState(false);
+
+    const save = async (costChecked = false) => {
         setTried(true);
         if (!businessId || problems.length) { toast.error(problems[0] || "فيه بيانات ناقصة."); return; }
+        if (badCosts.length && !costChecked) { setAskCost(true); return; }
         setSaving(true);
         const payload = {
             id: productId || null,
@@ -303,10 +308,33 @@ export function ProductEditor({ productId }: { productId?: string }) {
                 </section>
             )}
 
+            <AlertDialog open={askCost} onOpenChange={setAskCost}>
+                <AlertDialogContent dir="rtl">
+                    <AlertDialogHeader className="text-start">
+                        <AlertDialogTitle>راجع السعر والتكلفة</AlertDialogTitle>
+                        <AlertDialogDescription asChild>
+                            <div className="space-y-2">
+                                {badCosts.map(v => (
+                                    <p key={v.key}>
+                                        {hasOptions && <span className="font-medium text-foreground">{v.title}: </span>}
+                                        بيع {egp(num(v.sale_price))} وتكلفة {egp(num(v.cost_price))}. {COST_WARNING[costWarning(num(v.sale_price), num(v.cost_price))!]}
+                                    </p>
+                                ))}
+                                <p>كل أوردر جديد هياخد التكلفة دي، وربحه هيتحسب بيها.</p>
+                            </div>
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel>ارجع أصلّح</AlertDialogCancel>
+                        <AlertDialogAction onClick={() => save(true)}>الأرقام صح، احفظ</AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+
             <div className="fixed inset-x-0 bottom-0 z-20 border-t bg-background/95 backdrop-blur md:sticky md:-mx-4 md:px-4">
                 <div className="mx-auto flex max-w-4xl items-center justify-end gap-2 px-4 py-3 md:px-0">
                     <Button asChild variant="outline"><Link href="/products">إلغاء</Link></Button>
-                    <Button onClick={save} disabled={saving} className="min-w-28">
+                    <Button onClick={() => save()} disabled={saving} className="min-w-28">
                         {saving && <Loader2 className="me-2 h-4 w-4 animate-spin" />}{isNew ? "ضيف المنتج" : "احفظ"}
                     </Button>
                 </div>
@@ -320,6 +348,7 @@ function VariantCard({ v, index, hasOptions, productName, tried, onChange, onRem
     onChange: (p: Partial<Draft>) => void; onRemove?: () => void;
 }) {
     const m = margin(num(v.sale_price), num(v.cost_price));
+    const warn = costWarning(num(v.sale_price), num(v.cost_price));
     return (
         <div className={cn("space-y-3 rounded-xl border p-4", hasOptions && "bg-muted/20")}>
             {hasOptions && (
@@ -357,6 +386,16 @@ function VariantCard({ v, index, hasOptions, productName, tried, onChange, onRem
                     </div>
                 </div>
             </div>
+            {warn && (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                    <span>{COST_WARNING[warn]}</span>
+                    {warn === "swapped" && (
+                        <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => onChange({ sale_price: v.cost_price, cost_price: v.sale_price })}>
+                            <ArrowLeftRight className="h-4 w-4" />بدّلهم
+                        </Button>
+                    )}
+                </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
                 <span className={cn("text-xs", m === null ? "text-muted-foreground" : m < 0 ? "text-destructive" : m < 20 ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400")}>
                     {m === null ? "اكتب السعر عشان يظهر الهامش" : `ربح القطعة ${egp(num(v.sale_price) - num(v.cost_price))} (${m}%)`}

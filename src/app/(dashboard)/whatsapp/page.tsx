@@ -21,9 +21,11 @@ import { depositDue } from "@/lib/accounting/order-deposits";
 import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
 import { OrderEditDialog } from "@/components/whatsapp/order-edit-dialog";
 import { PrepayReviews } from "@/components/whatsapp/prepay-reviews";
+import { DepositGate, type GatedOrder } from "@/components/orders/deposit-gate";
+import { mayWaive, refusedForDeposit } from "@/lib/orders/deposit-gate";
 import { MyMessageCount } from "@/components/whatsapp/my-message-count";
 import { RequestForm, type ChatMedia } from "@/components/requests/request-form";
-import { DELIVERED_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
+import { RETURNABLE_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
 import { isOwnerRole } from "@/lib/whatsapp/roles";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -394,7 +396,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
     owner: boolean; blocked: boolean; onBlocked: (b: boolean) => void; onDeleted: () => void;
     others: string[]; onBack: () => void; onSent: (m: WaMessage) => void; onSettled: (tempId: string, real: WaMessage | null) => void;
 }) {
-    const { currentUser } = useBusiness();
+    const { currentUser, userRole } = useBusiness();
     const [orders, setOrders] = useState<OrderLite[] | null>(null);
     const [text, setText] = useState("");
     const [sending, setSending] = useState(false);
@@ -648,6 +650,8 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
     // A deposit on the order: the treasury it went into is asked first, as on
     // «New from stores», and recorded with the confirmation.
     const [depositFor, setDepositFor] = useState<OrderLite | null>(null);
+    // «محتاج ديبوزت قبل ما يتأكد» (Settings → WhatsApp).
+    const [gated, setGated] = useState<GatedOrder | null>(null);
     const [depositAccount, setDepositAccount] = useState("");
     const [depositSaving, setDepositSaving] = useState(false);
     const [accounts, setAccounts] = useState<{ id: string; name: string }[]>([]);
@@ -674,7 +678,12 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
         const { data, error } = await supabase.from("orders")
             .update({ status: "Pending", ...(o.closed_by ? {} : { closed_by: me }) })
             .eq("business_id", businessId).eq("id", o.id).ilike("status", "waiting").select("id");
-        if (error) { toast.error("ما اتأكدش، جرّب تاني."); return; }
+        if (error) {
+            const need = refusedForDeposit(error);
+            if (need) setGated({ id: o.id, name: o.customer_info?.name, phone: o.customer_info?.phone, need, paid: paidTotal });
+            else toast.error("ما اتأكدش، جرّب تاني.");
+            return;
+        }
         if (!data?.length) { toast.info(paid > 0 ? "الأوردر اتنقل قبل كده من زميلك، والعربون ماتسجلش تاني." : "الأوردر اتنقل قبل كده من زميلك."); loadOrders(); return; }
         if (paid > 0 && depositTo) {
             const who = (fresh?.customer_info as { name?: string } | null)?.name || o.customer_info?.name;
@@ -773,6 +782,9 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                 </AlertDialogContent>
             </AlertDialog>
 
+            <DepositGate businessId={businessId} order={gated} canWaive={mayWaive(userRole)} onClose={() => setGated(null)}
+                onReady={() => { const o = orders?.find(x => x.id === gated?.id); setGated(null); if (o) void confirmOrder(o); }} />
+
             <AlertDialog open={!!depositFor} onOpenChange={o => { if (!o && !depositSaving) { setDepositFor(null); setDepositAccount(""); } }}>
                 <AlertDialogContent dir="rtl">
                     <AlertDialogHeader className="text-start">
@@ -838,7 +850,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                                     <div className="mt-1 flex flex-wrap gap-1.5">
                                         <button type="button" onClick={() => setEditing(o.id)} className="rounded-md border px-2.5 py-1 text-xs font-semibold hover:bg-muted">عدّل الأوردر</button>
                                         {SHIPPED_STATUSES.has(String(o.status || "").toLowerCase()) && (
-                                            <button type="button" onClick={() => setRequestFor(o.id)} className="rounded-md border px-2.5 py-1 text-xs font-semibold hover:bg-muted">{DELIVERED_STATUSES.has(String(o.status || "").toLowerCase()) ? "استرجاع / استبدال / تعويض" : "طلب تعويض"}</button>
+                                            <button type="button" onClick={() => setRequestFor(o.id)} className="rounded-md border px-2.5 py-1 text-xs font-semibold hover:bg-muted">{RETURNABLE_STATUSES.has(String(o.status || "").toLowerCase()) ? "استرجاع / استبدال / تعويض" : "طلب تعويض"}</button>
                                         )}
                                     </div>
                                     {waiting && (

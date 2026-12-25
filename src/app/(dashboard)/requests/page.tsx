@@ -19,7 +19,7 @@ import {
 } from "@/lib/requests/shared";
 import { MediaStrip } from "@/components/requests/media-strip";
 import { RequestThread } from "@/components/requests/request-thread";
-import { AcceptDialog, ChangeKindDialog, ReceiveDialog, RefundDialog, RejectDialog, otherKinds, retryCourier } from "@/components/requests/request-actions";
+import { AcceptDialog, ChangeKindDialog, ReceiveDialog, RefundDialog, RejectDialog, retryCourier } from "@/components/requests/request-actions";
 
 type Filter = "open" | "accepted" | "done" | "rejected" | "all";
 const FILTERS: { key: Filter; label: string }[] = [
@@ -341,7 +341,7 @@ function RequestDetail({ businessId, id, me, owner, owners, onBack, onChanged, o
                 <div className="flex flex-wrap gap-2">
                     <Button onClick={() => setDialog("accept")}>{r.kind === "compensation" ? "شركة الشحن وافقت" : "اقبل الطلب"}</Button>
                     <Button variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/10" onClick={() => setDialog("reject")}>{r.kind === "compensation" ? "شركة الشحن رفضت" : "ارفض"}</Button>
-                    {otherKinds(r, original?.status).length > 0 && <Button variant="outline" onClick={() => setDialog("kind")}><ArrowLeftRight className="me-1.5 h-4 w-4" />غيّر نوع الطلب</Button>}
+                    <Button variant="outline" onClick={() => setDialog("kind")}><ArrowLeftRight className="me-1.5 h-4 w-4" />غيّر نوع الطلب</Button>
                 </div>
             )}
             {r.status === "open" && !owner && <p className="text-sm text-muted-foreground">{r.kind === "compensation" ? "ارفع الطلب لشركة الشحن بالصور، واكتب ردهم في المحادثة تحت. الأونر بيسجّل المبلغ اللي وافقوا عليه." : "مستني رد الأونر. لو عندك تفاصيل زيادة اكتبها في المحادثة تحت."}</p>}

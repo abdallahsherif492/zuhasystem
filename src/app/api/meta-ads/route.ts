@@ -35,6 +35,8 @@ export async function POST(request: Request) {
         token, connected_by: who.email, connected_at: new Date().toISOString(),
     });
     if (error) return NextResponse.json({ error: /meta_ad_accounts|schema cache/i.test(error.message) ? "شغّل supabase/migrations/20261204_meta_ads_engine.sql الأول." : error.message }, { status: 500 });
+    // What stopped the ads' daily run may have been the old token.
+    await admin.from("ads_autopilot").update({ held: null }).eq("business_id", businessId);
     return NextResponse.json({ ok: true, account_name: acc.name, currency: acc.currency });
 }
 

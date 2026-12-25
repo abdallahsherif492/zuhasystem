@@ -392,7 +392,7 @@ const handledAt = (o: StoreOrder) => {
 const lower = (s: string | null | undefined) => (s || "").toLowerCase();
 
 const last10 = (p: string | null | undefined) => (p || "").replace(/\D/g, "").slice(-10);
-const ASK_TEMPLATES = new Set(["order_confirm_v2", "order_confirm", "order_confirm_photo", "order_confirmation", "confirmation_reminder", "confirmation_reminder_v2"]);
+const ASK_TEMPLATES = new Set(["order_confirm_v5", "order_confirm_address", "order_duplicate", "order_duplicate_shipped", "order_confirm_v4", "order_confirm_v3", "order_confirm_v2", "order_confirm", "order_confirm_photo", "order_confirmation", "confirmation_reminder", "confirmation_reminder_v2"]);
 const isAsk = (m: WaMsg) => m.direction === "out" && !!m.order_id && (ASK_TEMPLATES.has(m.template_name || "") || m.event === "confirm" || m.event === "reminder");
 const noWhatsApp = (m: WaMsg) => m.status === "failed" && JSON.stringify(m.error || "").includes("131026");
 

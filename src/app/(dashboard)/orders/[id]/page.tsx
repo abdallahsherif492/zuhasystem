@@ -20,7 +20,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Loader2, ArrowLeft, Printer, Save, Edit, PlusCircle, Trash2, Check, ChevronsUpDown, Search, RotateCcw } from "lucide-react";
 import { RequestForm } from "@/components/requests/request-form";
-import { DELIVERED_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
+import { DepositGate, type GatedOrder } from "@/components/orders/deposit-gate";
+import { mayWaive, refusedForDeposit } from "@/lib/orders/deposit-gate";
+import { RETURNABLE_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
 import {
     Table,
     TableBody,
@@ -77,8 +79,10 @@ import { logBusinessAction, ActionDiff } from "@/lib/logs/actions-logger";
 import { orderLogName } from "@/lib/logs/order-log-name";
 
 export default function OrderDetailsPage() {
-    const { activeBusiness, currentUser } = useBusiness();
+    const { activeBusiness, currentUser, userRole } = useBusiness();
     const [requestOpen, setRequestOpen] = useState(false);
+    // «محتاج ديبوزت قبل ما يتأكد» (Settings → WhatsApp): the database refused the new status without it.
+    const [gated, setGated] = useState<GatedOrder | null>(null);
 
     const params = useParams();
     const router = useRouter();
@@ -527,7 +531,9 @@ export default function OrderDetailsPage() {
             fetchOrderDetails();
         } catch (error: any) {
             console.error("Error updating order:", error);
-            toast.error(error.message || "Failed to update order");
+            const need = refusedForDeposit(error);
+            if (need) setGated({ id: orderId, name: editForm.customerName, phone: editForm.customerPhone, need, paid: Number(order?.paid_amount) || 0 });
+            else toast.error(error.message || "Failed to update order");
         } finally {
             setSaving(false);
         }
@@ -549,6 +555,15 @@ export default function OrderDetailsPage() {
     return (
         <div className="space-y-6 max-w-5xl mx-auto">
             {activeBusiness && <RequestForm businessId={activeBusiness.id} orderId={order.id} open={requestOpen} onOpenChange={setRequestOpen} />}
+            {activeBusiness && (
+                <DepositGate businessId={activeBusiness.id} order={gated} canWaive={mayWaive(userRole)} onClose={() => setGated(null)}
+                    onReady={paid => {
+                        setGated(null);
+                        setOrder((o: any) => (o ? { ...o, paid_amount: paid } : o));
+                        setEditForm(f => ({ ...f, paidAmount: paid, paymentStatus: paid > 0 ? (paid + 1 >= calculateCurrentTotal() ? "Paid" : "Partially Paid") : f.paymentStatus }));
+                        toast.success("تمام، الأوردر جاهز يتأكد: دوس Save Changes تاني.");
+                    }} />
+            )}
             {/* Header */}
             <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
@@ -573,7 +588,7 @@ export default function OrderDetailsPage() {
                         <>
                             {SHIPPED_STATUSES.has(String(order.status || "").toLowerCase()) && (
                                 <Button variant="outline" onClick={() => setRequestOpen(true)}>
-                                    <RotateCcw className="mr-2 h-4 w-4" /> {DELIVERED_STATUSES.has(String(order.status || "").toLowerCase()) ? "استرجاع / استبدال / تعويض" : "طلب تعويض"}
+                                    <RotateCcw className="mr-2 h-4 w-4" /> {RETURNABLE_STATUSES.has(String(order.status || "").toLowerCase()) ? "استرجاع / استبدال / تعويض" : "طلب تعويض"}
                                 </Button>
                             )}
                             <Button variant="outline" onClick={() => window.open(`/orders/${order.id}/invoice`, '_blank')}>

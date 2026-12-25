@@ -11,8 +11,9 @@
  *    can be sent again.
  *  - One bad shipment and nothing of the request is created, `allMustValid` or
  *    not: the bad ones are set aside and the rest sent again.
- *  - It has no service for fetching a return from a customer, and no way to ask
- *    for a shipment's status.
+ *  - It has no service for fetching a return from a customer.
+ *  - Statuses can be asked for, though our document leaves it out: see
+ *    kangarooStatuses, and /swagger on the same address for every call.
  */
 import type { CourierSent, CourierShipment } from "./courier-senders";
 import { KANGAROO_CITIES } from "./kangaroo-cities";
@@ -142,6 +143,31 @@ export async function sendToKangaroo(login: Login, config: KangarooConfig, shipm
 export async function cancelAtKangaroo(login: Login, waybill: string): Promise<{ ok: boolean; message?: string }> {
     const out = await call("CancelShipment", login, { awb: waybill, notes: "إلغاء من السيستم" }) as { IsCanceled?: boolean; ErrorMessage?: string; message?: string };
     return out?.IsCanceled === true ? { ok: true } : { ok: false, message: out?.ErrorMessage || out?.message || "كانجارو ماقبلتش الإلغاء" };
+}
+
+// ---------------------------------------------------------------------------
+// Statuses
+// ---------------------------------------------------------------------------
+
+export interface KangarooShipment {
+    AWB: string; StatusID: number; StatusNameE: string | null; ReasonNameE: string | null; ReasonNameA: string | null;
+    TotalAttempts: number | null; RunnerName: string | null; COD: number; CollectedValue: number | null;
+}
+
+/** Where these waybills are now (courier-pull.ts makes sense of it). Ones Kangaroo does not know are left out. */
+export async function kangarooStatuses(login: Login, waybills: string[]): Promise<KangarooShipment[]> {
+    const out: KangarooShipment[] = [];
+    const day = (offset: number) => `${new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)}T00:00:00`;
+    for (let i = 0; i < waybills.length; i += 100) {
+        const part = waybills.slice(i, i + 100);
+        const r = await call("GetShipmentsPage2", login, {
+            fromDate: day(-120), toDate: day(2), pageParam: { pageSize: 100, pageNumber: 1 }, serial: 0, awBs: part.join(","), reFs: "",
+            consigneeName: "", phone: "", pickupNo: 0, language: "", accountID: 0, userID: 0, mainStatusID: 0, subAccountID: 0,
+        }) as { shipments?: KangarooShipment[] };
+        if (!Array.isArray(r?.shipments)) throw new Error("كانجارو مارجعتش حالات الشحنات.");
+        out.push(...r.shipments);
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------

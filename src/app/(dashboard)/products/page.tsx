@@ -8,9 +8,9 @@ import { useBusiness } from "@/contexts/BusinessContext";
 import { cn, normalizeSearchText } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { egp, margin, type ProductRow } from "@/lib/products";
+import { costWarning, egp, margin, type ProductRow } from "@/lib/products";
 
-type Filter = "all" | "low" | "out" | "nocost" | "archived";
+type Filter = "all" | "low" | "out" | "nocost" | "badcost" | "archived";
 type Sort = "new" | "name" | "stock" | "margin";
 
 const LOW = 5;
@@ -49,6 +49,7 @@ export default function ProductsPage() {
                 out: vs.some(v => (Number(v.stock_qty) || 0) <= 0),
                 low: vs.some(v => (Number(v.stock_qty) || 0) > 0 && (Number(v.stock_qty) || 0) <= LOW),
                 noCost: vs.some(v => !(Number(v.cost_price) > 0)),
+                badCost: vs.some(v => costWarning(Number(v.sale_price) || 0, Number(v.cost_price) || 0)),
             };
         });
         const live = rows.filter(r => r.p.archived !== true);
@@ -57,11 +58,12 @@ export default function ProductsPage() {
             low: live.filter(r => r.low).length,
             out: live.filter(r => r.out).length,
             nocost: live.filter(r => r.noCost).length,
+            badcost: live.filter(r => r.badCost).length,
             archived: rows.length - live.length,
         };
         const needle = normalizeSearchText(q);
         let list = (filter === "archived" ? rows.filter(r => r.p.archived === true) : live).filter(r =>
-            filter === "low" ? r.low : filter === "out" ? r.out : filter === "nocost" ? r.noCost : true);
+            filter === "low" ? r.low : filter === "out" ? r.out : filter === "nocost" ? r.noCost : filter === "badcost" ? r.badCost : true);
         if (needle) list = list.filter(r => normalizeSearchText(`${r.p.name} ${r.p.description || ""} ${r.vs.map(v => `${v.title} ${v.sku || ""}`).join(" ")}`).includes(needle));
         list = [...list].sort((a, b) =>
             sort === "name" ? a.p.name.localeCompare(b.p.name, "ar")
@@ -77,6 +79,8 @@ export default function ProductsPage() {
         { key: "low", label: `قرب يخلص (${LOW} أو أقل)`, tone: "text-amber-700 dark:text-amber-400" },
         { key: "out", label: "خلص", tone: "text-rose-700 dark:text-rose-400" },
         { key: "nocost", label: "من غير تكلفة", tone: "text-amber-700 dark:text-amber-400" },
+        // Only there when a product needs it.
+        ...(!loading && (view.counts.badcost > 0 || filter === "badcost") ? [{ key: "badcost" as const, label: "التكلفة أعلى من السعر أو زيه", tone: "text-rose-700 dark:text-rose-400" }] : []),
         { key: "archived", label: "مؤرشف" },
     ];
 
@@ -136,6 +140,7 @@ export default function ProductsPage() {
                                             <span className="font-medium">{r.p.name}</span>
                                             {r.p.archived && <span className="rounded bg-muted px-1.5 text-[11px] text-muted-foreground">مؤرشف</span>}
                                             {r.noCost && <span className="rounded bg-amber-50 px-1.5 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">من غير تكلفة</span>}
+                                            {r.badCost && <span className="rounded bg-rose-50 px-1.5 text-[11px] text-rose-800 dark:bg-rose-950/50 dark:text-rose-300">راجع التكلفة</span>}
                                         </div>
                                         <div className="mt-1 flex flex-wrap gap-1">
                                             {r.vs.slice(0, 6).map(v => (

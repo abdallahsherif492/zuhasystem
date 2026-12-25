@@ -75,6 +75,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
     const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
     const [fromChat, setFromChat] = useState<Set<string>>(new Set());
     const [wallet, setWallet] = useState("");
+    const [received, setReceived] = useState(false);
     const [busy, setBusy] = useState<string | null>(null);
     const fileInput = useRef<HTMLInputElement>(null);
 
@@ -84,7 +85,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
         (async () => {
             setLoading(true);
             setOrder(null); setOpenRequest(null); setKind(null); setPicked(new Map()); setReplacement([]);
-            setDetails(""); setFiles([]); setFromChat(new Set()); setWallet("");
+            setDetails(""); setFiles([]); setFromChat(new Set()); setWallet(""); setReceived(false);
             const [o, r] = await Promise.all([
                 supabase.from("orders")
                     .select("id, status, status_changed_at, created_at, subtotal, discount, total_amount, customer_info, order_items(id, quantity, price_at_sale, cost_at_sale, variant_id, unmapped_name, variants(title, cost_price, products(name, image_url, description)))")
@@ -93,7 +94,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
             ]);
             if (gone) return;
             setOrder((o.data as unknown as OrderRow) || null);
-            // Not delivered: a compensation is the only request it can take.
+            // Coming back or not handed over: a compensation is the only request it can take.
             if (o.data) { const g = eligibility(o.data as unknown as OrderRow); if (g.kinds.length === 1) setKind(g.kinds[0]); }
             setOpenRequest(r.data?.id || null);
             setLoading(false);
@@ -113,6 +114,8 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
     })), [lines, picked]);
     const itemsValue = valueOf(items);
     const gate = order ? eligibility(order) : null;
+    /** Still «Shipped» here: a return or an exchange needs someone to say she has the parcel. */
+    const mustSay = !!gate?.unsure && !!kind && kind !== "compensation";
 
     const toggle = (id: string, max: number) => setPicked(prev => {
         const next = new Map(prev);
@@ -137,6 +140,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
         const short = replacement.find(x => x.qty > (x.stock ?? Infinity));
         if (short) { toast.error(`مفيش مخزون كفاية من ${short.name}.`); return; }
         if (details.trim().length < 5) { toast.error("اكتب تفاصيل الطلب."); return; }
+        if (mustSay && !received) { toast.error("علّم إن العميلة استلمت الأوردر، لأنه لسه Shipped عندنا."); return; }
         if (kind === "compensation" && !files.length && !fromChat.size) { toast.error("ضيف صور المنتج والكرتونة والبوليصة."); return; }
         const id = crypto.randomUUID();
         try {
@@ -177,7 +181,7 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
         <Dialog open={open} onOpenChange={o => { if (!busy) onOpenChange(o); }}>
             <DialogContent dir="rtl" className="max-h-[92dvh] max-w-2xl overflow-y-auto">
                 <DialogHeader className="pr-8 text-start">
-                    <DialogTitle>{gate?.delivered === false ? "طلب تعويض من شركة الشحن" : "طلب استرجاع أو استبدال أو تعويض"}</DialogTitle>
+                    <DialogTitle>{gate?.kinds.length === 1 ? "طلب تعويض من شركة الشحن" : "طلب استرجاع أو استبدال أو تعويض"}</DialogTitle>
                     <DialogDescription>
                         {order ? <>أوردر <bdi className="font-mono font-semibold">#{(order.ref_code || order.id.slice(0, 8)).toUpperCase()}</bdi> · {ci.name || "بدون اسم"} · <bdi dir="ltr">{ci.phone}</bdi></> : "…"}
                     </DialogDescription>
@@ -213,6 +217,13 @@ export function RequestForm({ businessId, orderId, open, onOpenChange, chatMedia
                                 ))}
                             </div>
                         </fieldset>
+
+                        {mustSay && (
+                            <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-800 dark:bg-amber-950/40">
+                                <Checkbox checked={received} onCheckedChange={v => setReceived(v === true)} className="mt-0.5" />
+                                <span><b>العميلة استلمت الأوردر فعلاً.</b> هو لسه Shipped عندنا لأن شركة الشحن ماقفلتش حسابه.</span>
+                            </label>
+                        )}
 
                         {kind && (
                             <>

@@ -204,7 +204,7 @@ export function TemplatesManager({ businessId, manager, meta, setMeta, settings,
                                 <div className="space-y-1">
                                     <p className="text-xs font-semibold text-muted-foreground">حط من الأوردر:</p>
                                     <div className="flex flex-wrap gap-1.5">
-                                        {FIELDS.map(f => (
+                                        {FIELDS.filter(f => !f.twins || BUILTIN_PARAMS[draft.name]?.includes(f.key)).map(f => (
                                             <button key={f.key} type="button" onClick={() => insertField(f.label)} className="rounded-full border px-2.5 py-0.5 text-xs hover:bg-muted">
                                                 + {f.label.replace(/_/g, " ")}
                                             </button>

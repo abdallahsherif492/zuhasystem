@@ -22,7 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import {
     Loader2, Check, AlertTriangle, Search, PackageSearch, Repeat, PhoneCall, HandCoins, ShoppingBasket,
-    Undo2, Link2Off, MessageSquareText, X,
+    Undo2, Link2Off, MessageSquareText, X, ListChecks,
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
@@ -40,6 +40,9 @@ import { fetchDeliveryRatesAction } from "./delivery-rate-actions";
 import { MISSED_ORDERS_IN_QUEUE, MissedOrderNote } from "@/components/orders/missed-order";
 import { OrderSummary, egp } from "@/components/orders/order-summary";
 import { SendConfirmationButton } from "@/components/whatsapp/send-confirmation";
+import { DepositGate, type GatedOrder } from "@/components/orders/deposit-gate";
+import { depositMissing, depositWhy, mayWaive, refusedForDeposit, type OrderDeposit } from "@/lib/orders/deposit-gate";
+import { stepLine, useConfirmSteps } from "@/hooks/use-confirm-steps";
 import { OrderChatStatus, chatStateOf, silentOnWhatsApp, useChatStates, type ChatState } from "@/components/whatsapp/order-chat-status";
 import { governorateArabic } from "@/lib/governorates";
 import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
@@ -180,7 +183,7 @@ import { orderLogName } from "@/lib/logs/order-log-name";
 
 
 function PlatformOrdersContent() {
-    const { activeBusiness, currentUser } = useBusiness();
+    const { activeBusiness, currentUser, userRole } = useBusiness();
     // Signed on the confirmation message, so it reads as coming from the store
     // the customer ordered from rather than from nobody.
     const storeName = activeBusiness?.name || "متجرنا";
@@ -199,6 +202,9 @@ function PlatformOrdersContent() {
     const [depositOrder, setDepositOrder] = useState<Order | null>(null);
     const [transactionAccount, setTransactionAccount] = useState("");
     const [depositLoading, setDepositLoading] = useState(false);
+    // «محتاج ديبوزت قبل ما يتأكد»: the order whose confirmation waits for it, and how to go on once it is settled.
+    const [gated, setGated] = useState<GatedOrder | null>(null);
+    const gate = (o: Order, need: OrderDeposit) => setGated({ id: o.id, name: o.customer_info?.name, phone: o.customer_info?.phone, need, paid: Number(o.paid_amount) || 0 });
     const [accounts, setAccounts] = useState<{ id: string; name: string }[]>([]);
     const [platformFilter, setPlatformFilter] = useState<string>("all");
     
@@ -534,7 +540,9 @@ function PlatformOrdersContent() {
             setOrders(prev => prev.filter(o => o.id !== order.id));
         } catch (e: any) {
             console.error("Error moving order & recording deposit:", e);
-            saveFailed(e, t("Failed to move order"));
+            const need = refusedForDeposit(e);
+            if (need) { setDepositModalOpen(false); setDepositOrder(null); gate(order, need); }
+            else saveFailed(e, t("Failed to move order"));
         } finally {
             setDepositLoading(false);
             setSaving(null);
@@ -591,7 +599,9 @@ function PlatformOrdersContent() {
             } catch (error) {
                 console.error("Error moving to pending:", error);
                 card.restore();
-                saveFailed(error, t("Failed to move order"));
+                const need = refusedForDeposit(error);
+                if (need) gate(order, need);
+                else saveFailed(error, t("Failed to move order"));
             }
         }
     };
@@ -1015,6 +1025,8 @@ function PlatformOrdersContent() {
         return () => clearInterval(timer);
     }, []);
     const me = currentUser?.email ?? null;
+    const { steps, needs, refresh: refreshSteps } = useConfirmSteps(activeBusiness?.id, orders);
+    const missingDeposit = (o: Order) => depositMissing(needs.get(o.id), o.paid_amount);
 
     // The WhatsApp, governorate and product filters (beside the search).
     const [waFilter, setWaFilter] = useState<WaFilter>("all");
@@ -1220,6 +1232,14 @@ function PlatformOrdersContent() {
     /** «خد بالك»: every warning on an order, one line each. */
     const headsUpFor = (o: Order): HeadsUpItem[] => {
         const out: HeadsUpItem[] = [];
+        // Where they stopped in the steps on WhatsApp, and the deposit that must come first.
+        const step = stepLine(steps.get(o.id), now);
+        if (step) out.push({ key: "step", tone: step.tone, icon: ListChecks, text: step.text });
+        const need = needs.get(o.id), missing = missingDeposit(o);
+        if (need && missing > 0) out.push({
+            key: "deposit", tone: "danger", icon: HandCoins,
+            text: <>لازم ديبوزت <b>{egp(missing)}</b> قبل ما يتأكد: {depositWhy(need)}. <button type="button" onClick={() => gate(o, need)} className="font-semibold underline underline-offset-2">اطلبه أو سجّله</button></>,
+        });
         const rep = repeats.get(o.id);
         if (rep) out.push({
             key: "repeat", tone: rep.doubleRisk ? "danger" : "warning", icon: rep.doubleRisk ? AlertTriangle : Repeat,
@@ -1235,7 +1255,7 @@ function PlatformOrdersContent() {
             key: "total", tone: "danger", icon: AlertTriangle, text: "الإجمالي مش زي اللي المتجر بعته. راجع الكميات والأسعار قبل ما تأكد.",
         });
         const rate = deliveryRateOf(o.customer_info);
-        if (rate === "low") out.push({ key: "rate", tone: "danger", icon: HandCoins, text: "استلامه ضعيف: اطلب ديبوزت قبل ما تأكد. لو رفض، اتأكد من العنوان والميعاد كويس." });
+        if (rate === "low" && !need) out.push({ key: "rate", tone: "danger", icon: HandCoins, text: "استلامه ضعيف: اطلب ديبوزت قبل ما تأكد. لو رفض، اتأكد من العنوان والميعاد كويس." });
         if (rate === "moderate") out.push({ key: "rate", tone: "warning", icon: HandCoins, text: "استلامه متوسط: يفضّل تطلب ديبوزت، خصوصًا لو الأوردر كبير." });
         if (isMissed(o)) out.push({
             key: "missed", tone: "info", icon: ShoppingBasket, text: "ماكملش الطلب في المتجر. اتأكد من المنتج والعدد قبل ما تأكد.",
@@ -1254,6 +1274,8 @@ function PlatformOrdersContent() {
             toast.error("فيه منتج مش متربط — اربطه تحت الأول.");
             return;
         }
+        const need = needs.get(order.id);
+        if (need && missingDeposit(order) > 0) { gate(order, need); return; }
         setApproving(order);
     };
 
@@ -1475,6 +1497,22 @@ function PlatformOrdersContent() {
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
+
+            {/* The customer must pay the shipping ahead first (Settings → WhatsApp → «لازم ديبوزت»). */}
+            {activeBusiness && (
+                <DepositGate businessId={activeBusiness.id} order={gated} canWaive={mayWaive(userRole)} onClose={() => setGated(null)}
+                    onAsked={() => { if (gated) refreshSteps(gated.id); }}
+                    onReady={paid => {
+                        const o = orders.find(x => x.id === gated?.id);
+                        setGated(null);
+                        if (!o) return;
+                        const settled = { ...o, paid_amount: paid, payment_status: paid > 0 ? (paid + 1 >= o.total_amount ? "Paid" : "Partially Paid") : o.payment_status };
+                        setOrders(prev => prev.map(x => (x.id === o.id ? settled : x)));
+                        refreshSteps(o.id);
+                        if (focusId === o.id) setFocusId(null);
+                        handleMoveToPending(settled);
+                    }} />
+            )}
 
             {/* Treasury Transaction Modal */}
             <AlertDialog open={depositModalOpen} onOpenChange={setDepositModalOpen}>

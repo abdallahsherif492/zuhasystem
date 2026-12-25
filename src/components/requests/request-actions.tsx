@@ -280,10 +280,6 @@ function CustomerAcceptDialog({ open, onOpenChange, businessId, request: r, gove
     );
 }
 
-/** The kinds an open request can be changed to: what its order allows, less what it is. */
-export const otherKinds = (r: OrderRequest, orderStatus: string | null | undefined): RequestKind[] =>
-    eligibility({ status: orderStatus || null, created_at: r.created_at }).kinds.filter(k => k !== r.kind);
-
 /** «غيّر نوع الطلب»: the owner turns an open request into another kind, before answering it. */
 export function ChangeKindDialog({ open, onOpenChange, businessId, request: r, orderStatus, onDone }: {
     open: boolean; onOpenChange: (o: boolean) => void; businessId: string; request: OrderRequest; orderStatus: string | null; onDone: () => void;
@@ -291,7 +287,7 @@ export function ChangeKindDialog({ open, onOpenChange, businessId, request: r, o
     const [kind, setKind] = useState<RequestKind | null>(null);
     const [replacement, setReplacement] = useState<(ReplacementItem & { stock?: number })[]>([]);
     const [busy, setBusy] = useState(false);
-    const kinds = otherKinds(r, orderStatus);
+    const can = eligibility({ status: orderStatus, created_at: r.created_at });
     const submit = async () => {
         if (!kind) return;
         if (kind === "exchange" && !replacement.length) { toast.error("اختار هتاخد إيه بدالها."); return; }
@@ -314,15 +310,17 @@ export function ChangeKindDialog({ open, onOpenChange, businessId, request: r, o
                 </DialogHeader>
                 <div className="space-y-4">
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {KINDS.filter(x => kinds.includes(x.kind)).map(x => (
-                            <button key={x.kind} type="button" onClick={() => setKind(x.kind)} aria-pressed={kind === x.kind}
-                                className={cn("rounded-lg border p-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                    kind === x.kind ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/60")}>
+                        {KINDS.filter(x => x.kind !== r.kind).map(x => (
+                            <button key={x.kind} type="button" onClick={() => setKind(x.kind)} aria-pressed={kind === x.kind} disabled={!can.kinds.includes(x.kind)}
+                                className={cn("rounded-lg border p-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+                                    kind === x.kind ? "border-primary bg-primary/5 ring-1 ring-primary" : "enabled:hover:bg-muted/60")}>
                                 <span className="block text-sm font-semibold">{KIND_AR[x.kind]}</span>
                                 <span className="block text-xs text-muted-foreground">{x.about}</span>
                             </button>
                         ))}
                     </div>
+                    {can.unsure && kind && kind !== "compensation" && <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">الأوردر لسه Shipped عندنا: غيّر النوع لو العميلة استلمته فعلاً.</p>}
+                    {!can.delivered && !can.unsure && <p className="text-xs text-muted-foreground">الأوردر حالته {orderStatus || "مش معروفة"}، يعني العميلة ماستلمتوش: ينفع عليه تعويض بس.</p>}
                     {kind === "exchange" && <ReplacementPicker businessId={businessId} value={replacement} onChange={setReplacement} sameAs={r.items} returnedValue={Number(r.items_value) || 0} />}
                     {r.kind === "exchange" && kind && !!r.replacement.length && <p className="text-xs text-muted-foreground">البديل ({piecesText(r.replacement)}) هيتشال من الطلب، وهيفضل مكتوب في المحادثة.</p>}
                     {(kind === "return" || kind === "refund_missing") && !r.wallet && <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">مفيش رقم محفظة في الطلب: لو الفلوس هترجع تحويل، اطلبه منها في الشات.</p>}

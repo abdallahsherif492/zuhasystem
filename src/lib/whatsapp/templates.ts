@@ -101,6 +101,88 @@ export const CONFIRM_COD_BUTTON = "تأكيد (كاش عند الاستلام)";
 export const CONFIRM_PREPAY_BUTTON = "تأكيد (انستا/محفظة -5%)";
 
 /**
+ * «التأكيد على 3 مراحل» (lib/whatsapp/confirm-flow.ts, December 2026): confirming in one tap was too easy, so an
+ * order goes out only after three answers. This is the first: the products with their pictures and the price. It
+ * says there are three, so nobody stops after one thinking the order is confirmed.
+ */
+const CONFIRM_V5_BODY = [
+    "أهلاً {{1}} 👋",
+    "طلبك من *Zuha Store* وصلنا، وهنأكده مع حضرتك في 3 خطوات سريعة.",
+    "",
+    "🛍️ *طلبك:* {{2}}",
+    "💵 *هتدفع عند الاستلام:* {{3}} جنيه",
+    "",
+    "*الخطوة 1 من 3:* الأوردر كده تمام؟",
+    "",
+    "⏳ الطلب مش هيتجهز ولا هيتشحن غير لما الخطوات تخلص.",
+].join("\n");
+export const STEP_YES_BUTTON = "أيوه تمام";
+export const STEP_EDIT_BUTTON = "محتاج تعديل";
+
+/**
+ * The first message to a customer whose address is not good enough to deliver to (lib/orders/address.ts): it asks for
+ * the address instead of asking to confirm and then for the address. No buttons: the answer is the address itself, and
+ * it confirms the order.
+ */
+const CONFIRM_ADDRESS_BODY = [
+    "أهلاً {{1}} 👋",
+    "طلبك من *Zuha Store* وصلنا، وفاضل حاجة واحدة بس عشان نأكده: *عنوانك الكامل*.",
+    "",
+    "🛍️ *طلبك:* {{2}}",
+    "💵 *هتدفع عند الاستلام:* {{3}} جنيه",
+    "",
+    "📍 *العنوان اللي وصلنا:* {{4}}",
+    "⚠️ *الناقص فيه:* {{5}}",
+    "",
+    "✍️ ابعتلنا العنوان بالتفصيل في رسالة هنا: المنطقة، الشارع، رقم العمارة، الدور ورقم الشقة، أو علامة مميزة جنبك.",
+    "✅ أول ما يوصلنا هنأكد طلبك على طول.",
+].join("\n");
+
+/**
+ * The first message to a customer who has two orders with us (lib/whatsapp/twins.ts): both, side by side, and what to
+ * do with them. With one shipping fee instead of two, merging is the good offer; it says so.
+ */
+const TWIN_BODY = [
+    "أهلاً {{1}} 👋",
+    "لقينا عندنا طلبين باسم حضرتك من *Zuha Store*، فحبينا نتأكد قبل ما نجهّزهم:",
+    "",
+    "1️⃣ *الطلب الأول*",
+    "🛍️ {{2}}",
+    "💵 {{3}} جنيه",
+    "📌 {{4}}",
+    "",
+    "2️⃣ *الطلب التاني*",
+    "🛍️ {{5}}",
+    "💵 {{6}} جنيه",
+    "📌 {{7}}",
+    "",
+    "📦 لو جمعناهم في شحنة واحدة هيوصلوك مع بعض، والمطلوب يبقى {{8}} جنيه بدل {{9}}.",
+    "",
+    "تحب نعمل إيه؟",
+].join("\n");
+/** The other order is packed or out already: only the new one can still change. */
+const TWIN_OUT_BODY = [
+    "أهلاً {{1}} 👋",
+    "وصلنا طلب جديد من حضرتك على *Zuha Store*، ولسه عندك طلب تاني ما اتسلمش:",
+    "",
+    "🚚 *الطلب اللي في الطريق*",
+    "🛍️ {{2}}",
+    "💵 {{3}} جنيه",
+    "📌 {{4}}",
+    "",
+    "🆕 *الطلب الجديد*",
+    "🛍️ {{5}}",
+    "💵 {{6}} جنيه",
+    "",
+    "الطلب الجديد ده زيادة على الأول، ولا اتبعت بالغلط؟",
+].join("\n");
+export const TWIN_MERGE_BUTTON = "ادمجهم في شحنة واحدة";
+export const TWIN_ONE_BUTTON = "الغي واحد منهم";
+export const TWIN_NONE_BUTTON = "الغي الاتنين";
+export const TWIN_KEEP_BUTTON = "عايز الاتنين";
+export const TWIN_DROP_NEW_BUTTON = "الغي الجديد";
+
+/**
  * The reminder to a customer who has not confirmed: the same order details
  * and pictures as the confirmation, and plainly what happens otherwise (an
  * unconfirmed order is cancelled, by hand or on its own).
@@ -153,6 +235,33 @@ export const TEMPLATES: TemplateDef[] = [
         name: "order_request_update", purpose: "رد على طلب استرجاع أو استبدال أو قطعة ناقصة (اتقبل، اترفض، الفلوس اتحولت)",
         body: "أهلاً {{1}} 🌸\nبخصوص طلب {{2}} على أوردرك رقم {{3}}:\n{{4}}\n\nلو عندك أي سؤال ابعتلنا هنا.",
         example: ["ساره", "استرجاع", "6D8BA1B2", "تم قبول طلب الاسترجاع ✅ المندوب هيجيلك خلال 2–4 أيام عمل يستلم طقم بلانشات خشب، وهيسلمك 830 جنيه."],
+    },
+    {
+        name: "order_confirm_v5", purpose: "أوردر جديد، الخطوة 1 من 3: الأوردر بصور المنتجات والسعر، «كده تمام؟»",
+        body: CONFIRM_V5_BODY,
+        example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655"],
+        buttons: [STEP_YES_BUTTON, STEP_EDIT_BUTTON],
+        imageHeader: true,
+    },
+    {
+        name: "order_confirm_address", purpose: "أوردر جديد عنوانه ناقص: بيطلب العنوان الكامل بدل التأكيد",
+        body: CONFIRM_ADDRESS_BODY,
+        example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655", "مدينة نصر، شارع عباس العقاد", "رقم العمارة، الدور ورقم الشقة (أو علامة مميزة جنبك)"],
+        imageHeader: true,
+    },
+    {
+        name: "order_duplicate", purpose: "العميل عنده أوردرين عندنا: الاتنين جنب بعض بحالتهم، يدمجهم ولا يلغي واحد ولا الاتنين",
+        body: TWIN_BODY,
+        example: ["ساره", "مطحنة بن وتوابل (عدد 1)", "655", "متأكد ولسه ما اتشحنش (اتطلب امبارح 9:20 م)", "طقم بلانشات خشب (عدد 2)", "480", "لسه ما اتأكدش (اتطلب النهارده 10:05 ص)", "1070", "1135"],
+        buttons: [TWIN_MERGE_BUTTON, TWIN_ONE_BUTTON, TWIN_NONE_BUTTON],
+        imageHeader: true,
+    },
+    {
+        name: "order_duplicate_shipped", purpose: "العميل طلب تاني وأوردره الأول اتجهز أو اتشحن: عايز الاتنين ولا الجديد يتلغي",
+        body: TWIN_OUT_BODY,
+        example: ["ساره", "مطحنة بن وتوابل (عدد 1)", "655", "مع شركة الشحن من يوم الأربع", "طقم بلانشات خشب (عدد 2)", "480"],
+        buttons: [TWIN_KEEP_BUTTON, TWIN_DROP_NEW_BUTTON],
+        imageHeader: true,
     },
     {
         name: "order_confirm_v3", purpose: "أوردر جديد: تأكيد كاش عند الاستلام أو دفع انستا/محفظة بخصم 5٪، بصور المنتجات",

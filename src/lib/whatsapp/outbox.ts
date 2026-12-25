@@ -95,7 +95,7 @@ export async function processOutbox(opts: { orderId?: string } = {}) {
                 done.push({ id: item.id, status: "retry", detail: r.error });
                 continue;
             }
-            await finish(r.ok ? "sent" : "failed", r.ok ? undefined : r.error);
+            await finish(r.ok ? "sent" : r.skipped ? "skipped" : "failed", r.ok ? undefined : r.error);
         }
         // A moderator confirmed someone who wrote today: the offer (free inside the window).
         if (event === "confirmed") { try { await offerUpsell(item.business_id, item.order_id, null); } catch (e) { console.error("whatsapp upsell", e); } }

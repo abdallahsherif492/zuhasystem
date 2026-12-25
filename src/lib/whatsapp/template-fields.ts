@@ -6,9 +6,11 @@
  * so the right value goes in each place whatever the wording.
  */
 
-export type FieldKey = "first_name" | "items" | "due" | "due_prepaid" | "total" | "ref" | "courier" | "tracking" | "store" | "governorate" | "address" | "store_phone";
+export type FieldKey = "first_name" | "items" | "due" | "due_prepaid" | "total" | "ref" | "courier" | "tracking" | "store" | "governorate" | "address" | "missing" | "store_phone"
+    | "twin1" | "twin1_due" | "twin1_state" | "twin2" | "twin2_due" | "twin2_state" | "twins_merged" | "twins_apart";
 
-export const FIELDS: { key: FieldKey; label: string; example: string }[] = [
+/** `twins`: only for the message about a customer's two orders (lib/whatsapp/twins.ts); any other template would show «-». */
+export const FIELDS: { key: FieldKey; label: string; example: string; twins?: true }[] = [
     { key: "first_name", label: "الاسم", example: "ساره" },
     { key: "items", label: "المنتجات", example: "مطحنة بن وتوابل (عدد 1)" },
     { key: "due", label: "المبلغ", example: "655" },
@@ -20,7 +22,16 @@ export const FIELDS: { key: FieldKey; label: string; example: string }[] = [
     { key: "store", label: "اسم_المتجر", example: "Zuha Store" },
     { key: "governorate", label: "المحافظة", example: "القاهرة" },
     { key: "address", label: "العنوان", example: "مدينة نصر، شارع عباس العقاد" },
+    { key: "missing", label: "الناقص_في_العنوان", example: "رقم العمارة، الدور ورقم الشقة (أو علامة مميزة جنبك)" },
     { key: "store_phone", label: "رقم_واتساب_المتجر", example: "01100354568" },
+    { key: "twin1", label: "الطلب_الأول", example: "مطحنة بن وتوابل (عدد 1)", twins: true },
+    { key: "twin1_due", label: "مبلغ_الأول", example: "655", twins: true },
+    { key: "twin1_state", label: "حالة_الأول", example: "متأكد ولسه ما اتشحنش (اتطلب امبارح 9:20 م)", twins: true },
+    { key: "twin2", label: "الطلب_التاني", example: "طقم بلانشات خشب (عدد 2)", twins: true },
+    { key: "twin2_due", label: "مبلغ_التاني", example: "480", twins: true },
+    { key: "twin2_state", label: "حالة_التاني", example: "لسه ما اتأكدش (اتطلب النهارده 10:05 ص)", twins: true },
+    { key: "twins_merged", label: "المبلغ_بعد_الدمج", example: "1070", twins: true },
+    { key: "twins_apart", label: "المبلغ_من_غير_دمج", example: "1135", twins: true },
 ];
 const BY_LABEL = new Map(FIELDS.map(f => [f.label, f]));
 const BY_KEY = new Map(FIELDS.map(f => [f.key, f]));
@@ -28,6 +39,10 @@ export const fieldLabel = (k: string) => BY_KEY.get(k as FieldKey)?.label || k;
 
 /** The system's templates: which detail each {{n}} is. */
 export const BUILTIN_PARAMS: Record<string, FieldKey[]> = {
+    order_confirm_v5: ["first_name", "items", "due"],
+    order_confirm_address: ["first_name", "items", "due", "address", "missing"],
+    order_duplicate: ["first_name", "twin1", "twin1_due", "twin1_state", "twin2", "twin2_due", "twin2_state", "twins_merged", "twins_apart"],
+    order_duplicate_shipped: ["first_name", "twin1", "twin1_due", "twin1_state", "twin2", "twin2_due"],
     order_confirm_v3: ["first_name", "items", "due", "address", "governorate", "due_prepaid"],
     order_confirm_v4: ["first_name", "items", "due", "address", "governorate"],
     order_confirm_v2: ["first_name", "items", "due", "address", "governorate"],

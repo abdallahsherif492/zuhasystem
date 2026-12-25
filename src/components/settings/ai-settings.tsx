@@ -17,19 +17,20 @@ import { AI_MODELS, aiSettingsOf, isFreeModel, type AiSettings } from "@/lib/ai/
 interface Status {
     configured: boolean;
     spend: { today: number; d7: number; d30: number };
-    week: { address_checks: number; address_fills: number; sales_replies: number; failed: number; orders_created: number; confirmed_after_address: number };
+    week: { sales_replies: number; failed: number; orders_created: number };
     latest: { id: string; kind: string; customer_phone: string | null; order_id: string | null; cost: number; ok: boolean; error: string | null; summary: string | null; created_at: string }[];
     paused: { customer_phone: string; paused_until: string; pause_reason: string | null }[];
 }
 
-const KIND: Record<string, string> = { address_check: "مراجعة عنوان", address_fill: "تكملة عنوان", sales: "البائع" };
+// «مراجعة عنوان»: runs from before 26 Dec 2026, when addresses were read by the AI.
+const KIND: Record<string, string> = { address_check: "مراجعة عنوان", address_fill: "تكملة عنوان", sales: "البائع", product_finder: "منتجات جديدة" };
 const usd = (n: number) => `$${n.toFixed(n < 1 ? 3 : 2)}`;
 const when = (iso: string) => new Date(iso).toLocaleString("ar-EG", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Africa/Cairo" });
 
 /**
- * Settings → «الذكاء الاصطناعي» (lib/ai): the address check at confirmation,
- * the WhatsApp salesperson and its instructions, a place to try it, and what
- * it did and cost. Saved in businesses.theme_config.ai.
+ * Settings → «الذكاء الاصطناعي» (lib/ai): the WhatsApp salesperson and its
+ * instructions, a place to try it, and what it did and cost. Saved in
+ * businesses.theme_config.ai.
  */
 export function AiSettingsCard() {
     const { activeBusiness } = useBusiness();
@@ -71,8 +72,7 @@ export function AiSettingsCard() {
         }
     };
     // The switches save at once: turning the AI off must not wait for a button.
-    const toggle = (patch: Partial<AiSettings>, salesPatch?: Partial<AiSettings["sales"]>) =>
-        save({ ...form, ...patch, sales: { ...form.sales, ...(salesPatch || {}) } });
+    const toggle = (patch: Partial<AiSettings["sales"]>) => save({ ...form, sales: { ...form.sales, ...patch } });
 
     const resume = async (phone: string) => {
         if (!activeBusiness) return;
@@ -107,19 +107,18 @@ export function AiSettingsCard() {
                             </SelectContent>
                         </Select>
                     </div>
-                    {[form.check_model, sales.model].some(isFreeModel) && (
+                    {isFreeModel(sales.model) && (
                         <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-800">
                             الموديلات المجانية: لحد 1000 طلب في اليوم، أبطأ، وساعات بتقع (وساعتها البديل اللي فوق بيرد). والشركات اللي بتشغّلها ممكن تستخدم الكلام اللي بيتبعتلها (أسماء وعناوين العملاء) في التدريب.
                         </p>
                     )}
                     {status && (
-                        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6 text-sm">
+                        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5 text-sm">
                             <Stat label="صرف النهارده" value={usd(status.spend.today)} />
                             <Stat label="آخر 7 أيام" value={usd(status.spend.d7)} />
                             <Stat label="آخر 30 يوم" value={usd(status.spend.d30)} />
                             <Stat label="ردود البائع (أسبوع)" value={String(status.week.sales_replies)} />
                             <Stat label="أوردرات عملها الـ AI (أسبوع)" value={String(status.week.orders_created)} />
-                            <Stat label="اتأكدت بعد تكملة العنوان" value={String(status.week.confirmed_after_address)} />
                         </div>
                     )}
                 </CardContent>
@@ -128,31 +127,8 @@ export function AiSettingsCard() {
             <Card>
                 <CardHeader>
                     <div className="flex items-center justify-between gap-4">
-                        <CardTitle>مراجعة العنوان والمحافظة</CardTitle>
-                        <Switch checked={form.address_check} disabled={saving} onCheckedChange={v => toggle({ address_check: v })} />
-                    </div>
-                    <CardDescription>
-                        لما العميل يدوس «تأكيد» على الواتساب، الـ AI يقرا العنوان: فيه المنطقة ورقم العمارة والدور، أو علامة مميزة لو مفيش رقم؟
-                        لو ناقص يسأل العميل عن الناقص بالظبط، ويكمّل العنوان في الأوردر من رده، ويأكد الأوردر لوحده لو مفيش حاجة تانية محتاجة مودريتور.
-                        ولو المحافظة غلط يصلحها، ولو سعر الشحن مختلف يسيب ملاحظة للمودريتور من غير ما يغيّر المبلغ.
-                    </CardDescription>
-                </CardHeader>
-                <CardContent>
-                    <div className="max-w-sm space-y-1">
-                        <Label>الموديل</Label>
-                        <Select value={form.check_model} onValueChange={v => setForm(f => ({ ...f, check_model: v }))}>
-                            <SelectTrigger><SelectValue /></SelectTrigger>
-                            <SelectContent>{AI_MODELS.map(m => <SelectItem key={m.id} value={m.id}>{m.label}</SelectItem>)}</SelectContent>
-                        </Select>
-                    </div>
-                </CardContent>
-            </Card>
-
-            <Card>
-                <CardHeader>
-                    <div className="flex items-center justify-between gap-4">
                         <CardTitle>البائع الذكي على الواتساب</CardTitle>
-                        <Switch checked={sales.enabled} disabled={saving} onCheckedChange={v => toggle({}, { enabled: v })} />
+                        <Switch checked={sales.enabled} disabled={saving} onCheckedChange={v => toggle({ enabled: v })} />
                     </div>
                     <CardDescription>
                         بيرد على الشاتات اللي محدش رد عليها: يفهم العميل عايز إيه، يرشح ويبعت صور المنتجات، يعرض حاجة واحدة تكمّل الطلب، ويعمل الأوردر بعد ما العميل يوافق على الملخص.
@@ -179,7 +155,7 @@ export function AiSettingsCard() {
                     <div className="space-y-1">
                         <Label>تعليماتك للبائع</Label>
                         <Textarea rows={7} value={sales.instructions} onChange={e => setSales({ instructions: e.target.value })}
-                            placeholder={"مثال:\n- اتكلمي بأسلوب أنثوي ودود، وقولي «يا قمر» للبنات.\n- ركزي على منتجات المطبخ والهدايا.\n- لو العميل طلب خصم: مفيش خصومات، بس الشحن عند الاستلام والمعاينة قبل الاستلام.\n- ماتوعديش بميعاد توصيل محدد."} />
+                            placeholder={"مثال:\n- اتكلمي بأسلوب أنثوي ودود، وقولي «يا قمر» للبنات.\n- ركزي على منتجات المطبخ والهدايا.\n- لو العميل طلب خصم: مفيش خصومات، بس الدفع عند الاستلام.\n- ماتوعديش بميعاد توصيل محدد."} />
                     </div>
                     <div className="space-y-1">
                         <Label>معلومات يعرفها (سياسات، أسئلة متكررة، تفاصيل منتجات)</Label>

@@ -16,8 +16,9 @@
  *  - One bad shipment answers {"Shipment No.": n, "Error": …} for the whole
  *    request, but the ones before it were created. Sending the rest again is
  *    safe for the same reason.
- *  - There is no way to ask for a shipment's status: they only come to the
- *    webhook (api/webhooks/engez).
+ *  - There is no call to ask for a shipment's status: they come to the webhook
+ *    (api/webhooks/engez), and its public tracking page shows them
+ *    (courier-pull.ts).
  */
 import type { CourierSent, CourierShipment } from "./courier-senders";
 import type { AreaBook, ShipmentKind } from "./telegraph-sheet";
@@ -238,6 +239,22 @@ export const ENGEZ_CANCELLED = 350;
 
 /** null: a status Engez did not document. */
 export const engezMeaning = (statusId: unknown): EngezMeaning | null => MEANING[Number(statusId)] ?? null;
+
+/** Its status names, as its API document lists them (page 6). */
+const STATUS_NAME: Record<string, number> = {
+    "طلب بيك أب": 1, "تم استلام البيك أب": 2, "تم الاستلام في المخزن": 3, "قيد التوصيل": 4, "تسليم ناجح": 5, "شحنة مؤجلة": 6,
+    "تم الارتجاع للمخزن": 7, "تقفيل المرتجع": 8, "فشل التسليم": 13, "تم الارتجاع للراسل": 14, "تحويل لفرع اخر": 16, "استبدال او استلام طرد": 17,
+    "تسليم جزئي": 18, "رفض قبل الوصول": 19, "رفض الاستلام و تم دفع الشحن": 20, "مرتجع جزئي": 21, "مرتجع استبدال": 22, "طرد مرتجع": 24,
+    "رفض الاستلام و رفض والدفع": 25, "في الطريق إلي الفرع": 26, "في الطريق للتاجر": 27, "مرتجعات الى": 28, "مرتجعات بالفرع": 31, "تخصيص البيك أب": 32,
+    "معلقة (متابعة مع الراسل)": 100, "مرتجعات انتجريشن": 105, "خروج للمخزن وعدم وصول": 110, "استلام انتجريشن": 115, "وصول لمخزن خطأ": 120,
+    "استلام في الفرع": 125, "مرتجعات فى الطريق": 135, "جاهز للاستلام (بواسطة الراسل)": 155, "توجيه إلى منطقة التوزيع": 400, "توجيه من منطقة التوزيع": 450,
+    "جاهز للتسليم": 700, "جاهز للاستلام (واتساب)": 750, "تأجيل (عبر الواتساب)": 800,
+};
+/** The same letters however they are typed (أ/ا، ى/ي). */
+const plain = (s: string) => s.replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/\s+/g, " ").trim();
+const ID_OF = new Map(Object.entries(STATUS_NAME).map(([name, id]) => [plain(name), id]));
+/** From the tracking page's words: «تم الاستلام في المخزن - فرع فيصل» is 3. null: not in the list. */
+export const engezStatusId = (name: string): number | null => ID_OF.get(plain(name)) ?? ID_OF.get(plain(name.split(" - ")[0])) ?? null;
 
 const FINAL = new Set(["delivered", "collected", "returned", "cancelled", "unavailable", "lost", "damaged"]);
 const STUCK = new Set(["hold to redeliver", "returning"]);

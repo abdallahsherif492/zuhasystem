@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { egp } from "@/components/orders/order-summary";
@@ -13,14 +14,16 @@ import { useResync } from "@/hooks/use-resync";
 interface Row {
     id: string; order_id: string; customer_phone: string; customer_name: string | null;
     amount: number; due_before: number; discount: number; late: boolean;
-    proof_at: string | null; proof_media_id: string | null; order_status: string | null;
+    proof_at: string | null; proof_media_id: string | null; order_status: string | null; kind?: "prepay" | "deposit" | null;
 }
 
 /**
  * «تحويلات للمراجعة»: customers who chose to pay ahead for 5% off and sent a
  * screenshot (lib/whatsapp/prepay.ts). The discount is already on the order;
  * here a moderator checks the money arrived (the treasury it went into books
- * it and the order is paid) or did not (the discount is taken back). Shown
+ * it and the order is paid) or did not (the discount is taken back). A
+ * deposit is the same without a discount: once its money is seen, the order
+ * is confirmed on its own if the customer finished the steps. Shown
  * only when there is one; read again when the page comes back to the front.
  */
 export function PrepayReviews({ businessId, onOpenChat }: { businessId: string; onOpenChat: (phone: string) => void }) {
@@ -57,7 +60,7 @@ export function PrepayReviews({ businessId, onOpenChat }: { businessId: string; 
                     <DialogHeader className="text-start">
                         <DialogTitle>تحويلات للمراجعة</DialogTitle>
                         <DialogDescription>
-                            العملاء دول اختاروا الدفع المسبق بخصم 5٪ وبعتوا صورة التحويل. الخصم اتطبق على الأوردر؛ اتأكد إن الفلوس وصلت قبل الشحن.
+                            اتأكد إن الفلوس وصلت فعلاً في الحساب قبل ما تدوس. الديبوزت لما يتأكد الأوردر بيكمّل تأكيده لوحده، والدفع المسبق خصمه متطبق على الأوردر من دلوقتي.
                         </DialogDescription>
                     </DialogHeader>
                     <div className="space-y-3">
@@ -77,18 +80,23 @@ function Item({ row: r, businessId, accounts, onChat, onDone }: {
     row: Row; businessId: string; accounts: { id: string; name: string }[]; onChat: () => void; onDone: () => void;
 }) {
     const [treasury, setTreasury] = useState("");
+    const deposit = r.kind === "deposit";
+    // Some send the whole price instead of the deposit.
+    const [amount, setAmount] = useState(String(Math.round(r.amount)));
     const [busy, setBusy] = useState<"verify" | "reject" | null>(null);
     const act = async (action: "verify" | "reject") => {
         if (action === "verify" && !treasury) { toast.info("اختار الخزنة اللي الفلوس دخلت فيها."); return; }
         setBusy(action);
         const res = await fetch("/api/whatsapp/prepay", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ business_id: businessId, id: r.id, action, treasury: action === "verify" ? treasury : undefined }),
+            body: JSON.stringify({ business_id: businessId, id: r.id, action, treasury: action === "verify" ? treasury : undefined, amount: deposit && action === "verify" ? Number(amount) : undefined }),
         }).catch(() => null);
         const j = await res?.json().catch(() => ({}));
         setBusy(null);
         if (!res?.ok) { toast.error(j?.error || "ماتسجلش، جرّب تاني."); if (res?.status === 409) onDone(); return; }
-        toast.success(action === "verify" ? `اتسجل ${egp(r.amount)} في ${treasury}، والأوردر بقى مدفوع.` : "الخصم اتشال والأوردر رجع كاش عند الاستلام.");
+        toast.success(deposit
+            ? action === "verify" ? `اتسجل ${egp(Number(amount))} في ${treasury}. الأوردر هيتأكد لوحده أول ما العميل يخلص الخطوات.` : "اتبعت للعميل إن التحويل ما وصلش، ومستنيين صورة تانية."
+            : action === "verify" ? `اتسجل ${egp(r.amount)} في ${treasury}، والأوردر بقى مدفوع.` : "الخصم اتشال والأوردر رجع كاش عند الاستلام.");
         onDone();
     };
     const shipped = r.order_status && !["waiting", "pending", "processing", "prepared"].includes(r.order_status.toLowerCase());
@@ -104,10 +112,16 @@ function Item({ row: r, businessId, accounts, onChat, onDone }: {
                 <div className="flex flex-wrap items-center gap-x-2">
                     <span className="font-semibold">{r.customer_name || r.customer_phone}</span>
                     <span className="font-mono text-xs text-muted-foreground" dir="ltr">#{r.order_id.slice(0, 8).toUpperCase()}</span>
+                    <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">{deposit ? "ديبوزت الشحن" : "دفع مسبق بخصم 5٪"}</span>
                     {r.late && <span className="rounded bg-muted px-1.5 text-xs">بعد المعاد</span>}
                     {shipped && <span className="rounded bg-red-100 px-1.5 text-xs text-red-700">الأوردر اتشحن</span>}
                 </div>
-                <div>المفروض يحوّل <b>{egp(r.amount)}</b> <span className="text-muted-foreground">(بدل {egp(r.due_before)}، خصم {egp(r.discount)})</span></div>
+                {deposit ? (
+                    <label className="flex flex-wrap items-center gap-2">
+                        <span>المطلوب <b>{egp(r.amount)}</b>، واللي وصل:</span>
+                        <Input inputMode="numeric" value={amount} onChange={e => setAmount(e.target.value.replace(/\D/g, ""))} className="h-8 w-24" aria-label="المبلغ اللي وصل" />
+                    </label>
+                ) : <div>المفروض يحوّل <b>{egp(r.amount)}</b> <span className="text-muted-foreground">(بدل {egp(r.due_before)}، خصم {egp(r.discount)})</span></div>}
                 <div className="flex flex-wrap items-center gap-2">
                     <Select value={treasury} onValueChange={setTreasury} dir="rtl">
                         <SelectTrigger className="h-8 w-40"><SelectValue placeholder="الخزنة" /></SelectTrigger>

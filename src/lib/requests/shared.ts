@@ -41,6 +41,8 @@ export const VIDEO_MAX_MB = 25;
 export const DELIVERED_STATUSES = new Set(["delivered", "collected", "paid", "completed"]);
 /** Statuses of an order the courier has had in hand: a compensation can be asked for on these. */
 export const SHIPPED_STATUSES = new Set([...DELIVERED_STATUSES, "shipped", "hold to redeliver", "returning", "returned", "lost", "damaged"]);
+/** She has it, or may have it already (`unsure` in eligibility): the return and exchange kinds are open. */
+export const RETURNABLE_STATUSES = new Set([...DELIVERED_STATUSES, "shipped"]);
 /** The kinds that need the order delivered (the customer has it). */
 export const CUSTOMER_KINDS: RequestKind[] = ["return", "exchange", "complete", "refund_missing"];
 
@@ -123,15 +125,18 @@ export const requestRef = (originalId: string, earlier: number) => `re-${origina
 /**
  * Which requests this order can take, and since when it was delivered. No time
  * limit (the owner's choice, 2026-12-21): a delivered order takes every kind,
- * however long ago; an order still with the courier or back from it takes only
- * a compensation.
+ * however long ago. One still «Shipped» takes them too: an order stays Shipped
+ * here until the courier's money comes in, days after the customer got it
+ * (`unsure`: whoever asks says she did). One that is coming back, or that the
+ * courier could not hand over, takes only a compensation.
  */
-export function eligibility(o: { status: string | null; status_changed_at?: string | null; created_at: string }, now = Date.now()): { ok: boolean; days: number | null; kinds: RequestKind[]; delivered: boolean; why?: string } {
+export function eligibility(o: { status: string | null; status_changed_at?: string | null; created_at: string }, now = Date.now()): { ok: boolean; days: number | null; kinds: RequestKind[]; delivered: boolean; unsure?: boolean; why?: string } {
     const st = String(o.status || "").toLowerCase().trim();
     const delivered = DELIVERED_STATUSES.has(st);
     const at = Date.parse(o.status_changed_at || o.created_at);
     const days = Number.isFinite(at) ? Math.max(0, Math.floor((now - at) / DAY)) : null;
     if (delivered) return { ok: true, days, delivered, kinds: [...CUSTOMER_KINDS, "compensation"] };
+    if (st === "shipped") return { ok: true, days, delivered, unsure: true, kinds: [...CUSTOMER_KINDS, "compensation"] };
     if (SHIPPED_STATUSES.has(st)) return { ok: true, days, delivered, kinds: ["compensation"] };
     return { ok: false, days: null, delivered, kinds: [], why: "الاسترجاع والاستبدال بيتقدموا على أوردر اتسلم، والتعويض على أوردر اتشحن." };
 }

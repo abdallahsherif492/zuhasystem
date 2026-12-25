@@ -57,10 +57,16 @@ export const CUSTOMER_SHIPPING: Record<string, number> = {
 /** Greater Cairo: a move inside it changes the courier's zone, never the price. */
 export const GREATER_CAIRO = new Set(["Cairo", "Giza", "New Cairo"]);
 
-const norm = (s: string) => ` ${String(s || "")
+/** One spelling for the letters people mix up (no diacritics, one alef, one ya, no ta marbuta), and Latin digits. */
+export const foldPlace = (s: string) => String(s || "")
     .replace(/[ً-ْٰـ]/g, "")
     .replace(/[أإآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/ؤ/g, "و").replace(/ئ/g, "ي")
-    .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x0660));
+
+/** Every name above with its governorate, as written there (for lib/orders/address.ts). */
+export const PLACE_NAMES: { name: string; gov: string }[] = Object.entries(PLACES).flatMap(([gov, list]) => list.split("|").map(name => ({ name, gov })));
+
+const norm = (s: string) => ` ${foldPlace(s)
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim()} `;

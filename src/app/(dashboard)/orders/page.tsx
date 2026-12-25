@@ -21,7 +21,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Plus, Loader2, MoreHorizontal, Download, Search, Printer, FilterX, ChevronLeft, ChevronRight, Upload, Repeat, FileSpreadsheet, RotateCcw } from "lucide-react";
 import { RequestForm } from "@/components/requests/request-form";
-import { DELIVERED_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
+import { RETURNABLE_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
 import * as XLSX from "xlsx";
 import { SLIMFIT_BUSINESS_ID, exportSlimfitCourierSheet } from "@/lib/exports/slimfit-courier";
 import { orderNetProfit, overheadRateFor, type OverheadRow, type CourierFees } from "@/lib/orders/net-profit";
@@ -927,8 +927,8 @@ function OrdersContent() {
                                             </Button>
                                             {SHIPPED_STATUSES.has(String(order.status || "").toLowerCase()) && (
                                                 <Button variant="outline" size="sm" className="h-8 px-2"
-                                                    title={DELIVERED_STATUSES.has(String(order.status || "").toLowerCase()) ? "طلب استرجاع / استبدال / تعويض" : "طلب تعويض"}
-                                                    aria-label={DELIVERED_STATUSES.has(String(order.status || "").toLowerCase()) ? "طلب استرجاع / استبدال / تعويض" : "طلب تعويض"} onClick={() => setRequestFor(order.id)}>
+                                                    title={RETURNABLE_STATUSES.has(String(order.status || "").toLowerCase()) ? "طلب استرجاع / استبدال / تعويض" : "طلب تعويض"}
+                                                    aria-label={RETURNABLE_STATUSES.has(String(order.status || "").toLowerCase()) ? "طلب استرجاع / استبدال / تعويض" : "طلب تعويض"} onClick={() => setRequestFor(order.id)}>
                                                     <RotateCcw className="h-3 w-3" />
                                                 </Button>
                                             )}

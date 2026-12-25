@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { egp, isMissingRpc, productError } from "@/lib/products";
+import { COST_WARNING, costWarning, egp, isMissingRpc, productError } from "@/lib/products";
 
 /**
  * Stock: what is on the shelf, what it is worth, and changing it — add,
@@ -270,6 +270,8 @@ function AdjustDialog({ item, title, onClose, onDone, businessId, userEmail }: {
     const next = Number.isFinite(n) ? (mode === "add" ? current + n : mode === "reduce" ? current - n : n) : null;
     const valid = Number.isFinite(n) && n >= 0 && (mode === "set" || n > 0) && next !== current;
 
+    const costWarn = mode === "reduce" || cost === "" ? null : costWarning(Number(item.sale_price) || 0, Number(cost) || 0);
+
     const pick = (m: Mode) => { setMode(m); setReason(REASONS[m][0]); };
 
     const save = useCallback(async () => {
@@ -335,6 +337,7 @@ function AdjustDialog({ item, title, onClose, onDone, businessId, userEmail }: {
                             <Label htmlFor="adj-cost">تكلفة القطعة</Label>
                             <Input id="adj-cost" type="number" inputMode="decimal" min={0} value={cost} onChange={e => setCost(e.target.value)} />
                             <p className="text-xs text-muted-foreground">لو اتغيرت، هتتحدّث للمنتج كله وقيمة المخزون هتتحسب بيها.</p>
+                            {costWarn && <p role="alert" className="text-sm text-destructive">سعر البيع {egp(Number(item.sale_price) || 0)}. {COST_WARNING[costWarn]}</p>}
                         </div>
                     )}
                     <div className="space-y-1.5">

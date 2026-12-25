@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Loader2, Target } from "lucide-react";
 import { toast } from "sonner";
@@ -9,6 +10,8 @@ import { cn } from "@/lib/utils";
 import { cairoDate } from "@/lib/cairo-day";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { OrderCost, Num, Word, longDay, productSay, profitOf, scaleOf, toneOf } from "@/components/ads/ads-parts";
+import type { ProductRow } from "@/lib/ads/brain";
 import { loadForecast, monthLabel } from "@/components/insights/month-forecast-view";
 import { addMonths, type Forecast } from "@/lib/insights/month-forecast";
 import { makePlan, outcome, type Baseline, type Need, type Targets } from "@/lib/planner/plan";
@@ -18,12 +21,11 @@ import { makePlan, outcome, type Baseline, type Need, type Targets } from "@/lib
  * profit) turned back down the funnel into ads a day, orders a day and
  * confirmed a day (lib/planner/plan.ts), from the forecast's measured rates
  * (lib/insights/month-forecast.ts); whether they can be met, what each
- * improvement is worth, and what to do with each product (the ads engine's
- * last run). Targets are kept in theme_config.planner.targets[YYYY-MM].
+ * improvement is worth, and which products earn after their ads (the Ads
+ * page's last report). Targets are kept in theme_config.planner.targets[YYYY-MM].
  */
 
 type Saved = { collected?: number | null; sales?: number | null; profit?: number | null; maxAdsPerDay?: number | null };
-type EngineProduct = { productId: string; name: string; spend: number; cpo: number | null; breakEvenCpo: number; stockDays: number | null; profitNow: number; orders: number };
 
 const egp = (n: number) => `${n < 0 ? "−" : ""}${Math.abs(Math.round(n)).toLocaleString("en-US")} ج`;
 const int = (n: number) => Math.round(n).toLocaleString("en-US");
@@ -75,7 +77,7 @@ export default function PlannerPage() {
     const [allTargets, setAllTargets] = useState<Record<string, Saved>>({});
     const [targets, setTargets] = useState<Saved>({});
     const [saving, setSaving] = useState(false);
-    const [products, setProducts] = useState<{ ranAt: string; list: EngineProduct[] } | null>(null);
+    const [products, setProducts] = useState<{ to: string; list: ProductRow[] } | null>(null);
 
     // The forecast of today's month: its rates, and its orders for today's plan.
     useEffect(() => {
@@ -88,8 +90,11 @@ export default function PlannerPage() {
             const saved = ((data?.theme_config as { planner?: { targets?: Record<string, Saved> } } | null)?.planner?.targets) || {};
             setAllTargets(saved);
         });
-        supabase.from("ads_engine_runs").select("ran_at, products:summary->products").eq("business_id", activeBusiness.id).order("ran_at", { ascending: false }).limit(1).maybeSingle()
-            .then(({ data }) => { if (!gone && data) setProducts({ ranAt: data.ran_at as string, list: ((data as unknown as { products?: EngineProduct[] }).products || []) }); });
+        supabase.from("ads_reports").select("to:report->>to, products:report->products").eq("business_id", activeBusiness.id).order("day", { ascending: false }).limit(1).maybeSingle()
+            .then(({ data }) => {
+                const last = data as unknown as { to: string; products: ProductRow[] | null } | null;
+                if (!gone && last?.products) setProducts({ to: last.to, list: last.products.filter(x => x.d30.spend > 0).sort((a, b) => b.d30.spend - a.d30.spend).slice(0, 15) });
+            });
         return () => { gone = true; };
     }, [activeBusiness, thisMonth]);
     useEffect(() => { setTargets(allTargets[month] || {}); }, [allTargets, month]);
@@ -303,40 +308,29 @@ export default function PlannerPage() {
             {products && products.list.length > 0 && (
                 <section className="overflow-hidden rounded-2xl border bg-card">
                     <div className="border-b p-4">
-                        <h2 className="font-bold">المنتجات: نزوّد فين؟</h2>
+                        <h2 className="font-bold">أنهي منتجات بتكسب بعد إعلاناتها؟</h2>
                         <p className="mt-1 text-sm text-muted-foreground">
-                            من آخر تحليل للإعلانات ({new Date(products.ranAt).toLocaleDateString("ar-EG", { day: "numeric", month: "long" })}). الأوردر الجاي بيتكلّف تكلفة الأوردر ÷ {beta}، ولو أقل من نقطة التعادل فيه مساحة نزوّد، بشرط البضاعة تكفي.
+                            آخر 30 يوم لحد {longDay(products.to)}. قرارات الزيادة والوقف نفسها في <Link href="/ads" className="font-medium text-primary underline-offset-4 hover:underline">صفحة الإعلانات</Link>.
                         </p>
                     </div>
                     {/* Scrolls on its own: a wide table must not widen the page on a phone. */}
                     <div className="overflow-x-auto [contain:inline-size]">
                         <table className="w-full min-w-[640px] text-sm">
                             <thead className="bg-muted/40 text-muted-foreground"><tr>
-                                <th className="p-3 text-start font-medium">المنتج</th><th className="p-3 text-end font-medium">صرف</th>
-                                <th className="p-3 text-end font-medium">تكلفة الأوردر</th><th className="p-3 text-end font-medium">الأوردر الجاي</th>
-                                <th className="p-3 text-end font-medium">نقطة التعادل</th><th className="p-3 text-end font-medium">المخزون يكفي</th>
-                                <th className="p-3 text-start font-medium">الخطة</th>
+                                <th className="p-3 text-start font-medium">المنتج</th><th className="p-3 text-start font-medium">الصرف</th><th className="p-3 text-start font-medium">الأوردرات</th>
+                                <th className="p-3 text-start font-medium">المكسب</th><th className="w-56 p-3 text-start font-medium">كل أوردر كلّف إعلانات كام وجاب كام</th><th className="p-3 text-start font-medium">بيكسب ولا بيخسر</th>
                             </tr></thead>
                             <tbody className="divide-y tabular-nums">
-                                {products.list.filter(x => x.spend > 0 && x.cpo).sort((a, b) => b.spend - a.spend).slice(0, 20).map(x => {
-                                    const next = (x.cpo || 0) / beta;
-                                    const short = x.stockDays !== null && x.stockDays < 7;
-                                    const act = (x.cpo || 0) > x.breakEvenCpo ? { t: "قلّل أو وقّف", c: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300" }
-                                        : next > x.breakEvenCpo ? { t: "ثبّت: عند حدّه", c: "bg-muted text-foreground" }
-                                        : short ? { t: "اطلب بضاعة قبل ما تزوّد", c: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200" }
-                                        : { t: "زوّد 20%", c: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" };
-                                    return (
-                                        <tr key={x.productId}>
-                                            <td className="max-w-56 truncate p-3">{x.name}</td>
-                                            <td className="p-3 text-end">{egp(x.spend)}</td>
-                                            <td className="p-3 text-end">{egp(x.cpo || 0)}</td>
-                                            <td className={cn("p-3 text-end", next > x.breakEvenCpo && "text-red-600")}>{egp(next)}</td>
-                                            <td className="p-3 text-end">{egp(x.breakEvenCpo)}</td>
-                                            <td className={cn("p-3 text-end", short && "font-semibold text-amber-700")}>{x.stockDays === null ? "—" : `${x.stockDays.toFixed(1)} يوم`}</td>
-                                            <td className="p-3"><span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", act.c)}>{act.t}</span></td>
-                                        </tr>
-                                    );
-                                })}
+                                {products.list.map(x => { const profit = profitOf(x.d30); return (
+                                    <tr key={x.id}>
+                                        <td dir="auto" className="max-w-56 truncate p-3 text-right">{x.name}</td>
+                                        <td className="p-3"><Num v={x.d30.spend} /></td>
+                                        <td className="p-3"><Num v={x.d30.orders} /></td>
+                                        <td className={cn("p-3 font-semibold", toneOf(profit))}><Num v={profit} /></td>
+                                        <td className="p-3"><OrderCost sums={x.d30} max={scaleOf(products.list.map(y => y.d30))} /></td>
+                                        <td className="p-3"><Word say={productSay(x)} /></td>
+                                    </tr>
+                                ); })}
                             </tbody>
                         </table>
                     </div>

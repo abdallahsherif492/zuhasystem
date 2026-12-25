@@ -1,3 +1,4 @@
+import { isSameOrder, storeOrderId } from '@/lib/store-order-id';
 import { activeLast } from "@/lib/products";
 import { firstWorkingImage, productPhotoCandidates } from "@/lib/product-photos";
 import { processOutbox } from "@/lib/whatsapp/outbox";
@@ -169,12 +170,15 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Missing order ID' }, { status: 400 });
         }
 
-        const { data: existingOrder } = await supabase
+        // limit(1): with two copies saved, maybeSingle finds "nothing" and a third is added.
+        const { data: existingOrders } = await supabase
             .from('orders')
             .select('id, customer_info')
             .eq('easyorders_id', easyOrderId)
             .eq('business_id', businessId)
-            .maybeSingle();
+            .order('created_at')
+            .limit(1);
+        const existingOrder = existingOrders?.[0];
 
         // EasyOrders' rating of how likely this customer is to take the
         // parcel (lib/easyorders-delivery-rate.ts). Shown to whoever calls to
@@ -446,6 +450,7 @@ export async function POST(request: Request) {
 
         // 5. Create Order
         const orderRow = {
+                id: storeOrderId('easyorders', businessId, easyOrderId),
                 business_id: businessId,
                 customer_id: customerId,
                 customer_info: customerInfo,
@@ -481,6 +486,10 @@ export async function POST(request: Request) {
             ({ data: newOrder, error: orderError } = await supabase.from('orders').insert(withoutAttribution).select('id').single());
         }
 
+        if (isSameOrder(orderError)) {
+            await log("info", `order ${easyOrderId} received twice at once, saved once`);
+            return NextResponse.json({ message: 'Order already processed' }, { status: 200 });
+        }
         if (orderError || !newOrder) {
             console.error("Order Insert Error:", orderError);
             await log("error", `order ${easyOrderId} could not be saved: ${orderError?.message}`);

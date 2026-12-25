@@ -15,6 +15,7 @@
 import { admin } from "@/lib/whatsapp/server";
 import { engezOf } from "./engez";
 import { kangarooOf } from "./kangaroo";
+import { pullOtherCouriers } from "./courier-pull";
 import { loginAccurate, mapAccurateStatusToZuha } from "./accurate";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { logIntegrationActivity } from "@/lib/logs/integration-logger";
@@ -212,7 +213,13 @@ async function watchedBusinesses(): Promise<Watched[]> {
 /** Every business with Telegraf switched on; records each run in courier_watch. */
 export async function runCourierWatch(): Promise<WatchResult[]> {
     const out: WatchResult[] = [];
-    for (const b of await watchedBusinesses()) {
+    const businesses = await watchedBusinesses();
+    // Engez and Kangaroo beside Telegraf, so a slow one does not hold the other (courier-pull.ts).
+    const others = Promise.all(businesses.map(async b => {
+        const r = await pullOtherCouriers(b.id, engezOf(b.theme_config), kangarooOf(b.theme_config));
+        if (r) out.push({ business: `${b.id} ${r.courier}`, seen: r.seen, changed: r.changed, moved: 0, ...(r.error ? { error: r.error } : {}) });
+    })).catch(e => console.error("courier-pull", e));
+    for (const b of businesses) {
         const cfg = b.theme_config.integrations.shipping.telegraph;
         if (!cfg?.enabled || !cfg.username || !cfg.password) continue;
         try {
@@ -226,5 +233,6 @@ export async function runCourierWatch(): Promise<WatchResult[]> {
             logIntegrationActivity(b.id, "Telegraph", "error", `Courier watch failed: ${msg}`);
         }
     }
+    await others;
     return out;
 }

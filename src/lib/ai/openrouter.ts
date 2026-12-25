@@ -85,7 +85,7 @@ export function parseJson<T>(text: string | null | undefined): T | null {
 }
 
 export interface RunLog {
-    businessId: string; kind: "address_check" | "address_fill" | "sales";
+    businessId: string; kind: "sales" | "product_finder";
     orderId?: string | null; phone?: string | null; model?: string;
     inputTokens?: number; outputTokens?: number; cost?: number;
     ok: boolean; error?: string | null; summary?: string | null;

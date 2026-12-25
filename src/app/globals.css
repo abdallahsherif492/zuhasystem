@@ -20,6 +20,9 @@
   --color-chart-3: var(--chart-3);
   --color-chart-2: var(--chart-2);
   --color-chart-1: var(--chart-1);
+  --color-gain: var(--gain);
+  --color-loss: var(--loss);
+  --color-spent: var(--spent);
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
@@ -70,6 +73,10 @@
   --chart-3: color-mix(in oklch, var(--primary) 60%, var(--background));
   --chart-4: color-mix(in oklch, var(--primary) 65%, white);
   --chart-5: color-mix(in oklch, var(--primary) 75%, white);
+  /* Money made, lost and spent. The first two stay apart for colour-blind eyes, on both backgrounds. */
+  --gain: #0d9488;
+  --loss: #dc3c3d;
+  --spent: #94a3b8;
   --sidebar: color-mix(in oklch, var(--secondary) 3%, var(--background));
   --sidebar-foreground: var(--secondary);
   --sidebar-primary: var(--primary);
@@ -104,6 +111,9 @@
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
+  --gain: #0fae92;
+  --loss: #ef6a6a;
+  --spent: #64748b;
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.488 0.243 264.376);

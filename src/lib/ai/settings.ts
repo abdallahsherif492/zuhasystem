@@ -1,13 +1,10 @@
 /**
  * The AI's settings, kept in businesses.theme_config.ai and set from
- * Settings → «الذكاء الاصطناعي». Both parts start off: nothing calls the
- * model until the owner switches it on.
+ * Settings → «الذكاء الاصطناعي». It starts off: nothing calls the model until
+ * the owner switches it on. (Addresses are read by rules, not by a model:
+ * lib/orders/address.ts.)
  */
 export interface AiSettings {
-    /** When a customer confirms on WhatsApp, the address and governorate are read by the AI (lib/ai/address-check.ts). */
-    address_check: boolean;
-    /** The model for the address check: short, cheap calls. */
-    check_model: string;
     /** When the chosen model fails or is too slow (free ones often are): this one answers instead; "" = none (the moderator takes it). */
     fallback_model: string;
     sales: SalesSettings;
@@ -43,8 +40,6 @@ export const AI_MODELS: { id: string; label: string; free?: boolean }[] = [
 ];
 
 export const AI_DEFAULTS: AiSettings = {
-    address_check: false,
-    check_model: "anthropic/claude-haiku-5.5",
     fallback_model: "anthropic/claude-haiku-5.5",
     sales: {
         enabled: false,
@@ -65,9 +60,6 @@ export function aiSettingsOf(themeConfig: unknown): AiSettings {
     const saved = ((themeConfig as { ai?: Partial<AiSettings> } | null | undefined)?.ai || {}) as Partial<AiSettings>;
     const sales = { ...AI_DEFAULTS.sales, ...(saved.sales || {}) };
     return {
-        ...AI_DEFAULTS,
-        ...saved,
-        check_model: allowed(saved.check_model, AI_DEFAULTS.check_model),
         fallback_model: saved.fallback_model === "" ? "" : allowed(saved.fallback_model, AI_DEFAULTS.fallback_model),
         sales: {
             ...sales,

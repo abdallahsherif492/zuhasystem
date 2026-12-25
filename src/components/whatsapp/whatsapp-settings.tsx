@@ -23,7 +23,8 @@ import { WorkloadAlertsSettings } from "@/components/whatsapp/workload-alerts-se
 import { WhatsAppCost } from "@/components/whatsapp/whatsapp-cost";
 import { SupplierFeedSettings } from "@/components/whatsapp/supplier-feed-settings";
 import { OrderCampaign } from "@/components/whatsapp/order-campaign";
-import { CONFIRM_TEMPLATES, ORDER_EVENTS, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
+import { ConfirmStepsSettings } from "@/components/whatsapp/confirm-steps-settings";
+import { CONFIRM_TEMPLATES, ORDER_EVENTS, deliveryTimes, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 
 /**
  * Settings → WhatsApp, below the connected number: the message templates and
@@ -81,10 +82,12 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
         if (!settings) return;
         setSaving(true);
         const { data: fresh } = await supabase.from("businesses").select("theme_config").eq("id", businessId).single();
-        const theme_config = { ...(fresh?.theme_config || {}), whatsapp: settings };
+        const clean = { ...settings, confirm_steps: { ...settings.confirm_steps, times: deliveryTimes(settings.confirm_steps.times) } };
+        const theme_config = { ...(fresh?.theme_config || {}), whatsapp: clean };
         const { data, error } = await supabase.from("businesses").update({ theme_config }).eq("id", businessId).select("id");
         setSaving(false);
         if (error || !data?.length) { toast.error("ما اتحفظش. الأونر أو الأدمن بس اللي يقدر يغيّر الإعدادات."); return; }
+        setSettings(clean);
         toast.success("اتحفظ.");
     };
 
@@ -124,6 +127,7 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
 
             <TabsContent value="auto" className="mt-0">
                 <div className="grid items-start gap-4 lg:grid-cols-2">
+                {settings && <ConfirmStepsSettings businessId={businessId} settings={settings} set={set} manager={manager} statusOf={n => (meta ? byName.get(n)?.status : null)} saving={saving} onSave={save} />}
                 {settings && (
                     <section className="space-y-3 rounded-2xl border bg-card p-5">
                         <h2 className="text-lg font-bold">رسايل بتتبعت لوحدها</h2>
@@ -169,7 +173,7 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
                                 <ConditionsEditor title="ماعدا الأوردرات اللي" match={settings.auto_confirm_rule.match} conditions={settings.auto_confirm_rule.conditions} disabled={!manager}
                                     empty="مفيش استثناءات: كل الأوردرات بتتأكد لوحدها (غير الحالات اللي فوق)."
                                     onChange={patch => set({ auto_confirm_rule: { ...settings.auto_confirm_rule, ...patch } })} />
-                                <p className="mt-2 text-xs text-muted-foreground">الأوردر اللي داخل في الشروط دي مابيتأكدش لوحده: بيفضل للمودريتور، والعميل بيوصله «استلمنا تأكيدك وهنراجع طلبك».</p>
+                                <p className="mt-2 text-xs text-muted-foreground">الأوردر اللي داخل في الشروط دي مابيتأكدش لوحده: بيفضل للمودريتور، والعميل بيوصله إننا هنراجع طلبه ونأكده معاه.</p>
                             </div>
                         )}
                         <label className="flex items-start justify-between gap-4 border-t pt-4">
@@ -202,14 +206,16 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
                             </div>
                         )}
                         <div className="grid gap-3 sm:grid-cols-3">
-                            <div className="space-y-1.5"><Label>الديبوزت (جنيه)</Label><Input type="number" min={0} value={settings.deposit_amount} disabled={!manager} onChange={e => set({ deposit_amount: Number(e.target.value) || 0 })} /></div>
+                            <div className="space-y-1.5"><Label>{settings.deposit_rule.enabled ? "الديبوزت لو الشحن مش معروف" : "الديبوزت (جنيه)"}</Label><Input type="number" min={0} value={settings.deposit_amount} disabled={!manager} onChange={e => set({ deposit_amount: Number(e.target.value) || 0 })} /></div>
                             <div className="space-y-1.5"><Label>رقم انستا باي</Label><Input dir="ltr" value={settings.deposit_instapay} disabled={!manager} onChange={e => set({ deposit_instapay: e.target.value })} /></div>
                             <div className="space-y-1.5"><Label>محفظة كاش</Label><Input dir="ltr" value={settings.deposit_wallet} disabled={!manager} onChange={e => set({ deposit_wallet: e.target.value })} /></div>
                         </div>
-                        <div className="max-w-xs space-y-1.5">
-                            <Label>العنوان يعتبر ناقص لو أقل من (كلمة)</Label>
-                            <Input type="number" min={1} value={settings.min_address_words} disabled={!manager} onChange={e => set({ min_address_words: Number(e.target.value) || 1 })} />
-                        </div>
+                        {!settings.address_check.enabled && (
+                            <div className="max-w-xs space-y-1.5">
+                                <Label>العنوان يعتبر ناقص لو أقل من (كلمة)</Label>
+                                <Input type="number" min={1} value={settings.min_address_words} disabled={!manager} onChange={e => set({ min_address_words: Number(e.target.value) || 1 })} />
+                            </div>
+                        )}
                         {manager && <Button onClick={save} disabled={saving}>{saving && <Loader2 className="me-2 h-4 w-4 animate-spin" />}احفظ</Button>}
                     </section>
                 )}

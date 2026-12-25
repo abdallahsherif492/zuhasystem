@@ -91,7 +91,7 @@ async function trace(status: "success" | "error" | "info", message: string, deta
     await admin.from("integration_logs").insert({ business_id: businessId, integration_name: "WhatsApp", status, message, details }).then(() => undefined, () => undefined);
 }
 
-// A customer's «تأكيد» may wait on the AI reading the address (a free model up to 15 s, then the fallback).
+// A piece of an address waits a few seconds for the rest of it (lib/whatsapp/confirm-flow.ts), and an offer follows a confirmation.
 export const maxDuration = 60;
 
 export async function POST(request: Request) {

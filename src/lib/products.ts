@@ -70,6 +70,19 @@ export function productError(e: { code?: string; message?: string; hint?: string
 
 export const margin = (price: number, cost: number) => (price > 0 ? Math.round(((price - cost) / price) * 100) : null);
 
+/**
+ * What is wrong with a cost that is not under the price, or null. A price of
+ * zero is a gift or a service line, not a mistake.
+ */
+export function costWarning(price: number, cost: number): "swapped" | "equal" | null {
+    if (!(price > 0) || !(cost > 0) || cost < price) return null;
+    return cost > price ? "swapped" : "equal";
+}
+export const COST_WARNING = {
+    swapped: "التكلفة أكبر من سعر البيع. اتأكد إنهم مش متبدلين.",
+    equal: "التكلفة زي سعر البيع، يعني مفيش ربح. اتأكد من الرقمين.",
+};
+
 export const egp = (v: number) =>
     `⁦${Math.round(v) < 0 ? "−" : ""}${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(Math.abs(v))}⁩ ج.م`;
 

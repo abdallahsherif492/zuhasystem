@@ -16,7 +16,7 @@ const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
 const when = (v: string | null | undefined) => (v ? new Date(v).toLocaleString("ar-EG", { dateStyle: "medium", timeStyle: "short" }) : "لسه");
 
 /**
- * The Meta ad account on the Ads page: connect it (owners and admins; the
+ * The Meta ad account, on the Ads page and its tools: connect it (owners and admins; the
  * token stays on the server), pull its numbers for the chosen period, and
  * fetch where older store orders came from (their utm tags) from EasyOrders.
  * Everything runs only when pressed.
@@ -103,7 +103,7 @@ export function MetaConnection({ businessId, from, to, onSynced, onStatus }: { b
                 <Plug className="h-5 w-5 mt-0.5 text-muted-foreground shrink-0" />
                 <div className="text-sm">
                     <p className="font-medium">اربط الحساب الإعلاني عشان الأرقام تتسحب لوحدها</p>
-                    <p className="text-muted-foreground">من غير ربط، التحليل بيشتغل على التقارير المرفوعة بس (من غير Ad sets ولا ميزانيات ولا أرقام الفيديو).</p>
+                    <p className="text-muted-foreground">تقرير الإعلانات والتعديلات بيتعملوا من أرقام ميتا نفسها، فمش هيشتغلوا من غير ربط.</p>
                 </div>
             </div>
             {status.manager ? (
@@ -113,7 +113,7 @@ export function MetaConnection({ businessId, from, to, onSynced, onStatus }: { b
                         <Input id="act" dir="ltr" placeholder="act_1234567890" value={form.id} onChange={e => setForm(f => ({ ...f, id: e.target.value }))} />
                     </div>
                     <div className="space-y-1.5">
-                        <Label htmlFor="tok">توكن System User (صلاحية ads_read)</Label>
+                        <Label htmlFor="tok">توكن System User (ads_read، وكمان ads_management عشان يقدر يعدّل)</Label>
                         <Input id="tok" dir="ltr" type="password" autoComplete="off" value={form.token} onChange={e => setForm(f => ({ ...f, token: e.target.value }))} />
                     </div>
                     <Button onClick={connect} disabled={busy !== null || !form.id || form.token.length < 20}>
