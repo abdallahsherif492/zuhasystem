@@ -23,11 +23,36 @@ const CHAT = /(^| )(انا|انت|انتم|انتو|هو|هي|هما|احنا|ق
 const MANNERS = /^(تمام|تمم|طيب|طب|ماشي|حاضر|اوك|اوكي|ok|okay|okey|شكرا|شكر|متشكر|متشكره|تسلم|تسلمي|ايوه|ايوا|ايوة|اه|اها|نعم|لا|لاء|لأ|yes|no|تاكيد|تاكيد الطلب|اكد|اكيد|موافق|موافقه|السلام عليكم|سلام عليكم|وعليكم السلام|صباح الخير|مسا الخير|مرحبا|اهلا|هاي|hi|hello|الو|يا فندم|حضرتك|ان شا الله|انشالله|بس كده|خلاص|شكرا جدا|شكرا لحضرتك|ربنا يخليك|image|audio|video|sticker|document)$/;
 const SAME = /(زي ما|زى ما|زي ماهو|زي ما هو|نفس العنوان|نفسه|مكتوب|موجود عندك|عندكم العنوان|العنوان عندك|العنوان موجود|العنوان صح|صح كده|العنوان مظبوط|مظبوط كده|كاتب العنوان|كتبت العنوان|كتبته|باعته|بعته|بعت العنوان|هو ده العنوان|ده العنوان|كده العنوان)/;
 
+/**
+ * Words of somebody talking: about themselves, the parcel, or when. «ممكن الأسبوع القادم على يوم ٥/١» has a number and
+ * a name in it, and «بعد يومين فقط» starts like a landmark; neither is where they live.
+ */
+const SPEECH = new Set(foldAddress(`انا انت انتي انتم انتو هو هي هما احنا نحن حضرتك حضرتكم حضراتكم ممكن ينفع ياريت يريت ارجو برجاء رجاء محتاج محتاجه محتاجين عايز عايزه وعايز عايزين عاوز عاوزه وعاوز
+    اطلب طلبت طلبته طلبتها طلبتو المطلوب مطلوب استلم هستلم هستلمه هيستلمه يستلم الاستلام استلام استلمت استلمته اوصل يوصل يوصلني يوصلي يوصله توصل توصلني يوصلو توصلوه وصلني وصلت وصل بيوصل بيوصلي تبعتوه تبعتوها
+    ابعت ابعتوه هبعت هبعته بعت بعتت بعتلي تبعتلي تبعتولي ابعتلي هصورك ارجع هرجع رجعت رجعته مرجعتوش يتصل يتصلو تتصلو اتصل اتصلو اتصلت الاتصال يرن رن يرنلي يكلمني يكلمنى كلمني كلموني كلمونى يبلغني قال قالت قالي
+    قالو وقالت بيقولو قولت قلت اقول اشوف اشوفها شوفت فاكرين لقيته لقيتها اشتريته اتحرك اجي نتقابل جايه جاي جالي خليه يخليه خليني خلي اصحح اعدل اغير اجهز اكون بكون هكون ببقى ببقي هبقي هبقا موجود موجوده متواجد متواجده
+    بكره بكرا امبارح النهارده انهارده اليوم غدا يوم بيوم يومين بيومين ايام اسبوع الاسبوع اسبوعين الشهر شهر الساعه ساعه ساعتها وقتها وقت الوقت اوقات دلوقتي دلوقت حاليا الجاي القادم تاخير تاخرت تاخيركم تاجيل اجازه الاجازه مده شغلي
+    الاوردر اوردر الاوردرا الطلب طلبي منتج المنتج منظم قطعه قطع عدد كرتونه الرساله الحساب الحسابات خصم خصمهم مصاريف جنيه فيزا الاعلان الاهتمام الرد ترد ردت هيرد الشحن شحن المندوب مندوب محترمه حراميه ونصابه نصابه سييه
+    عشان علشان لان لاني لكن بس لو مش مفيش ليه يعني كمان عندك عندكم انو انه انها زي اي كده وكده شكرا اسف اسفه معلش طبعا خلاص للاسف باذن شاء شا شاالله انشاالله انشالله فضلك سمحت لوسمحت اذن اذنك بينا ولا`).split(/\s+/).filter(Boolean));
+/** «بعد يومين»، «قبل الأحد»، «قبل الحضور»: a time that starts like a landmark. */
+const WHEN = /^(بعد|قبل|عند|من) (ال)?(\d|يوم|بيوم|ايام|اسبوع|شهر|ساع|بكر|غد|اليوم|النهارده|سبت|احد|اثنين|اتنين|ثلاثا|تلات|اربعا?|خميس|جمعه|عصر|مغرب|ضهر|ظهر|عشا|فجر|صبح|قدوم|حضور|مجي|وصول|استلام|توصيل|تسليم|اذن|كده|كدا)|^(بقاله|بقالو) (مده|كتير|اسبوع|شهر|يوم)/;
+/** What in the message is surely a place: a street, a numbered building, a floor, an apartment, an area we know, a landmark that is not a time. */
+function solid(r: AddressReading): number {
+    const time = !!r.landmark && WHEN.test(clean(r.landmark));
+    return [r.street && !r.implicit && r.street !== r.area, r.building && !r.loose && /\d/.test(r.building), r.floor, r.apartment, r.known, r.landmark && !time].filter(Boolean).length;
+}
+/** More talk than place. */
+function speaks(c: string, r: AddressReading): boolean {
+    const said = new Set(c.split(" ").filter(w => SPEECH.has(w) || (w.startsWith("و") && SPEECH.has(w.slice(1))))).size, sure = solid(r);
+    return said >= 1 && (sure === 0 ? r.marks > 0 || said >= 2 : said >= (sure === 1 ? 2 : 2 * sure + 1));
+}
+
 const PIN = /(?<![\d.])(-?\d{1,2}\.\d{4,})\s*,\s*(-?\d{1,3}\.\d{4,})/;
 const MAP = /(https?:\/\/)?\S*(maps\.google|google\.\S+\/maps|goo\.gl)\S*/i;
 
 const clean = (s: string) => foldAddress(s).replace(/[^\p{L}\p{N}\s]+/gu, " ").replace(/\s+/g, " ").trim();
-const wordsOf = (s: string) => clean(s).split(" ").filter(w => w.length > 1 || /\d/.test(w));
+/** «العماره2» is two words, «F25» one. */
+const wordsOf = (s: string) => clean(s).replace(/([\u0600-\u06ff])(?=\d)|(\d)(?=[\u0600-\u06ff])/g, "$1$2 ").split(" ").filter(w => w.length > 1 || /\d/.test(w));
 
 /** The order's address without the labels and phone numbers people paste with it. */
 export function tidyAddress(text: string): string {
@@ -70,7 +95,7 @@ export function readAddressMessage(body: string | null | undefined, opts: Addres
         if (!c || MANNERS.test(c)) return false;
         const r = readAddress(l, opts);
         if (TALK.test(c) || /[?؟]/.test(l)) return r.marks >= 3;
-        return true;
+        return !opts.asked || SAME.test(c) || !speaks(c, r);
     });
     const text = tidyAddress(kept.join("\n"));
     if (!text) return { kind: "none" };
@@ -131,10 +156,14 @@ const valueOf = (part: string | null): string => {
     return w || "";
 };
 
+/** Words that name nothing by themselves: «شارع»، «رقم»، «بجوار». */
+const PLAIN = new Set(foldAddress(`شارع الشارع ش street st طريق حاره عماره العماره عمارت برج البرج مبني عقار بيت البيت منزل المنزل فيلا رقم الرقم نمره الدور دور الطابق طابق شقه الشقه شقت عند جنب جمب بجنب بجوار جوار بجانب جانب امام قدام قصاد مقابل
+    خلف ورا بعد قبل من في ف فى علي على ع الي الى ناحيه قريب قريبه بالقرب قرب متفرع تقاطع مدينه مدينة قريه القريه مركز محافظه المحافظه منطقه المنطقه العنوان عنوان هو هي و او يا نفسها نفسه اول اخر ال`).split(/\s+/).filter(Boolean));
+
 /**
- * The order's address after a message about it. Whole and better: the message
- * replaces it. A piece: it is added. When the two disagree about a number, the
- * new one takes the old one's place, so the courier never reads both.
+ * The order's address after a message about it. What they wrote first is what the parcel goes to, so a message is
+ * added to it («بالقرب من مرور فيصل»), and a number they correct takes the old one's place. Only two kinds of message
+ * stand in its stead: one that says all of it again, and more; and one about another place.
  */
 export function mergeAddress(base: string, answer: string, ctx: AddressContext = {}): { address: string; changed: boolean; reading: AddressReading } {
     const old = String(base || "").trim(), add = String(answer || "").trim();
@@ -149,39 +178,59 @@ export function mergeAddress(base: string, answer: string, ctx: AddressContext =
     }
     const o = wordsOf(old), a = wordsOf(add);
     const has = (list: string[], w: string) => list.includes(w) || list.some(x => x.length > 4 && w.length > 4 && (x.includes(w) || w.includes(x)));
-    const repeated = a.filter(w => has(o, w)).length / (a.length || 1);
-    const covered = o.filter(w => has(a, w)).length / (o.length || 1);
+    const names = (list: string[]) => list.filter(w => !PLAIN.has(w));
     const now = readAddress(add, ctx);
     const done = (address: string) => ({ address, changed: address !== old, reading: readAddress(address, ctx) });
     const PARTS = ["area", "street", "block", "building", "floor", "apartment", "landmark"] as const;
-    const real = (r: AddressReading, p: typeof PARTS[number]) => p === "street" && r.block ? null : r[p];
-    /** The old area comes along when the message has none. */
-    const withArea = (s: string) => !now.area && before.area ? `${s}، ${raw(old, before.area)}` : s;
+    /** A main road that is also its area («فيصل»، «الهرم») says where, not which street. */
+    const part = (r: AddressReading, p: typeof PARTS[number]) => p === "street" && (r.block || (r.street && r.area && clean(r.area).includes(clean(r.street)))) ? null : r[p];
+    /** «العمارة 2» is in «… الدور الأرضي العمارة2». */
+    const tight = (t: string) => clean(t).replace(/ /g, ""), written = (t: string, p: string | null) => !!p && new RegExp(`${tight(p)}(?!\\d)`).test(tight(t));
+    /** The old area comes along when the message names none we know. */
+    const withArea = (s: string) => before.area && (before.known ? !now.known : !now.area) && !names(wordsOf(before.area)).every(w => has(a, w)) ? `${s}، ${raw(old, before.area)}` : s;
+    const DOOR = ["building", "floor", "apartment"] as const;
+    /** A number of theirs that is not the one we have. */
+    const corrects = (p: typeof DOOR[number]) => !!valueOf(now[p]) && !!valueOf(before[p]) && valueOf(now[p]) !== valueOf(before[p]) && !(p === "building" && (now.loose || before.loose)) && !written(old, now[p]);
 
-    // The same words again: nothing new.
-    if (repeated >= 0.95 || (repeated >= 0.85 && a.length <= o.length && now.missing.length >= before.missing.length)) return same;
+    // Nothing in it that is not there already.
+    if (old && !DOOR.some(corrects) && !(before.loose && now.building && !now.loose) && !names(a).some(w => !has(o, w)) && !PARTS.some(p => part(now, p) && !part(before, p) && !written(old, now[p]))) return same;
     // There was nothing to build on.
     if (!old || !PARTS.some(p => before[p])) return done(add);
     // Everything that was there, and more.
-    if (covered >= 0.8) return done(withArea(add));
-    const lost = PARTS.filter(p => real(before, p) && !real(now, p));
-    if (now.complete && now.area && lost.every(p => p === "landmark" || p === "block" || p === "area")) return done(add);
+    const left = names(o).filter(w => !has(a, w) && !(/\d/.test(w) && (now.building || now.floor || now.apartment)));
+    if (left.length <= Math.max(names(o).length >= 3 ? 1 : 0, names(o).length * 0.2) && !PARTS.some(p => p !== "area" && part(before, p) && !part(now, p))) return done(withArea(add));
 
-    const newStreet = !!real(now, "street") && !!real(before, "street") && !clean(now.street!).includes(clean(before.street!)) && !clean(before.street!).includes(clean(now.street!));
-    // Another street: another place. The message is the address now.
-    if (newStreet && (now.building || now.landmark || now.floor)) return done(withArea(add));
+    // «متفرع من شارع كذا»، «امام شارع كذا»: a street named to say where theirs is.
+    const at = now.street ? rawRun(add, now.street) : null;
+    const aside = !!at && /^(متفرع|تقاطع|من) /.test(clean(now.street!)) || !!at && /(متفرع|تقاطع|ناصيه|امام|قدام|قصاد|خلف|ورا|بعد|قبل|من|عند|جنب|جمب|بجوار|مقابل|بين)( من)?$/.test(clean(add.slice(0, at.from)));
+    const streetOf = (r: AddressReading) => names(wordsOf(r.street || ""));
+    const newStreet = !!part(now, "street") && !aside && streetOf(now).length > 0 && !streetOf(now).every(w => has(o, w));
+    // «قدام مترو فيصل»: the name of the landmark, not where they moved to.
+    const where = rawRun(add, now.area), by = rawRun(add, now.landmark), attached = !!where && !!by && where.from >= by.from && where.from - by.to <= 1;
+    const elsewhere = now.known && before.known && !attached && !has(names(o), clean(now.area!)) && !has(names(a), clean(before.area!)) && !names(wordsOf(now.area!)).some(w => has(o, w)) && !names(wordsOf(before.area!)).some(w => has(a, w));
+    // Another street, or another town: another place. The message is the address now.
+    if (newStreet && part(before, "street") && (elsewhere || now.building || now.landmark || now.floor)) return done(withArea(add));
+    if (elsewhere && now.complete && (newStreet || now.village || now.building || now.floor || now.apartment)) return done(add);
+
     let next = old, rest = add;
-    for (const p of ["building", "floor", "apartment"] as const) {
-        const was = valueOf(before[p]), is = valueOf(now[p]);
-        if (!was || !is || was === is || (p === "building" && (now.loose || before.loose))) continue;
+    for (const p of DOOR) {
+        if (!corrects(p)) continue;
         const from = rawRun(next, before[p]), take = rawRun(rest, now[p]);
         if (!from || !take) continue;
         next = next.slice(0, from.from) + rest.slice(take.from, take.to) + next.slice(from.to);
         rest = `${rest.slice(0, take.from)} ${rest.slice(take.to)}`;
     }
-    rest = rest.replace(/\s{2,}/g, " ").replace(/(^[\s،,.\-/]+)|([\s،,.\-/]+$)/g, "");
-    const adds = wordsOf(rest).some(w => !has(o, w));
+    // «عمارة 14 مش 12»
+    rest = rest.replace(/(^|\s)(مش|وليس|ليس|بدل)\s+[0-9٠-٩]+(?=\s|$)/g, " ").replace(/\s{2,}/g, " ").replace(/(^[\s،,.\-/]+)|([\s،,.\-/]+$)/g, "");
+    const more = wordsOf(rest), nowParts = readAddress(rest, ctx);
+    const adds = names(more).some(w => !has(o, w)) || PARTS.some(p => part(nowParts, p) && !part(before, p) && !written(old, nowParts[p]));
     return done(adds ? `${next}، ${rest}` : next);
+}
+
+/** Is a good part of the address the store sent no longer in the one the order has now? Then the team should see both. */
+export function addressReplaced(original: string | null | undefined, now: string | null | undefined): boolean {
+    const names = (t: string | null | undefined) => wordsOf(String(t || "")).filter(w => !PLAIN.has(w)), had = names(original), has = new Set(names(now));
+    return had.length > 0 && had.filter(w => !has.has(w)).length >= Math.max(1, had.length * 0.4);
 }
 
 /** «الدور ورقم الشقة (أو علامة مميزة جنبك)»: what to ask the customer for. */

@@ -22,7 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import {
     Loader2, Check, AlertTriangle, Search, PackageSearch, Repeat, PhoneCall, HandCoins, ShoppingBasket,
-    Undo2, Link2Off, MessageSquareText, X, ListChecks,
+    Undo2, Link2Off, MessageSquareText, X, ListChecks, MapPin,
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
@@ -35,6 +35,7 @@ import { ClaimBadge, FlowActions, FlowInstruction, HeadsUp, QueueTabs, TAB_NAME,
 import { DUE_STATES, WAITING_STATUSES, byDue, claimedByOther, isMine, nextTryToast, queueStateOf, shortName, stepOf, whatsappFromOther } from "@/lib/orders/confirm-queue";
 
 import { deliveryRateOf } from "@/lib/easyorders-delivery-rate";
+import { addressReplaced } from "@/lib/orders/address-message";
 import { byCallPriority } from "@/lib/orders/call-priority";
 import { fetchDeliveryRatesAction } from "./delivery-rate-actions";
 import { MISSED_ORDERS_IN_QUEUE, MissedOrderNote } from "@/components/orders/missed-order";
@@ -1056,17 +1057,16 @@ function PlatformOrdersContent() {
      * Before both, «مستنيينك»: the customer did their part and waits for one of us.
      */
     const tabOf = (o: Order, at: number): QueueTab => {
-        const st = queueStateOf(o, at), wait = waitsForUs(steps.get(o.id), o);
+        const st = queueStateOf(o, at), cs = chatStateOf(chatStates, o.customer_info?.phone), wait = waitsForUs(steps.get(o.id), o, cs, at);
         if (wait && (st !== "scheduled" || wait.fresh)) return "ready";
         if (st === "scheduled") return st;
-        const cs = chatStateOf(chatStates, o.customer_info?.phone);
         return st === "last" || cs?.noWhatsApp || silentOnWhatsApp(cs, o.created_at) ? "call" : st;
     };
     const byState = useMemo(() => {
         const m: Record<QueueTab, Order[]> = { ready: [], call: [], new: [], whatsapp: [], last: [], scheduled: [] };
         for (const o of narrowed) m[tabOf(o, now)].push(o);
         // «مستنيينك»: those one look away from confirmed first, then whoever has waited longest.
-        const wait = (o: Order) => waitsForUs(steps.get(o.id), o)!;
+        const wait = (o: Order) => waitsForUs(steps.get(o.id), o, chatStateOf(chatStates, o.customer_info?.phone), now)!;
         m.ready.sort((a, b) => Number(wait(a).what === "person") - Number(wait(b).what === "person") || wait(a).at - wait(b).at || byDue(a, b));
         // «للاتصال»: the likeliest to end collected first: newer (a customer who ordered a
         // little while ago still remembers it and answers) and well rated by EasyOrders
@@ -1245,7 +1245,7 @@ function PlatformOrdersContent() {
         const out: HeadsUpItem[] = [];
         // Where they stopped in the steps on WhatsApp, and the deposit that must come first.
         const s = steps.get(o.id), need = needs.get(o.id), missing = missingDeposit(o);
-        const step = stepLine(s, now, o), proof = !!need && missing > 0 && s?.deposit_state === "proof";
+        const step = stepLine(s, now, o, chatStateOf(chatStates, o.customer_info?.phone)), proof = !!need && missing > 0 && s?.deposit_state === "proof";
         if (step && !(proof && ["order", "deposit"].includes(s!.step))) out.push({ key: "step", tone: step.tone, icon: ListChecks, text: step.text });
         if (need && proof) out.push({
             key: "deposit", tone: "warning", icon: HandCoins,
@@ -1268,6 +1268,11 @@ function PlatformOrdersContent() {
         });
         if (Array.isArray(o.tags) && o.tags.includes("total-mismatch")) out.push({
             key: "total", tone: "danger", icon: AlertTriangle, text: "الإجمالي مش زي اللي المتجر بعته. راجع الكميات والأسعار قبل ما تأكد.",
+        });
+        // Changed by what the customer wrote on WhatsApp, and a part of what the store sent is gone from it.
+        const first = o.customer_info?.address_original;
+        if (addressReplaced(first, o.customer_info?.address)) out.push({
+            key: "address", tone: "warning", icon: MapPin, text: <>العنوان اتغيّر من رد العميل. اللي كتبه في المتجر كان: <b>{first}</b>. اتأكد منه أنهي الصح.</>,
         });
         const rate = deliveryRateOf(o.customer_info);
         if (rate === "low" && !need) out.push({ key: "rate", tone: "danger", icon: HandCoins, text: "استلامه ضعيف: اطلب ديبوزت قبل ما تأكد. لو رفض، اتأكد من العنوان والميعاد كويس." });
@@ -1647,7 +1652,7 @@ function PlatformOrdersContent() {
                 <div className="mx-auto grid w-full max-w-3xl gap-6">
                     {drawnOrders.map(order => {
                         const info = order.customer_info || {};
-                        const waits = queueTab === "ready" ? waitsForUs(steps.get(order.id), order)?.what : undefined;
+                        const waits = queueTab === "ready" ? waitsForUs(steps.get(order.id), order, chatStateOf(chatStates, info.phone), now)?.what : undefined;
                         return (
                         <Card
                             key={order.id}

@@ -21,6 +21,8 @@ import type { Flow, FlowAction, FlowCondition, FlowEvent } from "@/lib/whatsapp/
  */
 
 type Ctx = {
+    /** The steps of confirming ask on their own («confirm:<order>»): what was asked about this order before is not asked again. */
+    once?: boolean;
     businessId: string;
     orderId: string;
     order: OrderCtx;
@@ -153,6 +155,15 @@ function fill(text: string, o: OrderCtx) {
     return text.replace(/\{الاسم\}/g, first).replace(/\{المنتجات\}/g, items).replace(/\{المبلغ\}/g, `${due} جنيه`).replace(/\{رقم_الطلب\}/g, o.id.slice(0, 8).toUpperCase());
 }
 
+/** Two rules with the same words («محتاجين ديبوزت 50 جنيه») matching one answer: they are said once. */
+async function alreadySaid(x: Ctx, text: string): Promise<boolean> {
+    let q = admin.from("whatsapp_messages").select("body").eq("business_id", x.businessId).eq("order_id", x.orderId).eq("direction", "out").neq("status", "failed");
+    if (!x.once) q = q.gte("sent_at", new Date(Date.now() - 10 * 60_000).toISOString());
+    const { data } = await q.order("sent_at", { ascending: false }).limit(40);
+    const plain = (t: string | null) => String(t || "").replace(/\s+/g, " ").trim();
+    return (data || []).some(m => plain(m.body) === plain(text));
+}
+
 async function act(a: FlowAction, x: Ctx, flow: Flow): Promise<string> {
     switch (a.type) {
         case "template": {
@@ -160,7 +171,9 @@ async function act(a: FlowAction, x: Ctx, flow: Flow): Promise<string> {
             return r.ok ? `sent ${a.template}` : `failed ${a.template}: ${r.error}`;
         }
         case "text": {
-            const ok = await say(x.businessId, x.phone, fill(a.text, x.order), x.orderId);
+            const text = fill(a.text, x.order);
+            if (await alreadySaid(x, text)) return "same text already sent";
+            const ok = await say(x.businessId, x.phone, text, x.orderId);
             return ok ? "sent text" : "text not sent (24h window closed?)";
         }
         case "status": {
@@ -232,7 +245,7 @@ export async function runReplyFlows(businessId: string, orderId: string | null, 
     const order = await loadOrder(businessId, orderId);
     if (!order) return;
     // A rule that does not say which answer it waits for («محافظته كذا» only) speaks once an order, not at every message.
-    await run(flows, { businessId, orderId, order, phone, reply: text }, f => (f.conditions.some(c => c.field === "reply") ? `reply:${messageId}` : `reply:${orderId}`));
+    await run(flows, { businessId, orderId, order, phone, reply: text, once: messageId.startsWith("confirm:") }, f => (f.conditions.some(c => c.field === "reply") ? `reply:${messageId}` : `reply:${orderId}`));
 }
 
 /**

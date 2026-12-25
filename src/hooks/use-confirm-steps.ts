@@ -90,25 +90,35 @@ const ago = (iso: string, now: number) => {
 };
 
 /** An order as this file reads it: whether anyone tried it yet, and the note the system left for whoever does. */
-interface Tried { confirm_attempts?: number | null; last_attempt_at?: string | null; last_attempt_note?: string | null }
+interface Tried { created_at?: string; confirm_attempts?: number | null; last_attempt_at?: string | null; last_attempt_note?: string | null }
+/** Their chat, as the cards know it (order-chat-status.tsx): what came since our last message, and when the last one did. */
+interface Chat { waiting: number; lastInAt: string | null }
+/** The steps answer within seconds; words still without an answer after this are for a person. */
+const ANSWERED_BY = 2 * 60_000;
 /** The system's note, while no attempt of the team's own is shown with it («آخر محاولة»). */
 export const systemNote = (o: Tried) => (!o.confirm_attempts && o.last_attempt_note) || null;
 
 /**
  * The customer did their part on WhatsApp and waits for one of the team: what for, and since when. Null when nothing
  * is asked of us. An order with a note and no steps was answered before the steps existed (or with them off).
+ * `wrote`: something the steps had no answer to («كام الشحن؟»), and nobody has answered or called since.
  */
-export function waitsForUs(s: ConfirmStep | null | undefined, o: Tried): { what: WaitsFor; at: number; fresh: boolean } | null {
+export function waitsForUs(s: ConfirmStep | null | undefined, o: Tried, chat: Chat | null, now: number): { what: WaitsFor; at: number; fresh: boolean; wrote?: boolean } | null {
+    const tried = Date.parse(o.last_attempt_at || "") || 0;
     const what = s ? (s.deposit_state === "proof" ? "proof" : s.step === "review" || s.step === "person" ? s.step : null) : systemNote(o) ? "person" : null;
-    if (!what) return null;
-    const at = s ? Date.parse(s.updated_at) || 0 : 0;
     // `fresh`: after the team's last attempt, so an appointment made then does not hide it.
-    return { what, at, fresh: !!s && at > (Date.parse(o.last_attempt_at || "") || 0) };
+    if (what) { const at = s ? Date.parse(s.updated_at) || 0 : 0; return { what, at, fresh: !!s && at > tried }; }
+    const at = chat?.waiting ? Date.parse(chat.lastInAt || "") || 0 : 0;
+    return s?.step !== "done" && at > Math.max(tried, Date.parse(o.created_at || "") || 0) && now - at > ANSWERED_BY ? { what: "person", at, fresh: true, wrote: true } : null;
 }
 
+const STOPPED_AT: Record<string, string> = {
+    twin: "سؤال الطلبين", twin_pick: "اختيار الطلب اللي يتلغي", order: "أول سؤال", deposit: "الديبوزت", address: "العنوان الكامل", contact: "تأكيد العنوان والموبايل", edit: "تعديل العنوان أو الموبايل", time: "ميعاد التوصيل",
+};
 /** Where the customer stopped, in one line for the card; null when there is nothing to say beyond «اتبعتله التأكيد». */
-export function stepLine(s: ConfirmStep | null | undefined, now: number, order: Tried = {}): { tone: "danger" | "warning" | "info"; text: string } | null {
-    const why = systemNote(order);
+export function stepLine(s: ConfirmStep | null | undefined, now: number, order: Tried, chat: Chat | null): { tone: "danger" | "warning" | "info"; text: string } | null {
+    const why = systemNote(order), wait = waitsForUs(s, order, chat, now);
+    if (wait?.wrote) return { tone: "danger", text: `كتبلنا ${ago(chat!.lastInAt!, now)} ومحدش رد عليه: كلامه في الشات.${s && STOPPED_AT[s.step] ? ` وهو واقف عند ${STOPPED_AT[s.step]}.` : ""}` };
     if (!s) return why ? { tone: "warning", text: why } : null;
     const at = ago(s.asked_at, now), done = [s.order_ok_at && "الأوردر", s.contact_ok_at && "العنوان والموبايل", s.delivery_time && `الميعاد (${s.delivery_time})`].filter(Boolean).join("، ");
     const said = done ? `وافق على ${done}، و` : "";

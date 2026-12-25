@@ -72,7 +72,8 @@ export async function startWaiting(businessId: string, opts: { max?: number; dry
         const k = last10(o.customer_info?.phone), store = o.shopify_id || o.easyorders_id;
         if (started.has(o.id)) { skip("asked", o.id); continue; }
         if (store && keep.get(store)!.id !== o.id) { skip("copy", o.id); continue; }
-        if (k.length !== 10) { skip("no_phone", o.id); continue; }
+        // A digit missing, or one too many: Meta refuses it, now and every time.
+        if (!/^1[0125]\d{8}$/.test(k)) { skip("no_phone", o.id); continue; }
         if (numbers.has(k)) { skip("same_number", o.id); continue; }
         const said = talk.get(k) || [], since = said.filter(m => Date.parse(m.sent_at) >= Date.parse(o.created_at) - 5 * 60_000);
         if (JSON.stringify(said.filter(m => m.direction === "out" && m.status === "failed").map(m => m.error)).includes("131026")) { skip("no_whatsapp", o.id); continue; }

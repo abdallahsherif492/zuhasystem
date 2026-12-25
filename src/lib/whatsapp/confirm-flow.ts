@@ -8,6 +8,7 @@ import { firstName, itemsLine, type OrderRow } from "@/lib/whatsapp/order-messag
 import { STEP_EDIT_BUTTON, STEP_YES_BUTTON, TWIN_DROP_NEW_BUTTON, TWIN_KEEP_BUTTON, TWIN_MERGE_BUTTON, TWIN_NONE_BUTTON, TWIN_ONE_BUTTON } from "@/lib/whatsapp/templates";
 import { ADDRESS_TEMPLATE, STEPS_TEMPLATE, TWIN_OUT_TEMPLATE, TWIN_TEMPLATE, whatsappSettingsOf, type DepositNeed, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 import { askCancelReason, askedToConfirm, cancelOrder, confirmedText, depositNeed, moveToPending, needWhy, note, orderAskedAbout, plain, type Incoming } from "@/lib/whatsapp/confirm-core";
+import { twinSay, type TwinSay } from "@/lib/whatsapp/twin-say";
 import { customerOrders, findTwin, twinFacts, twinText, type TwinFacts } from "@/lib/whatsapp/twins";
 import { readAddress, type AddressReading } from "@/lib/orders/address";
 import { mergeAddress, missingText, phonesIn, readAddressMessage } from "@/lib/orders/address-message";
@@ -90,25 +91,6 @@ const CANCEL = /^(الغاء|الغي|الغاء الطلب|الغي الطلب|
 /** An address that came with a wish to change or cancel something else: a person reads it before the order is confirmed. */
 const WANTS_MORE = /(^| )(الغي|الغاء|الغيه|كنسل|مش عايز|مش عايزه|مش عاوز|مش عاوزه|بدل|غير|غيرو|اغير|تغيير|لون|اللون|مقاس|المقاس|زودو|زودلي|ضيفو|ضيفلي|شيلو|شيلي|قطعتين)(?= |$)/;
 const wantsMore = (raw: string | null | undefined) => WANTS_MORE.test(plain(raw).replace(/(غير|غيرو|اغير|تغيير|بدل|اعدل|تعديل)( لي| لو سمحت)? (ال)?(عنوان|رقم)/g, " "));
-
-type TwinSay = "merge" | "one" | "none" | "keep" | "first" | "second";
-function twinSay(raw: string | null | undefined): TwinSay | null {
-    const t = plain(raw);
-    if (!t) return null;
-    const drop = /(^| )(الغي|الغو|الغاء|الغيه|شيل|شيلو|كنسل|امسح|مش عايز|مش عايزه|مش عاوز|مش عاوزه)( |$)/.test(t);
-    if (/(ادمج|دمج|اجمع|جمعو|ضم|مع بعض|شحنه واحده|اوردر واحد|طلب واحد)/.test(t) && !drop) return "merge";
-    if (drop) {
-        if (/(الاتنين|الاثنين|كلهم|الكل|كله)/.test(t)) return "none";
-        if (/(الاول|الاولاني|القديم|اول واحد)/.test(t)) return "first";
-        if (/(التاني|الثاني|الجديد|الاخير|تاني واحد)/.test(t)) return "second";
-        if (/واحد/.test(t)) return "one";
-        return null;
-    }
-    if (/(الاتنين|الاثنين|كلهم|منفصل|لوحده|زياده علي)/.test(t)) return "keep";
-    if (/^(الاول|الاولاني|القديم)( بس)?$/.test(t)) return "second"; // the one they want
-    if (/^(التاني|الثاني|الجديد|الاخير)( بس)?$/.test(t)) return "first";
-    return null;
-}
 
 const ANY_TIME = "أي وقت مناسب";
 const TIME_WORDS = /(^| )(ال)?(صبح|صباحا|ضهر|ظهر|عصر|مغرب|عشا|عشاء|ليل|ليلا|مساء|بليل|بالليل|ساعه|بكره|بكرا|النهارده|انهارده|سبت|حد|احد|اتنين|اثنين|تلات|ثلاثاء|اربع|اربعاء|خميس|جمعه|بدري|متاخر|اجازه|(بعد|قبل|من|لحد|علي) \d{1,2})(?= |$)/;
@@ -338,6 +320,11 @@ async function answerTwin(x: X, wants: TwinSay): Promise<void> {
 
     async function drop(which: "first" | "second") {
         const gone = f![which], stays = which === "first" ? f!.second : f!.first;
+        // Only the new one is wanted, and the other is with the courier: nobody but a person can stop it.
+        if (f!.kind === "out" && which === "first") {
+            return toPerson(x, `العميل عايز الطلب الجديد بس، ومش عايز القديم #${ref(gone)} اللي اتشحن: كلّمه، ولو مصمم وقّف القديم مع شركة الشحن.`,
+                "تمام 👌 وصلنا إن حضرتك عايز الطلب الجديد بس. هنكلمك بخصوص الطلب اللي في الطريق ونأكد معاك.", { twin_answer: "person" });
+        }
         if (!(await mayCancel(x, [gone.id]))) return;
         if (!(await move(x, { twin_answer: "cancel_one" }))) return;
         await betterAddress(x.businessId, stays, gone, x.s);
@@ -350,6 +337,7 @@ async function answerTwin(x: X, wants: TwinSay): Promise<void> {
 }
 
 const ref = (o: { id: string; ref_code?: string | null }) => String(o.ref_code || o.id.slice(0, 8)).toUpperCase();
+const TWIN_DONE: Record<string, string> = { merge: "دمجناهم", cancel_one: "لغينا واحد منهم", keep: "قلناله هنبعت الاتنين" };
 const MERGE_WHY: Record<string, string> = { status: "حالة واحد منهم اتغيرت", money: "فيه فلوس مدفوعة على واحد منهم", unmapped: "فيه منتج مش متربط", mismatch: "إجمالي واحد منهم مش مظبوط" };
 
 /** Settings → «إلغاء الطلب» may leave cancelling to a person, always or for some orders. */
@@ -518,6 +506,13 @@ async function find(businessId: string, m: Incoming, s: WhatsAppSettings, tapped
 }
 const FRESH = { order_ok_at: null, contact_ok_at: null, address_at: null, delivery_time: null, asks: 0, nudged_at: null, done_at: null, result: null } satisfies Partial<StepRow>;
 
+/** The last thing we wrote to them came from one of the team, by hand. */
+async function talkingToTeam(x: X): Promise<boolean> {
+    const { data } = await admin.from("whatsapp_messages").select("sent_by, template_name").eq("business_id", x.businessId).eq("customer_phone", x.phone).eq("direction", "out").neq("type", "note")
+        .order("sent_at", { ascending: false }).limit(1);
+    return !!data?.[0]?.sent_by?.includes("@") && !data[0].template_name;
+}
+
 /**
  * A customer's message, as an answer to the steps. True: handled (the rules about replies do not see it). False: not
  * one; the rest of auto-confirm.ts, the rules and the team take it.
@@ -531,6 +526,14 @@ export async function flowReply(businessId: string, m: Incoming, s: WhatsAppSett
 
     const yes = tap ? tap.answer === "yes" : isYes(m.body) || /^تاكيد كاش/.test(text), edit = tap ? tap.answer === "edit" : EDIT.test(text);
 
+    // «تمام ماشي» to a moderator's «ألغيهولك وتطلبه لما تجهز؟» is theirs to read, not an answer to the step. Only an
+    // address or a number, when that is what we wait for, is still taken; and the buttons are always ours.
+    if (m.type === "text" && !CANCEL.test(text) && await talkingToTeam(x)) {
+        const asked = ["address", "contact", "edit"].includes(x.row.step);
+        if (asked && await takePhone(x, m) || await takeAddress(x, m, asked)) return true;
+        return yes || edit;
+    }
+
     // An answer about the older order while they are being asked about the two: kept, and the question comes back.
     if (!x.row.twin_answer && x.row.step !== "twin" && x.row.step !== "twin_pick") {
         const { data: q } = await admin.from(TABLE).select("order_id").eq("twin_of", x.o.id).in("step", ["twin", "twin_pick"]).is("twin_answer", null).limit(1);
@@ -538,9 +541,19 @@ export async function flowReply(businessId: string, m: Incoming, s: WhatsAppSett
         if (at?.row && waiting(at.o)) {
             const y: X = { ...x, row: at.row, o: at.o };
             if (yes && !x.row.order_ok_at) await move(x, { order_ok_at: now() });
-            const wants = TAPPED[text] || twinSay(m.body);
+            const wants = TAPPED[text] || twinSay(m.body, y.row.step === "twin_pick");
             if (wants && !yes) { await answerTwin(y, wants); return true; }
             if (yes) { if (since(y.row.asked_at) > MIN) await advance(y); return true; }
+        }
+    }
+
+    // They answered about the two orders, and now say something else («وليس القديم»): a person puts the two right.
+    if (m.type === "text" && ["merge", "cancel_one", "keep"].includes(x.row.twin_answer || "") && !["review", "person", "done"].includes(x.row.step) && since(x.row.asked_at) < 30 * MIN) {
+        const says = twinSay(m.body);
+        if (says && says !== "keep" && says !== "merge") {
+            await toPerson(x, `العميل غيّر كلامه عن طلبيه الاتنين: كتب «${cut(String(m.body), 120)}» بعد ما ${TWIN_DONE[x.row.twin_answer!]}. كلّمه وظبّط الاتنين قبل التأكيد.`,
+                "تمام 👌 وصلنا كلامك، وهنكلمك نظبط الطلبين مع حضرتك.");
+            return true;
         }
     }
 
@@ -555,7 +568,7 @@ export async function flowReply(businessId: string, m: Incoming, s: WhatsAppSett
 
     switch (x.row.step) {
         case "twin": case "twin_pick": {
-            const wants = tap ? (tap.step === "twin" || tap.step === "twin_pick" ? tap.answer as TwinSay : null) : TAPPED[text] || twinSay(m.body);
+            const wants = tap ? (tap.step === "twin" || tap.step === "twin_pick" ? tap.answer as TwinSay : null) : TAPPED[text] || twinSay(m.body, x.row.step === "twin_pick");
             if (wants) { await answerTwin(x, wants); return true; }
             if (CANCEL.test(text)) { await answerTwin(x, "one"); return true; }
             if (yes) { if (since(x.row.asked_at) > MIN) await advance(x); return true; }
@@ -858,17 +871,23 @@ export async function runConfirmTimers(): Promise<number> {
     const hour = Number(new Date().toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: "Africa/Cairo" }));
     if (hour < 10 || hour >= 21) return 0;
     const { data, error } = await admin.from(TABLE).select("*").is("nudged_at", null).in("step", ["twin", "twin_pick", "address", "contact", "edit", "time", "after"])
-        .gte("asked_at", new Date(Date.now() - 23 * HOUR).toISOString()).lte("asked_at", new Date(Date.now() - HOUR).toISOString()).order("asked_at").limit(100);
-    if (error) return 0;
+        .gte("asked_at", new Date(Date.now() - 23 * HOUR).toISOString()).lte("asked_at", new Date(Date.now() - HOUR).toISOString()).order("asked_at").limit(500);
+    if (error || !data?.length) return 0;
+    // Who said what since yesterday, for all of them in a few reads. Those who never answered stay in this list all day,
+    // so it is long after a busy one: cut short, the ones who stopped half way would wait behind them.
+    const talks = new Map<string, { direction: string; sent_at: string; sent_by: string | null; template_name: string | null }[]>(), phones = [...new Set((data as StepRow[]).map(r => r.customer_phone))];
+    for (let i = 0; i < phones.length; i += 40) {
+        const { data: ms } = await admin.from("whatsapp_messages").select("business_id, customer_phone, direction, sent_at, sent_by, template_name").in("customer_phone", phones.slice(i, i + 40))
+            .gte("sent_at", new Date(Date.now() - 23 * HOUR).toISOString()).order("sent_at", { ascending: false }).limit(1000);
+        for (const m of ms || []) { const k = `${m.business_id} ${m.customer_phone}`; if (!talks.has(k)) talks.set(k, []); talks.get(k)!.push(m); }
+    }
     let sent = 0;
-    for (const row of (data || []) as StepRow[]) {
+    for (const row of data as StepRow[]) {
         const s = whatsappSettingsOf((await businessOf(row.business_id))?.theme_config);
         if (!stepsOn(s) || since(row.asked_at) < (row.step === "after" ? HOUR : Math.max(1, s.confirm_steps.nudge_hours) * HOUR)) continue;
-        const { data: last } = await admin.from("whatsapp_messages").select("direction, sent_at").eq("business_id", row.business_id).eq("customer_phone", row.customer_phone)
-            .gte("sent_at", new Date(Date.now() - 23 * HOUR).toISOString()).order("sent_at", { ascending: false }).limit(20);
-        const lastIn = (last || []).find(m => m.direction === "in");
-        // Never answered: the reminder of «الأتمتة» goes to them. Wrote last: the team answers.
-        if (!lastIn || Date.parse(lastIn.sent_at) < Date.parse(row.created_at) || last![0].direction === "in") continue;
+        const last = talks.get(`${row.business_id} ${row.customer_phone}`) || [], lastIn = last.find(m => m.direction === "in");
+        // Never answered: the reminder of «الأتمتة» goes to them. Wrote last, or one of the team did: the team is on it.
+        if (!lastIn || Date.parse(lastIn.sent_at) < Date.parse(row.created_at) || last[0].direction === "in" || (last[0].sent_by?.includes("@") && !last[0].template_name)) continue;
         const at = await load(row.business_id, row.order_id);
         if (!at?.row) continue;
         const x: X = { businessId: row.business_id, s, phone: row.customer_phone, row: at.row, o: at.o };
