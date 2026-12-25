@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Loader2, ShoppingCart } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { COVER_OPTIONS, HISTORY_DAYS, isReturnProduct, purchaseLines, type PurchaseLine } from "@/lib/purchases/purchase-list";
 import { loadPurchaseData, type PurchaseData } from "@/lib/purchases/purchase-data";
 import { arabicProductLabel } from "@/lib/orders/product-label";
+import { offersFor } from "@/lib/purchases/supplier-prices";
+import { BuyTag, PieceRow, ProductPicture, useSupplierPrices } from "@/components/purchases/piece-row";
 
 /**
  * «نشتري إيه» on the Purchases page: the same list as the PDF (what the open
@@ -17,20 +19,11 @@ const money = (n: number) => `${Math.round(n).toLocaleString("en-US")} ج`;
 const fold = (s: string) => s.toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/[\s\-_#]+/g, "");
 const SLOW_DAYS = 60;
 
-function Picture({ src }: { src: string | null }) {
-    const [failed, setFailed] = useState(false);
-    return (
-        <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border bg-muted/40">
-            {src && !failed ? <img src={src} alt="" loading="lazy" className="h-full w-full object-contain" onError={() => setFailed(true)} />
-                : <div className="flex h-full w-full items-center justify-center text-muted-foreground"><ShoppingCart className="h-4 w-4" /></div>}
-        </div>
-    );
-}
-
 export function StockToBuy({ businessId, query }: { businessId: string; query: string }) {
     const [data, setData] = useState<PurchaseData | null>(null);
     const [failed, setFailed] = useState(false);
     const [cover, setCover] = useState<number>(5);
+    const supplierPrices = useSupplierPrices(businessId);
     useEffect(() => {
         let gone = false;
         setData(null); setFailed(false);
@@ -67,22 +60,8 @@ export function StockToBuy({ businessId, query }: { businessId: string; query: s
     if (!lines) return <div className="flex justify-center py-16"><Loader2 className="h-7 w-7 animate-spin text-muted-foreground" /></div>;
 
     const row = (l: PurchaseLine) => (
-        <div key={l.variantId} className="flex flex-wrap items-center gap-3 border-s-4 border-s-red-500 p-3">
-            <Picture src={l.imageUrl} />
-            <div className="min-w-40 flex-1">
-                <p className="truncate font-semibold">{l.arabic || l.productName}</p>
-                <p className="truncate text-xs text-muted-foreground" dir="auto">{[l.sku, l.variantTitle].filter(Boolean).join(" · ") || l.productName}{l.vendor && <span className="ms-1.5 rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-800 dark:bg-violet-950 dark:text-violet-300">{l.vendor}</span>}</p>
-                <p className="mt-1 text-xs text-muted-foreground">سعر القطعة {l.cost ? money(l.cost) : "مش متسجل"}</p>
-            </div>
-            <div className="flex items-center gap-4 text-center text-sm tabular-nums">
-                <span><span className="block text-xs text-muted-foreground">مطلوب للأوردرات</span><b className={cn("text-lg", l.required > l.stock && "text-red-600")}>{l.required}</b></span>
-                <span><span className="block text-xs text-muted-foreground">في المخزن</span><b className="text-lg">{l.stock}</b></span>
-                <span className="min-w-28 rounded-xl bg-red-600 px-3 py-1.5 text-white">
-                    <b className="block text-lg leading-tight">اشتري {l.buy}</b>
-                    <span className="block text-xs opacity-90">{l.cost ? money(l.lineCost) : "من غير تكلفة"}</span>
-                </span>
-            </div>
-        </div>
+        <PieceRow key={l.variantId} image={l.imageUrl} title={l.arabic || l.productName} code={[l.sku, l.variantTitle].filter(Boolean).join("، ") || l.productName} vendor={l.vendor}
+            cost={l.cost} offers={offersFor(supplierPrices, l.productId, l.cost)} needLabel="مطلوب للأوردرات" need={l.required} stock={l.stock} buy={l.buy} action={<BuyTag pieces={l.buy} cost={l.cost} />} />
     );
 
     return (
@@ -122,7 +101,7 @@ export function StockToBuy({ businessId, query }: { businessId: string; query: s
                     <div className="divide-y">
                         {slowShown.slice(0, 60).map(r => (
                             <div key={r.id} className="flex flex-wrap items-center gap-3 p-3">
-                                <Picture src={r.image} />
+                                <ProductPicture src={r.image} size={48} />
                                 <div className="min-w-40 flex-1">
                                     <p className="truncate font-semibold">{r.arabic || r.productName}</p>
                                     <p className="truncate text-xs text-muted-foreground" dir="auto">{[r.sku, r.variantTitle].filter(Boolean).join(" · ") || r.productName}</p>

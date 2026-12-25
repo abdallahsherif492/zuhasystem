@@ -7,8 +7,8 @@ export function canOpenPage(path: string, role: string | null, allowed: string[]
     // Return / exchange requests: the whole team makes them and follows them.
     if (path === "/requests" || path.startsWith("/requests/")) return true;
     const normalize = (route: string) => route.replace(/^\/easy-orders(?=\/|$)/, "/platform-orders");
-    // The WhatsApp conversations go with confirming store orders.
-    if (path === "/whatsapp" || path.startsWith("/whatsapp/")) path = "/platform-orders";
+    // The WhatsApp conversations and the map of the confirmation go with confirming store orders.
+    if (path === "/whatsapp" || path.startsWith("/whatsapp/") || path === "/confirm-map") path = "/platform-orders";
     return allowed.some(route => {
         const prefix = normalize(route);
         const target = normalize(path);

@@ -1,6 +1,8 @@
 import { admin, businessOf, noInspectionLine } from "@/lib/whatsapp/server";
 import { say } from "@/lib/whatsapp/system-text";
 import { depositNeed } from "@/lib/whatsapp/confirm-core";
+import { teamTalking } from "@/lib/whatsapp/confirm-row";
+import { egp, payTo, SAY } from "@/lib/whatsapp/confirm-texts";
 import { PREPAY_PERCENT, whatsappSettingsOf, type DepositNeed, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 
 /**
@@ -25,31 +27,31 @@ import { PREPAY_PERCENT, whatsappSettingsOf, type DepositNeed, type WhatsAppSett
  * «الديبوزت» (kind «deposit», 20261229) goes the same way: the shipping paid ahead by a customer who needs to
  * (deposit_need) before the order is confirmed. No discount; the money comes off what the courier collects; and until
  * a moderator has seen it, the order stays Waiting (lib/whatsapp/confirm-flow.ts goes on with the other steps).
+ *
+ * «مصاريف الشحن» (kind «shipping», 20270102): what the courier's trip cost, from a customer who does not want a parcel
+ * that has already left (lib/whatsapp/cancel-flow.ts). The same picture, the same review; nothing changes in the order
+ * but what was paid on it.
  */
 
 const HOUR = 3_600_000;
-const egp = (n: number) => `${Math.round(n).toLocaleString("en-US")} جنيه`;
 const lower = (s: unknown) => String(s ?? "").toLowerCase().trim();
 /** Before shipping: the discount and the payment can still change what the courier collects. */
 const OPEN = new Set(["waiting", "pending", "processing", "prepared"]);
+/** The shipping of a refused parcel can be paid until the parcel is back. */
+const ON_ITS_WAY = new Set(["prepared", "shipped", "hold to redeliver", "hold_to_redeliver", "returning"]);
 
 export interface Prepay {
     id: string; business_id: string; order_id: string; customer_phone: string;
     due_before: number; discount: number; amount: number; status: string;
     requested_at: string; expires_at: string; reminded_at: string | null;
     proof_wa_id: string | null; proof_media_id: string | null; proof_at: string | null; late: boolean;
-    kind?: "prepay" | "deposit" | null;
+    kind?: "prepay" | "deposit" | "shipping" | null;
 }
 
 const firstName = (info: unknown) => String((info as { name?: string } | null)?.name || "").trim().split(/\s+/)[0] || "";
 const cairoTime = (iso: string) => new Date(iso).toLocaleTimeString("ar-EG", { hour: "numeric", minute: "2-digit", timeZone: "Africa/Cairo" });
 
-function payTo(s: WhatsAppSettings) {
-    return [
-        s.deposit_instapay ? `💳 انستا باي: ${s.deposit_instapay}` : "",
-        s.deposit_wallet ? `📱 محفظة (فودافون كاش أو أي محفظة): ${s.deposit_wallet}` : "",
-    ].filter(Boolean).join("\n");
-}
+/** Where the money goes, one line each. */
 
 /**
  * The second button: the offer for this order, and what to transfer. `confirmed`:
@@ -101,22 +103,7 @@ export async function startPrepay(businessId: string, orderId: string, phone: st
     return true;
 }
 
-/** Why the shipping is asked for first, in words that do not accuse anyone. */
-const DEPOSIT_WHY: Record<DepositNeed["reason"], string> = {
-    low_rate: "",
-    returned: "فيه طلب سابق باسم حضرتك رجع من غير استلام، ",
-    returning: "فيه طلب باسم حضرتك راجع دلوقتي من غير استلام، ",
-    on_road: "لسه عند حضرتك طلب مع شركة الشحن ما اتسلمش، ",
-};
-
-const depositText = (s: WhatsAppSettings, need: DepositNeed, amount: number, dueBefore: number) => [
-    `${DEPOSIT_WHY[need.reason]}${need.reason === "low_rate" ? "علشان" : "فعلشان"} نأكد الطلب ونجهّزه محتاجين ديبوزت بقيمة الشحن *${egp(amount)}*.`,
-    `وبيتخصم من حسابك: هتدفع للمندوب ${egp(dueBefore - amount)} بدل ${egp(dueBefore)}.`,
-    "",
-    payTo(s),
-    "",
-    "وابعتلنا صورة التحويل هنا، وهنكمّل تأكيد الطلب على طول ✅",
-].join("\n");
+const depositText = (s: WhatsAppSettings, need: DepositNeed, amount: number, dueBefore: number) => SAY.deposit({ need, amount, before: dueBefore, payTo: payTo(s) });
 /** What is left to pay on the order, and how much of it the deposit still asks for. */
 function depositSums(o: { total_amount: unknown; paid_amount: unknown }, need: DepositNeed) {
     const paid = Number(o.paid_amount) || 0, dueBefore = Math.max(0, (Number(o.total_amount) || 0) - paid);
@@ -140,6 +127,30 @@ export async function startDeposit(businessId: string, orderId: string, phone: s
         if (error) { console.error("whatsapp deposit", error.message); return false; }
     }
     return say(businessId, phone, `${first ? `${first}\n\n` : ""}${depositText(s, need, amount, dueBefore)}`, orderId);
+}
+
+/**
+ * The shipping of a parcel they do not want any more: from here on, their picture is the transfer's. Says nothing (the
+ * caller has said how much and where). False: a picture of theirs is being reviewed already.
+ */
+export async function startShippingFee(businessId: string, orderId: string, phone: string, amount: number): Promise<boolean> {
+    const at = new Date().toISOString();
+    const { data } = await admin.from("whatsapp_prepay").select("id, status, kind").eq("order_id", orderId).in("status", ["awaiting", "proof"]).maybeSingle();
+    if (data?.status === "proof") return false;
+    if (data?.kind === "shipping") return true;
+    if (data) await admin.from("whatsapp_prepay").update({ status: "expired", updated_at: at }).eq("id", data.id).eq("status", "awaiting");
+    const { error } = await admin.from("whatsapp_prepay").insert({
+        business_id: businessId, order_id: orderId, customer_phone: phone, kind: "shipping", due_before: amount, discount: 0, amount,
+        expires_at: new Date(Date.now() + 72 * HOUR).toISOString(),
+    });
+    if (error) console.error("whatsapp shipping fee", error.message);
+    return !error;
+}
+
+/** Nothing is awaited on this order any more (cancelled, put off): a picture they send later is only a picture. */
+export async function closeTransfers(orderId: string) {
+    await admin.from("whatsapp_prepay").update({ status: "expired", expires_at: new Date().toISOString(), requested_at: new Date(Date.now() - 4 * 24 * HOUR).toISOString(), updated_at: new Date().toISOString() })
+        .eq("order_id", orderId).eq("status", "awaiting");
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +242,7 @@ export async function prepayProof(businessId: string, m: { customer_phone: strin
 
     const { data: o } = await admin.from("orders").select("id, status, discount, total_amount, paid_amount")
         .eq("business_id", businessId).eq("id", offer.order_id).maybeSingle();
-    if (!o || !OPEN.has(lower(o.status))) return false; // shipped already: a person handles it from the chat
+    if (!o || !(offer.kind === "shipping" ? ON_ITS_WAY : OPEN).has(lower(o.status))) return false; // shipped already: a person handles it from the chat
 
     const media = (m.payload as { image?: { id?: string }; document?: { id?: string } } | null);
     // Taken by this message only: an album's other pictures find it taken.
@@ -241,6 +252,13 @@ export async function prepayProof(businessId: string, m: { customer_phone: strin
     }).eq("id", offer.id).eq("status", offer.status).select("id");
     if (!taken?.length) return true;
 
+    if (offer.kind === "shipping") {
+        await admin.from("orders").update({ last_attempt_note: `العميل بعت صورة مصاريف الشحن ${egp(offer.amount)} (مش عايز الطلب): راجعها من «تحويلات للمراجعة» في المحادثات.` }).eq("id", o.id);
+        const { feeMoved } = await import("@/lib/whatsapp/cancel-flow");
+        await feeMoved(businessId, o.id, "proof");
+        await say(businessId, m.customer_phone, SAY.feeProof(), o.id);
+        return true;
+    }
     if (offer.kind === "deposit") {
         await admin.from("orders").update({ last_attempt_note: `العميل بعت صورة ديبوزت ${egp(offer.amount)}: راجعها من «تحويلات للمراجعة» في المحادثات.` }).eq("id", o.id);
         // On with the steps while the money is checked; not in the steps: a moderator does the rest.
@@ -277,6 +295,10 @@ export async function runPrepayTimers() {
     for (const offer of (open || []) as Prepay[]) {
         const start = Date.parse(offer.requested_at), end = Date.parse(offer.expires_at);
         if (offer.kind === "deposit") { await depositTimer(offer, start, end, hour); continue; }
+        if (offer.kind === "shipping") { // its reminder is the open question's (confirm-timers.ts)
+            if (now >= end) await admin.from("whatsapp_prepay").update({ status: "expired", updated_at: new Date().toISOString() }).eq("id", offer.id).eq("status", "awaiting");
+            continue;
+        }
         if (now >= end) {
             const { data: moved } = await admin.from("whatsapp_prepay").update({ status: "expired", updated_at: new Date().toISOString() })
                 .eq("id", offer.id).eq("status", "awaiting").select("id");
@@ -308,10 +330,11 @@ async function depositTimer(offer: Prepay, start: number, end: number, hour: num
     }
     const s = whatsappSettingsOf((await businessOf(offer.business_id))?.theme_config);
     if (offer.reminded_at || hour < 10 || hour >= 21 || Date.now() < start + s.confirm_steps.nudge_hours * HOUR) return;
+    if ((await teamTalking(offer.business_id, offer.customer_phone) ?? Infinity) < 3 * HOUR) return; // one of us is on it with them now
     const { data: marked } = await admin.from("whatsapp_prepay").update({ reminded_at: new Date().toISOString() }).eq("id", offer.id).is("reminded_at", null).select("id");
     const { data: o } = marked?.length ? await admin.from("orders").select("status").eq("id", offer.order_id).maybeSingle() : { data: null };
     if (lower(o?.status) !== "waiting") return;
-    await say(offer.business_id, offer.customer_phone, `فاكرينك 🌸 طلبك لسه محجوز ومستني الديبوزت *${egp(offer.amount)}* (وبيتخصم من اللي هتدفعه للمندوب):\n${payTo(s)}\n\nوابعتلنا صورة التحويل هنا.`, offer.order_id);
+    await say(offer.business_id, offer.customer_phone, SAY.depositRemind({ amount: Number(offer.amount), payTo: payTo(s) }), offer.order_id);
 }
 
 /** The transfers waiting for a moderator, with their order. */
@@ -346,8 +369,8 @@ export async function reviewPrepay(businessId: string, id: string, action: "veri
     const { data: o } = await admin.from("orders").select("id, status, total_amount, paid_amount, discount, customer_info")
         .eq("business_id", businessId).eq("id", offer.order_id).maybeSingle();
     if (!o) return { ok: false, error: "الأوردر مش موجود." };
-    const deposit = offer.kind === "deposit";
-    const arrived = deposit && amount ? Math.round(amount) : Number(offer.amount);
+    const deposit = offer.kind === "deposit", shipping = offer.kind === "shipping";
+    const arrived = (deposit || shipping) && amount ? Math.round(amount) : Number(offer.amount);
     if (deposit && action === "verify") {
         const left = Math.max(0, (Number(o.total_amount) || 0) - (Number(o.paid_amount) || 0));
         if (arrived + 1 < Number(offer.amount)) return { ok: false, error: `المبلغ أقل من الديبوزت المطلوب (${egp(offer.amount)}).` };
@@ -357,7 +380,7 @@ export async function reviewPrepay(businessId: string, id: string, action: "veri
     // Taken by this answer only (two moderators at once: the second is told).
     const { data: taken } = await admin.from("whatsapp_prepay").update({
         status: action === "verify" ? "verified" : "rejected", reviewed_by: email, reviewed_at: new Date().toISOString(),
-        treasury: action === "verify" ? treasury : null, updated_at: new Date().toISOString(), ...(deposit ? { amount: arrived } : {}),
+        treasury: action === "verify" ? treasury : null, updated_at: new Date().toISOString(), ...(deposit || shipping ? { amount: arrived } : {}),
     }).eq("id", offer.id).eq("status", "proof").select("id");
     if (!taken?.length) return { ok: false, error: "زميلك راجعه قبلك." };
 
@@ -368,7 +391,7 @@ export async function reviewPrepay(businessId: string, id: string, action: "veri
         const { error: txError } = await admin.from("transactions").insert({
             business_id: businessId, transaction_date: new Date().toISOString().split("T")[0], type: "revenue",
             category: "orders_collection", order_id: o.id, amount: arrived, account_name: treasury,
-            description: `${deposit ? "ديبوزت الشحن" : `دفع مسبق انستا/محفظة (خصم ${PREPAY_PERCENT}٪)`} للأوردر #${o.id.slice(0, 8)}${firstName(o.customer_info) ? ` (${(o.customer_info as { name?: string }).name})` : ""}`,
+            description: `${shipping ? "مصاريف شحن أوردر رفضه العميل" : deposit ? "ديبوزت الشحن" : `دفع مسبق انستا/محفظة (خصم ${PREPAY_PERCENT}٪)`} للأوردر #${o.id.slice(0, 8)}${firstName(o.customer_info) ? ` (${(o.customer_info as { name?: string }).name})` : ""}`,
         });
         if (txError) {
             await admin.from("whatsapp_prepay").update({ status: "proof", reviewed_by: null, reviewed_at: null, treasury: null }).eq("id", offer.id);
@@ -376,13 +399,19 @@ export async function reviewPrepay(businessId: string, id: string, action: "veri
         }
         await admin.from("orders").update({
             paid_amount: nowPaid, payment_status: nowPaid >= total ? "Paid" : "Partially Paid",
-            last_attempt_note: deposit ? `الديبوزت ${egp(arrived)} اتأكد ودخل ${treasury}: المندوب هيحصّل ${egp(total - nowPaid)}.`
+            last_attempt_note: shipping ? `مصاريف الشحن ${egp(arrived)} اتأكدت ودخلت ${treasury}: رجّعوا الشحنة، المندوب مش هيحصّل حاجة.` : deposit ? `الديبوزت ${egp(arrived)} اتأكد ودخل ${treasury}: المندوب هيحصّل ${egp(total - nowPaid)}.`
                 : `التحويل المسبق ${egp(offer.amount)} اتأكد ودخل ${treasury}: المندوب مش هيحصّل ${nowPaid >= total ? "حاجة" : egp(total - nowPaid)}.`,
         }).eq("id", o.id);
-        await logChange(businessId, o.id, "Deposit Payment", null, `${arrived} EGP (${treasury}) — ${deposit ? "ديبوزت الشحن" : `دفع مسبق بخصم ${PREPAY_PERCENT}٪`}`, email);
+        await logChange(businessId, o.id, "Deposit Payment", null, `${arrived} EGP (${treasury}) — ${shipping ? "مصاريف شحن أوردر رفضه العميل" : deposit ? "ديبوزت الشحن" : `دفع مسبق بخصم ${PREPAY_PERCENT}٪`}`, email);
         if (deposit) {
             const { depositMoved } = await import("@/lib/whatsapp/confirm-flow");
             if (await depositMoved(businessId, o.id, quiet ? "recorded" : "paid", `تم تأكيد التحويل ✅ والباقي عند الاستلام ${egp(total - nowPaid)}.`)) return { ok: true };
+        }
+        if (shipping) {
+            const { feeMoved } = await import("@/lib/whatsapp/cancel-flow");
+            await feeMoved(businessId, o.id, "paid");
+            await say(businessId, offer.customer_phone, SAY.feePaid(), o.id);
+            return { ok: true };
         }
         if (quiet) return { ok: true };
         await say(businessId, offer.customer_phone, nowPaid >= total
@@ -391,6 +420,14 @@ export async function reviewPrepay(businessId: string, id: string, action: "veri
         return { ok: true };
     }
 
+    if (shipping) {
+        await admin.from("orders").update({ last_attempt_note: `صورة مصاريف الشحن (${egp(offer.amount)}) اتراجعت والفلوس ما وصلتش.` }).eq("id", o.id);
+        await logChange(businessId, o.id, "Deposit Payment", "صورة تحويل", "الفلوس ما وصلتش", email);
+        const { feeMoved } = await import("@/lib/whatsapp/cancel-flow");
+        await feeMoved(businessId, o.id, "asked");
+        await say(businessId, offer.customer_phone, "راجعنا الحساب وما وصلناش تحويل بالمبلغ ده 🙏 لو حوّلت فعلاً ابعتلنا صورة أوضح فيها رقم العملية.", o.id);
+        return { ok: true };
+    }
     if (deposit) {
         await admin.from("orders").update({ last_attempt_note: `صورة الديبوزت (${egp(offer.amount)}) اتراجعت والفلوس ما وصلتش: ما يتأكدش من غيرها.` }).eq("id", o.id);
         await logChange(businessId, o.id, "Deposit Payment", "صورة تحويل", "الفلوس ما وصلتش", email);

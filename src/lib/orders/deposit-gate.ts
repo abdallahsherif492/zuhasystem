@@ -36,6 +36,8 @@ const code = (ref: string | null) => (ref ? ` (#${ref})` : "");
 /** Why, for the team. */
 export function depositWhy(n: DepositNeed): string {
     if (n.reason === "low_rate") return "استلامه ضعيف على ايزي أوردر";
+    if (n.reason === "moderate_rate") return "استلامه متوسط على ايزي أوردر";
+    if (n.reason === "total") return n.over ? `الأوردر أكتر من ${n.over} جنيه` : "قيمة الأوردر كبيرة";
     if (n.reason === "returned") return `رجّع أوردر قبل كده${code(n.ref)}`;
     if (n.reason === "returning") return `عنده أوردر راجع دلوقتي${code(n.ref)}`;
     return `عنده أوردر${code(n.ref)} في الشحن${n.days ? ` من ${n.days} أيام` : " بقاله كام يوم"} ولسه ما استلمهوش`;

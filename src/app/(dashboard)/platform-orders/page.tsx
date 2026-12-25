@@ -42,6 +42,10 @@ import { MISSED_ORDERS_IN_QUEUE, MissedOrderNote } from "@/components/orders/mis
 import { OrderSummary, egp } from "@/components/orders/order-summary";
 import { SendConfirmationButton } from "@/components/whatsapp/send-confirmation";
 import { DepositGate, type GatedOrder } from "@/components/orders/deposit-gate";
+import { ConfirmDialog } from "@/components/orders/confirm-dialog";
+import { GoOnButton, canWriteTo } from "@/components/orders/go-on-button";
+import { infoPatch, saveCustomerInfo } from "@/lib/orders/customer-info";
+import { stepsOn, whatsappSettingsOf } from "@/lib/whatsapp/settings";
 import { depositMissing, depositWhy, mayWaive, refusedForDeposit, type OrderDeposit } from "@/lib/orders/deposit-gate";
 import { stepLine, useConfirmSteps, waitsForUs } from "@/hooks/use-confirm-steps";
 import { OrderChatStatus, chatStateOf, silentOnWhatsApp, useChatStates, type ChatState } from "@/components/whatsapp/order-chat-status";
@@ -669,12 +673,10 @@ function PlatformOrdersContent() {
 
     const [saveStatus, setSaveStatus] = useState<Record<string, string>>({});
 
-    // customer_info is one JSON column, so every field writes the whole object.
-    // The fields debounce independently now, which means two of them can commit
-    // within milliseconds of each other; building the payload from the render's
-    // snapshot would let the later write resurrect the older field's value.
-    // This mirror always holds the newest orders, so each save starts from what
-    // the previous one actually wrote.
+    // The fields debounce independently, which means two of them can commit
+    // within milliseconds of each other; building the card's next state from
+    // the render's snapshot would let the later one bring back the older
+    // field's value. This mirror always holds the newest orders.
     const ordersRef = useRef<Order[]>([]);
     useEffect(() => { ordersRef.current = orders; }, [orders]);
 
@@ -692,10 +694,11 @@ function PlatformOrdersContent() {
     const updateCustomerInfo = async (order: Order, field: string, value: string) => {
         const latest = ordersRef.current.find(o => o.id === order.id)?.customer_info
             ?? order.customer_info;
-        const newInfo = { ...latest, [field]: value };
+        const patch = infoPatch(field, value, currentUser?.email), newInfo = { ...latest, ...patch };
         setOrders(prev => prev.map(o => o.id === order.id ? { ...o, customer_info: newInfo } : o));
         try {
-            await handleUpdateOrder(order.id, { customer_info: newInfo });
+            // Only this field: the rest of the column stays as it is now, with what the customer has sent on WhatsApp since.
+            await enqueueSave(order.id, () => saveCustomerInfo(activeBusiness!.id, order.id, patch));
             return true;
         } catch (e) {
             toast.error(t("Failed to save"));
@@ -1028,6 +1031,25 @@ function PlatformOrdersContent() {
     const me = currentUser?.email ?? null;
     const { steps, needs, refresh: refreshSteps } = useConfirmSteps(activeBusiness?.id, orders);
     const missingDeposit = (o: Order) => depositMissing(needs.get(o.id), o.paid_amount);
+    const waSettings = useMemo(() => whatsappSettingsOf(activeBusiness?.theme_config), [activeBusiness?.theme_config]);
+    // What a customer answers on WhatsApp changes the order itself (the address, the number, two orders made one): the
+    // card follows, so nobody reads out an address the customer has already completed.
+    const answered = useRef(new Map<string, string>());
+    useEffect(() => {
+        const moved: string[] = [];
+        for (const [id, s] of steps) {
+            const mark = [s.address_at, s.contact_ok_at, s.delivery_time, s.twin_answer, s.deposit_state].join("|"), was = answered.current.get(id);
+            answered.current.set(id, mark);
+            if (was !== undefined && was !== mark) moved.push(id);
+        }
+        if (!moved.length) return;
+        (async () => {
+            await Promise.all(moved.map(id => saveQueue.current.get(id)?.catch(() => undefined)));
+            const { data } = await supabase.from('orders').select(ORDER_SELECT).in('id', moved);
+            const fresh = new Map(((data || []) as Order[]).map(o => [o.id, o]));
+            if (fresh.size) setOrders(prev => prev.map(o => fresh.get(o.id) ?? o));
+        })();
+    }, [steps]);
 
     // The WhatsApp, governorate and product filters (beside the search).
     const [waFilter, setWaFilter] = useState<WaFilter>("all");
@@ -1246,7 +1268,11 @@ function PlatformOrdersContent() {
         // Where they stopped in the steps on WhatsApp, and the deposit that must come first.
         const s = steps.get(o.id), need = needs.get(o.id), missing = missingDeposit(o);
         const step = stepLine(s, now, o, chatStateOf(chatStates, o.customer_info?.phone)), proof = !!need && missing > 0 && s?.deposit_state === "proof";
-        if (step && !(proof && ["order", "deposit"].includes(s!.step))) out.push({ key: "step", tone: step.tone, icon: ListChecks, text: step.text });
+        const goOn = s?.step === "person" && stepsOn(waSettings) && canWriteTo(chatStateOf(chatStates, o.customer_info?.phone)?.lastInAt, now);
+        if (step && !(proof && ["order", "deposit"].includes(s!.step))) out.push({
+            key: "step", tone: step.tone, icon: ListChecks,
+            text: goOn ? <><span className="block">{step.text}</span><GoOnButton businessId={activeBusiness!.id} orderId={o.id} onDone={() => refreshSteps(o.id)} className="mt-2" /></> : step.text,
+        });
         if (need && proof) out.push({
             key: "deposit", tone: "warning", icon: HandCoins,
             text: <>بعت صورة تحويل الديبوزت (<b>{egp(missing)}</b>). <button type="button" onClick={() => gate(o, need)} className="font-semibold underline underline-offset-2">شوفها وسجّلها</button></>,
@@ -1485,17 +1511,14 @@ function PlatformOrdersContent() {
             </AlertDialog>
 
             {/* One confirm dialog for the page, opened by a card's "confirm". */}
-            <AlertDialog open={!!approving} onOpenChange={o => { if (!o) setApproving(null); }}>
-                <AlertDialogContent dir="rtl">
-                    <AlertDialogHeader className="text-start sm:text-start">
-                        <AlertDialogTitle>تأكيد أوردر {approving?.customer_info?.name || ""}؟</AlertDialogTitle>
-                        <AlertDialogDescription>
-                            {formatCurrency(approving?.total_amount || 0)} — هيروح Pending ويبدأ تجهيزه.
-                        </AlertDialogDescription>
-                    </AlertDialogHeader>
+            {approving && activeBusiness && (
+                <ConfirmDialog key={approving.id} businessId={activeBusiness.id} settings={waSettings} me={currentUser?.email}
+                    order={{ id: approving.id, name: approving.customer_info?.name, total: approving.total_amount || 0 }}
+                    onClose={() => setApproving(null)}
+                    onConfirm={() => { const o = approving; setApproving(null); if (focusId === o.id) setFocusId(null); handleMoveToPending(o); }}>
                     {/* Said again at the one moment it can still be acted on:
                         after this the order goes to fulfilment alongside the other one. */}
-                    {approving && repeats.get(approving.id)?.doubleRisk && (
+                    {repeats.get(approving.id)?.doubleRisk && (
                         <div className="space-y-1 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
                             <p className="font-semibold">الرقم ده عليه أوردر مفتوح تاني:</p>
                             <p className="font-mono">
@@ -1504,19 +1527,8 @@ function PlatformOrdersContent() {
                             <p>اتأكد مع العميل إن ده أوردر جديد مش نفس الأوردر مرتين.</p>
                         </div>
                     )}
-                    <AlertDialogFooter className="gap-2">
-                        <AlertDialogCancel className="h-12">رجوع</AlertDialogCancel>
-                        <AlertDialogAction className="h-12 bg-emerald-600 text-base font-semibold text-white hover:bg-emerald-700"
-                            onClick={() => {
-                                const o = approving;
-                                setApproving(null);
-                                if (o) { if (focusId === o.id) setFocusId(null); handleMoveToPending(o); }
-                            }}>
-                            <Check className="h-5 w-5" />أكّد
-                        </AlertDialogAction>
-                    </AlertDialogFooter>
-                </AlertDialogContent>
-            </AlertDialog>
+                </ConfirmDialog>
+            )}
 
             {/* The customer must pay the shipping ahead first (Settings → WhatsApp → «لازم ديبوزت»). */}
             {activeBusiness && (
@@ -1529,6 +1541,8 @@ function PlatformOrdersContent() {
                         const settled = { ...o, paid_amount: paid, payment_status: paid > 0 ? (paid + 1 >= o.total_amount ? "Paid" : "Partially Paid") : o.payment_status };
                         setOrders(prev => prev.map(x => (x.id === o.id ? settled : x)));
                         refreshSteps(o.id);
+                        // With the steps on, the address and the time are still to be settled.
+                        if (stepsOn(waSettings)) { setApproving(settled); return; }
                         if (focusId === o.id) setFocusId(null);
                         handleMoveToPending(settled);
                     }} />

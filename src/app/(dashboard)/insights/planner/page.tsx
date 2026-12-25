@@ -109,7 +109,9 @@ export default function PlannerPage() {
     const save = async () => {
         if (!activeBusiness) return;
         setSaving(true);
-        const { data: fresh } = await supabase.from("businesses").select("theme_config").eq("id", activeBusiness.id).single();
+        const { data: fresh, error: unread } = await supabase.from("businesses").select("theme_config").eq("id", activeBusiness.id).single();
+        // The whole column is written back: over a read that failed, every other setting would be lost.
+        if (unread) { setSaving(false); toast.error("الأهداف ما اتحفظتش. جرّب تاني."); return; }
         const tc = (fresh?.theme_config || {}) as Record<string, unknown> & { planner?: { targets?: Record<string, Saved> } };
         const next = { ...(tc.planner?.targets || {}), [month]: targets };
         const { data, error } = await supabase.from("businesses").update({ theme_config: { ...tc, planner: { ...(tc.planner || {}), targets: next } } }).eq("id", activeBusiness.id).select("id");

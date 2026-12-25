@@ -106,8 +106,10 @@ export function PrepQueue({ onMoved }: { onMoved?: () => void }) {
                 });
                 for (const o of moved) syncStatusToEasyOrders(o.id, "Processing", businessId).catch(err => console.error("EasyOrders status sync", err));
             }
-            const skipped = ask.length - moved.length;
-            toast.success(`${moved.length} أوردر اتحوّلوا لـ Processing${skipped ? ` (${skipped} كانت حالتهم اتغيّرت من مكان تاني)` : ""}`);
+            toast.success(`${moved.length} أوردر اتحوّلوا لـ Processing`);
+            // Cancelled (or moved) between the printing and now: their papers are in the pile all the same.
+            const skipped = ask.filter(o => !moved.includes(o));
+            if (skipped.length) toast.warning(`طلّع من الورق: ${skipped.map(o => `#${o.id.slice(0, 8).toUpperCase()}`).join("، ")}. حالتهم اتغيّرت بعد ما اتطبعوا.`, { duration: 30_000 });
             setAsk(null);
             await load();
             onMoved?.();

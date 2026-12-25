@@ -74,10 +74,17 @@ export function roundsOf(o: QueueOrder): number {
     return o.last_attempt_reason && !ROUND_REASONS.has(o.last_attempt_reason) ? Math.max(0, n - 1) : n;
 }
 
+/**
+ * When the order began to be ours to call: as it came in, or, for one its customer put off on WhatsApp before anyone
+ * had called (lib/whatsapp/confirm-reply.ts, putOff), the day we come back to them.
+ */
+export const begins = (o: Pick<QueueOrder, "created_at" | "confirm_attempts" | "next_attempt_at">) =>
+    Math.max(Date.parse(o.created_at), !(o.confirm_attempts ?? 0) && o.next_attempt_at ? Date.parse(o.next_attempt_at) || 0 : 0);
+
 export function stepOf(o: QueueOrder, now = Date.now()): FlowStep {
     const r = roundsOf(o);
     if (r >= 2 || o.last_attempt_reason === "wrong_number") return 3;
-    if (now - Date.parse(o.created_at) > LAST_CHANCE_AFTER_MS) return 3;
+    if (now - begins(o) > LAST_CHANCE_AFTER_MS) return 3;
     return r === 1 ? 2 : 1;
 }
 
@@ -85,7 +92,7 @@ export function stepOf(o: QueueOrder, now = Date.now()): FlowStep {
 export function nextAttemptAt(o: QueueOrder): number {
     const n = o.confirm_attempts ?? 0;
     const created = Date.parse(o.created_at);
-    if (n === 0) return created;
+    if (n === 0) return begins(o);
     const last = o.last_attempt_at ? Date.parse(o.last_attempt_at) : created;
     // undefined: the column is not there yet (migration not run); compute it.
     if (o.next_attempt_at !== undefined) return o.next_attempt_at ? Date.parse(o.next_attempt_at) : last;

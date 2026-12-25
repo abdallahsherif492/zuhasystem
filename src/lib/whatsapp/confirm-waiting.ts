@@ -1,5 +1,6 @@
 import { accountOf, admin, businessOf, graph, isOutage } from "@/lib/whatsapp/server";
-import { isYes, planFirst, stepsOn } from "@/lib/whatsapp/confirm-flow";
+import { planFirst, stepsOn } from "@/lib/whatsapp/confirm-flow";
+import { cancelSaid, isYes } from "@/lib/whatsapp/confirm-words";
 import { ORDER_SELECT, sendOrderMessage, type OrderRow } from "@/lib/whatsapp/order-messages";
 import { reachOf, type Reach } from "@/lib/whatsapp/reach";
 import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
@@ -28,7 +29,7 @@ type Why = "no_phone" | "no_whatsapp" | "copy" | "same_number" | "appointment" |
 export interface WaitingRun { ok: boolean; error?: string; sent: { id: string; template: string }[]; failed: { id: string; error: string }[]; skipped: Partial<Record<Why, string[]>>; left: number; reach?: Reach }
 
 type Row = OrderRow & { created_at: string; last_attempt_note: string | null; next_attempt_at: string | null; easyorders_id: string | null; shopify_id: string | null };
-interface Msg { customer_phone: string; direction: string; template_name: string | null; status: string | null; error: unknown; body: string | null; sent_by: string | null; sent_at: string }
+interface Msg { customer_phone: string; direction: string; type: string; template_name: string | null; status: string | null; error: unknown; body: string | null; sent_by: string | null; sent_at: string }
 
 export async function startWaiting(businessId: string, opts: { max?: number; dry?: boolean; anyHour?: boolean } = {}): Promise<WaitingRun> {
     const out: WaitingRun = { ok: true, sent: [], failed: [], skipped: {}, left: 0 };
@@ -52,7 +53,7 @@ export async function startWaiting(businessId: string, opts: { max?: number; dry
     const chunks = Array.from({ length: Math.ceil(phones.length / 40) }, (_, i) => phones.slice(i * 40, i * 40 + 40));
     const [{ data: flow }, ...talks] = await Promise.all([
         admin.from("whatsapp_confirm_flow").select("order_id, customer_phone, step, first_message, order_ok_at").eq("business_id", businessId).in("order_id", orders.map(o => o.id)),
-        ...chunks.map(c => admin.from("whatsapp_messages").select("customer_phone, direction, template_name, status, error, body, sent_by, sent_at").eq("business_id", businessId).in("customer_phone", c)
+        ...chunks.map(c => admin.from("whatsapp_messages").select("customer_phone, direction, type, template_name, status, error, body, sent_by, sent_at").eq("business_id", businessId).in("customer_phone", c)
             .gte("sent_at", new Date(Date.now() - 21 * 24 * HOUR).toISOString()).order("sent_at", { ascending: false }).limit(1000)),
     ]);
     if (talks.some(t => t.error)) return stop("could not read the chats");
@@ -79,8 +80,9 @@ export async function startWaiting(businessId: string, opts: { max?: number; dry
         if (JSON.stringify(said.filter(m => m.direction === "out" && m.status === "failed").map(m => m.error)).includes("131026")) { skip("no_whatsapp", o.id); continue; }
         if (o.next_attempt_at && Date.parse(o.next_attempt_at) > Date.now()) { skip("appointment", o.id); continue; }
         // The last thing they told us was to cancel: a person's to answer.
-        if (/^\s*(إلغاء الطلب|الغاء الطلب)/.test(since.find(m => m.direction === "in")?.body || "")) { skip("said_cancel", o.id); continue; }
-        const last = said.find(m => m.direction === "out" || m.direction === "in");
+        if (["cancel", "drop"].includes(cancelSaid(since.find(m => m.direction === "in")?.body)?.kind || "")) { skip("said_cancel", o.id); continue; }
+        // «وصلنا كلامك» is not an answer (type ack), and the team's own notes are not messages.
+        const last = said.find(m => (m.direction === "out" || m.direction === "in") && m.type !== "ack" && m.type !== "note");
         if (last?.direction === "in" && !isYes(last.body || "")) { skip("unanswered", o.id); continue; }
         const person = (m: Msg) => m.direction === "out" && !m.template_name && !!m.sent_by?.includes("@");
         if (said.some(m => Date.now() - Date.parse(m.sent_at) < (person(m) ? 3 : 1) * HOUR)) { skip("talking", o.id); continue; }

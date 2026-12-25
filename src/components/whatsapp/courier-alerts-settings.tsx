@@ -12,8 +12,8 @@ import { teamName } from "@/lib/team-names";
 import type { WhatsAppSettings } from "@/lib/whatsapp/settings";
 
 /**
- * Settings → WhatsApp → «فريق الشحن» → «تهرّب / الشحن ما اتحصّلش» (lib/shipping/loss-alerts.ts): which cases are told,
- * who gets them (and who has no number yet), and the last week's.
+ * Settings → WhatsApp → «فريق الشحن» → «مشاكل التوصيل» (lib/shipping/loss-alerts.ts): what is told to everyone, what goes
+ * to the one on shift to call about, which cases, who has no number yet, and the last week's.
  */
 const KINDS = Object.keys(LOSS_LABEL) as LossKind[];
 interface Row { kind: LossKind; stage: string; status: string }
@@ -36,13 +36,20 @@ export function CourierAlertsSettings({ businessId, settings, set, manager, savi
         <section className="space-y-4 rounded-2xl border bg-card p-5">
             <label className="flex items-start justify-between gap-4">
                 <span className="max-w-2xl">
-                    <span className="flex items-center gap-2 text-lg font-bold"><Siren className="h-5 w-5 text-red-600" />تهرّب العميل، أو الشحن ما اتحصّلش</span>
-                    <span className="block text-sm leading-relaxed text-muted-foreground">أول ما شركة الشحن تسجّلها (تليغراف وانجز وكنجارو)، بتوصل رسالة واتساب بالأوردر والعميل والسبب والمطلوب دلوقتي، لكل المودريتورز مهما كان الشيفت، والأونرز.</span>
+                    <span className="flex items-center gap-2 text-lg font-bold"><Siren className="h-5 w-5 text-red-600" />مشاكل التوصيل على الواتساب</span>
+                    <span className="block text-sm leading-relaxed text-muted-foreground">أول ما شركة الشحن تسجّل مشكلة (تليغراف وانجز وكنجارو)، بتوصل رسالة بالأوردر ورقم العميل والسبب والمطلوب دلوقتي. لو العميل اتهرّب، أو الشحنة راجعة والشحن ما اتدفعش: لكل المودريتورز والأونرز.</span>
                 </span>
                 <Switch checked={v.enabled} disabled={!manager} onCheckedChange={enabled => put({ enabled })} />
             </label>
             {v.enabled && (
                 <>
+                    <label className="flex items-start justify-between gap-4 rounded-xl bg-muted/40 p-3">
+                        <span className="max-w-2xl text-sm leading-relaxed">
+                            <b>أي شحنة تانية ما اتسلمتش، عشان حد يكلم العميل</b>
+                            <span className="block text-muted-foreground">ما بيردش، تليفونه مقفول، رفض، عايز ميعاد تاني، العنوان غلط، أو الشركة هترجّعها. كل شحنة بتروح لواحد بس من اللي في الشيفت، من 9:30 الصبح لـ 10 بالليل، واللي ييجي بالليل بيوصل أول الشيفت.</span>
+                        </span>
+                        <Switch checked={v.calls} disabled={!manager} onCheckedChange={calls => put({ calls })} />
+                    </label>
                     <div className="grid gap-x-8 sm:grid-cols-2">
                         {KINDS.map(k => (
                             <label key={k} className="flex min-h-9 cursor-pointer items-center gap-2 text-sm">
@@ -51,7 +58,7 @@ export function CourierAlertsSettings({ businessId, settings, set, manager, savi
                             </label>
                         ))}
                         <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm">
-                            <Checkbox checked={v.owners} disabled={!manager} onCheckedChange={on => put({ owners: on === true })} />ابعتها للأونرز كمان
+                            <Checkbox checked={v.owners} disabled={!manager} onCheckedChange={on => put({ owners: on === true })} />التهرّب والراجع من غير شحن: للأونرز كمان
                         </label>
                     </div>
                     <div className="space-y-1 rounded-xl bg-muted/40 p-3 text-sm">

@@ -2,6 +2,8 @@ import { accountOf, admin, uploadImage, businessOf } from "@/lib/whatsapp/server
 import { reply, say } from "@/lib/whatsapp/system-text";
 import { arabicProductName } from "@/lib/whatsapp/order-messages";
 import { tappedButtonId } from "@/lib/whatsapp/chats";
+import { mayOffer } from "@/lib/whatsapp/offer-gate";
+import { SAY } from "@/lib/whatsapp/confirm-texts";
 import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
 
 /**
@@ -12,7 +14,9 @@ import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
  *
  * Sent only inside the 24-hour window (right after the customer's «تأكيد»,
  * or when a moderator confirms someone who wrote today), so it is free, and
- * once per order. A product without a photo is never offered.
+ * once per order. A product without a photo is never offered. With
+ * «التأكيد على 3 مراحل» on it goes out only when the steps ended well, with
+ * nothing open (offer-gate.ts), whoever asks for it.
  * Settings → WhatsApp → «عرض بعد التأكيد».
  */
 
@@ -192,6 +196,8 @@ export async function offerUpsell(businessId: string, orderId: string, phone: st
     const biz = await businessOf(businessId);
     const s = whatsappSettingsOf(biz?.theme_config).upsell;
     if (!s.enabled) return "off";
+    const why = await mayOffer(businessId, orderId);
+    if (why) return `not yet: ${why}`;
     if (!phone) {
         const { data: o } = await admin.from("orders").select("customer_info").eq("id", orderId).maybeSingle();
         const d = String((o?.customer_info as { phone?: string } | null)?.phone || "").replace(/\D/g, "").slice(-10);
@@ -223,7 +229,7 @@ export async function offerUpsell(businessId: string, orderId: string, phone: st
         cards.push({ pick, mediaId, name, price: offerPrice(pick.price, s.discount_percent) });
     }
     if (!cards.length) return "no usable photos";
-    const intro = `${lead ? `${lead}\n\n` : ""}🎁 عروض لطلبك بس${first ? ` يا ${first}` : ""}، بخصم ${s.discount_percent}% وبتوصلك مع نفس الطلب من غير مصاريف شحن زيادة.`;
+    const intro = `${lead ? `${lead}\n\n` : ""}${SAY.offer({ name: first, percent: s.discount_percent })}`;
 
     // A carousel: the cards side by side, each with «ضيفه لطلبي» (2 to 10 cards).
     if (cards.length >= 2) {

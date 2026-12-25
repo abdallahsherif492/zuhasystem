@@ -10,7 +10,7 @@ import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { canOpenPage } from "@/lib/navigation-access";
 import { formatCurrency } from "@/lib/utils";
-import { LayoutDashboard, ShoppingCart, Globe, Truck, Package, Box, Users, Banknote, LineChart, Settings, Ticket, Megaphone, FileText, ShoppingBag, Calendar, History, BookOpen, Wallet, AlertTriangle, Loader2, Search, Plus, LifeBuoy, Layers, PackageSearch } from "lucide-react";
+import { LayoutDashboard, ShoppingCart, Globe, Truck, Package, Box, Users, Banknote, LineChart, Settings, Ticket, Megaphone, FileText, ShoppingBag, Calendar, History, BookOpen, Wallet, AlertTriangle, Loader2, Search, Plus, LifeBuoy, Layers, PackageSearch, Workflow } from "lucide-react";
 
 /**
  * Global search, opened with Ctrl/Cmd+K from anywhere.
@@ -33,6 +33,7 @@ const DESTINATIONS: Dest[] = [
     { label: "الأوردرات", hint: "كل الأوردرات", href: "/orders", icon: ShoppingCart, keywords: "orders اوردرات طلبات" },
     { label: "أوردر جديد", hint: "إنشاء", href: "/orders/new", icon: Plus, keywords: "new order اوردر جديد انشاء create" },
     { label: "أوردرات المتاجر", hint: "محتاجة تأكيد", href: "/platform-orders", icon: Globe, keywords: "platform easyorders shopify منصات متاجر waiting" },
+    { label: "خريطة التأكيد", hint: "كل رسالة بتتبعت للعميل، وإعداداتها", href: "/confirm-map", icon: Workflow, keywords: "confirm map flow steps خريطة تأكيد فلو خطوات ديبوزت مواعيد الغاء" },
     { label: "طلبات ناقصة", hint: "سجلها والبوتات — الطلبات نفسها في جديدة من المتاجر", href: "/platform-orders/missed", icon: Globe, keywords: "missed abandoned leads ناقصة متروكة مفقودة سلة" },
     { label: "التحضير والشحن", hint: "Logistics", href: "/logistics", icon: Truck, keywords: "logistics fulfilment تحضير شحن عمليات" },
     { label: "مشاكل الشحن", hint: "أوردرات عالقة", href: "/logistics/issues", icon: LifeBuoy, keywords: "issues stuck returning hold مشاكل عالق مرتجع مؤجل متابعة" },

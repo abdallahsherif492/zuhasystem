@@ -200,7 +200,57 @@ const REMINDER_V2_BODY = [
     "⚠️ لو الطلب ماتأكدش، هيتلغي تلقائي.",
 ].join("\n");
 
+/** …to one whose address is what is missing: the reminder asks for that, not for «تأكيد» (lib/whatsapp/confirm-flow.ts). */
+const ADDRESS_REMINDER_BODY = [
+    "يا {{1}}، طلبك لسه محجوز ومستني *عنوانك الكامل* عشان نأكده ⏳",
+    "",
+    "🛍️ *طلبك:* {{2}}",
+    "💵 *هتدفع عند الاستلام:* {{3}} جنيه",
+    "",
+    "📍 *العنوان اللي عندنا:* {{4}}",
+    "⚠️ *الناقص فيه:* {{5}}",
+    "",
+    "✍️ ابعتلنا الناقص في رسالة هنا، وأول ما يوصلنا هنأكد طلبك على طول.",
+    "",
+    "⚠️ لو الطلب ماتأكدش، هيتلغي تلقائي.",
+].join("\n");
+/** …and to one who asked to put it off, a few days before the day they named. */
+const RESUME_BODY = [
+    "يا {{1}}، رجعنالك في الميعاد اللي اتفقنا عليه 🌸",
+    "",
+    "🛍️ *طلبك:* {{2}}",
+    "💵 *هتدفع عند الاستلام:* {{3}} جنيه",
+    "",
+    "✅ لو تمام دوس «أيوه ابعتوه»، ونأكده ونشحنه على طول.",
+    "🕒 لو لسه مش مناسب دوس «أجّلوه شوية».",
+].join("\n");
+export const RESUME_YES_BUTTON = "أيوه ابعتوه";
+export const RESUME_LATER_BUTTON = "أجّلوه شوية";
+/** To the warehouse, when a customer cancels an order whose paper is already there (lib/whatsapp/cancel-flow.ts). */
+const PULL_BODY = [
+    "⛔ *أوردر اتلغى: طلّعه من الورق*",
+    "",
+    "يا {{1}}، العميل لغى الأوردر ده وهو في المخزن:",
+    "📦 كود الأوردر: {{2}}",
+    "👤 العميل: {{3}}",
+    "🛍️ المنتجات: {{4}}",
+    "",
+    "طلّعه من الورق أو من الأوردرات اللي معاك، وبعدها دوس «طلعته من الورق» عشان يتلغي على السيستم.",
+    "لو خرج مع المندوب خلاص، دوس «خرج مع المندوب».",
+].join("\n");
+export const PULL_DONE_BUTTON = "طلعته من الورق";
+/** Under the parcels to call about: opens the moderator's 24 hours, and the whole list follows (lib/shipping/loss-alerts.ts). */
+export const CALLS_BUTTON = "تمام هكلمهم";
+export const PULL_LEFT_BUTTON = "خرج مع المندوب";
+
 export const TEMPLATES: TemplateDef[] = [
+    {
+        // To the warehouse, never to a customer (lib/whatsapp/cancel-flow.ts).
+        name: "team_pull_order", purpose: "للمخزن: العميل لغى أوردر وهو Processing، يطلّعه من الورق ويدوس الزرار فيتلغي",
+        body: PULL_BODY,
+        example: ["يوسف", "24B4EF7B", "ساره، الجيزة", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)"],
+        buttons: [PULL_DONE_BUTTON, PULL_LEFT_BUTTON],
+    },
     {
         // To a moderator once a day as their shift starts: their «جاهز» opens the 24-hour window,
         // so the shipping answers sent to them that day are free text (lib/whatsapp/team-alerts.ts).
@@ -226,6 +276,13 @@ export const TEMPLATES: TemplateDef[] = [
         name: "team_delivery_alert", purpose: "للمودريتورز والأونرز: عميل اتهرّب، أو شحنة راجعة من غير ما الشحن يتحصّل، لحظة بلحظة من شركات الشحن",
         body: "🚨 *تنبيه شحن يا {{1}}*\n\n{{2}}\n\nبرجاء التواصل مع العميل على طول، والتفاصيل على السيستم في صفحة متابعة الشحن.",
         example: ["مريم", "تهرّب: 24B4EF7B ساره 01012345678 (تليغراف) — رفض يستلم والشحن ما اتدفعش (85 ج): 7C1A90DE محمد 01112345678 (كنجارو)"],
+    },
+    {
+        // To the moderator on shift: parcels that were not delivered, to call now (lib/shipping/loss-alerts.ts). The button opens their 24 hours: every case follows in full, and the next ones are free.
+        name: "team_call_customer", purpose: "للمودريتور اللي في الشيفت: شحنات ما اتسلمتش ولازم حد يكلم أصحابها دلوقتي",
+        body: "📞 *مطلوب مكالمة دلوقتي يا {{1}}*\n\n{{2}}\n\nكلّم العميل واتفق معاه على ميعاد، وبلّغ شركة الشحن، وسجّل النتيجة على السيستم.",
+        example: ["مريم", "ما بيردش أو مش موجود (محاولة 2): 7C1A90DE محمد أحمد 01112345678 (تليغراف) — طلب ميعاد تاني: 24B4EF7B سارة علي 01012345678 (كنجارو)"],
+        buttons: [CALLS_BUTTON],
     },
     {
         // To the owners after a search that found something, when their 24-hour window is closed (lib/finder/tell.ts).
@@ -287,6 +344,19 @@ export const TEMPLATES: TemplateDef[] = [
         body: REMINDER_V2_BODY,
         example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655"],
         buttons: ["تأكيد الطلب", "تعديل الطلب", "إلغاء الطلب"],
+        imageHeader: true,
+    },
+    {
+        name: "order_address_reminder", purpose: "تذكير بالعنوان الناقص: للي ماردش على رسالة العنوان",
+        body: ADDRESS_REMINDER_BODY,
+        example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655", "مدينة نصر، شارع عباس العقاد", "رقم العمارة، الدور ورقم الشقة (أو علامة مميزة جنبك)"],
+        imageHeader: true,
+    },
+    {
+        name: "order_resume", purpose: "العميل كان أجّل الطلب ليوم بعيد، وجه وقته: نكمّل ولا نأجّل تاني",
+        body: RESUME_BODY,
+        example: ["ساره", "مطحنة بن وتوابل (عدد 1)، طقم بلانشات خشب (عدد 2)", "655"],
+        buttons: [RESUME_YES_BUTTON, RESUME_LATER_BUTTON, "إلغاء الطلب"],
         imageHeader: true,
     },
     {

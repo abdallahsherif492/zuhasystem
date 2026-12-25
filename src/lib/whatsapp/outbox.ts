@@ -2,7 +2,8 @@ import { admin, isOutage, businessOf } from "@/lib/whatsapp/server";
 import { sendOrderMessage } from "@/lib/whatsapp/order-messages";
 import { runEventFlows } from "@/lib/whatsapp/flows";
 import { offerUpsell } from "@/lib/whatsapp/upsell";
-import { whatsappSettingsOf, type OrderEvent } from "@/lib/whatsapp/settings";
+import { onConfirmed } from "@/lib/whatsapp/confirm-flow";
+import { stepsOn, whatsappSettingsOf, type OrderEvent } from "@/lib/whatsapp/settings";
 
 /**
  * Sends what whatsapp_outbox holds (20261125). Each queued event is sent if
@@ -85,6 +86,7 @@ export async function processOutbox(opts: { orderId?: string } = {}) {
         const order = item.order_status !== undefined ? { status: item.order_status }
             : (await admin.from("orders").select("status").eq("id", item.order_id).maybeSingle()).data;
         if (!order || !STILL[event]?.(String(order.status).toLowerCase())) { await finish("skipped", `order is ${order?.status || "gone"}`); continue; }
+        let told = false;
         if (!settingsOf.get(item.business_id)!.events[event]) await finish("skipped", "off in settings");
         else {
             const r = await sendOrderMessage(item.business_id, item.order_id, event, "system", names.get(item.business_id));
@@ -95,10 +97,17 @@ export async function processOutbox(opts: { orderId?: string } = {}) {
                 done.push({ id: item.id, status: "retry", detail: r.error });
                 continue;
             }
+            told = r.ok;
             await finish(r.ok ? "sent" : r.skipped ? "skipped" : "failed", r.ok ? undefined : r.error);
         }
-        // A moderator confirmed someone who wrote today: the offer (free inside the window).
-        if (event === "confirmed") { try { await offerUpsell(item.business_id, item.order_id, null); } catch (e) { console.error("whatsapp upsell", e); } }
+        // A moderator confirmed someone who wrote today: what is left of the steps, and the offer at their end (free
+        // inside the window). The steps off: the offer.
+        if (event === "confirmed") {
+            try {
+                if (stepsOn(settingsOf.get(item.business_id)!)) await onConfirmed(item.business_id, item.order_id, told);
+                else await offerUpsell(item.business_id, item.order_id, null);
+            } catch (e) { console.error("whatsapp after a confirmation", e); }
+        }
         // The rules for this event (Settings → WhatsApp → الأتمتة), even when its built-in message is off.
         try { await runEventFlows(item.business_id, item.order_id, event); } catch (e) { console.error("whatsapp rules", e); }
     }

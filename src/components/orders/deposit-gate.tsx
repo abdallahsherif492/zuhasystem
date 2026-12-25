@@ -90,7 +90,7 @@ function Body({ businessId, order, canWaive, onReady, onAsked, onClose }: {
             <DialogHeader className="text-start">
                 <DialogTitle className="flex items-center gap-2 text-xl"><HandCoins className="h-6 w-6 text-amber-600" />محتاج ديبوزت {egp(left)} قبل ما يتأكد</DialogTitle>
                 <DialogDescription className="text-[15px] leading-relaxed text-foreground">
-                    {order.name ? `${order.name}: ` : ""}{depositWhy(need)}. الديبوزت بقيمة الشحن وبيتخصم من اللي هيدفعه للمندوب.
+                    {order.name ? `${order.name}: ` : ""}{depositWhy(need)}. {need.reason === "total" ? "الديبوزت بيتخصم" : "الديبوزت بقيمة الشحن وبيتخصم"} من اللي هيدفعه للمندوب.
                 </DialogDescription>
             </DialogHeader>
 

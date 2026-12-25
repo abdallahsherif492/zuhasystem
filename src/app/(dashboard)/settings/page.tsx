@@ -10,6 +10,7 @@ import { MyPreferences } from "@/components/settings/my-preferences";
 import { CommissionSettings } from "@/components/settings/commission-settings";
 import { DailyTargetsSettings } from "@/components/settings/daily-targets-settings";
 import { supabase } from "@/lib/supabase";
+import { themeConfigNow } from "@/lib/theme-config";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
@@ -308,7 +309,7 @@ export default function SettingsPage() {
             }
 
             const newThemeConfig = {
-                ...(activeBusiness.theme_config || {}),
+                ...await themeConfigNow(activeBusiness.id),
                 language,
                 direction,
                 primaryColor,
@@ -367,7 +368,7 @@ export default function SettingsPage() {
             const key = Array.from(crypto.getRandomValues(new Uint8Array(12))).map(b => b.toString(16).padStart(2, "0")).join("");
             const easyorders = { ...integrations.platforms.easyorders, leadKey: key };
             const newThemeConfig = {
-                ...(activeBusiness?.theme_config || {}),
+                ...await themeConfigNow(activeBusiness!.id),
                 integrations: { ...integrations, platforms: { ...integrations.platforms, easyorders } },
             };
             const { error, data } = await supabase.from("businesses").update({ theme_config: newThemeConfig }).eq("id", activeBusiness!.id).select("id");
@@ -395,7 +396,7 @@ export default function SettingsPage() {
             
             // Save immediately
             const newThemeConfig = {
-                ...(activeBusiness?.theme_config || {}),
+                ...await themeConfigNow(activeBusiness!.id),
                 easyorders_token: newToken,
                 integrations: {
                     ...integrations,

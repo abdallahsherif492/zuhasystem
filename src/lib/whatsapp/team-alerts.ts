@@ -64,28 +64,38 @@ export function onShift(start: string | null, end: string | null, weekend: strin
     return (minute >= s && !off.has(today)) || (minute < e && !off.has(yesterday));
 }
 
-async function pickMember(businessId: string, orderId: string, members: TeamMember[]): Promise<TeamMember | null> {
-    const on = members.filter(m => m.on && m.phone.replace(/\D/g, "").length >= 10);
-    if (!on.length) return null;
-    const byEmail = new Map(on.map(m => [m.email.toLowerCase(), m]));
-    // The same moderator for the same order, while they are still on the list.
-    const { data: before } = await admin.from("whatsapp_team_alerts").select("member_email").eq("order_id", orderId).order("created_at", { ascending: false }).limit(1);
-    const sticky = before?.[0] && byEmail.get(String(before[0].member_email).toLowerCase());
-    if (sticky) return sticky;
-
-    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
+/**
+ * Who of the team hears about each of these orders: the one who already follows it, while they are still on the list,
+ * else whoever is on shift with the fewest in the last day. `here`: it cannot wait for them to come back, so the one
+ * who follows it only when they are on shift. Nobody on shift: any of them whose day off it is not.
+ */
+export async function shareOut(businessId: string, orderIds: string[], members: TeamMember[], here = false): Promise<Map<string, TeamMember>> {
+    const on = members.filter(m => m.on && m.phone.replace(/\D/g, "").length >= 10), out = new Map<string, TeamMember>();
+    if (!on.length || !orderIds.length) return out;
+    const same = (a: unknown, b: unknown) => String(a).toLowerCase() === String(b).toLowerCase();
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" }), weekday = cairo(new Date(), { weekday: "long" });
     const emails = on.map(m => m.email);
-    const [{ data: present }, { data: shifts }, { data: sent }] = await Promise.all([
+    const [{ data: before }, { data: present }, { data: shifts }, { data: sent }] = await Promise.all([
+        admin.from("whatsapp_team_alerts").select("order_id, member_email").in("order_id", orderIds).order("created_at", { ascending: false }).limit(1000),
         admin.from("attendance_logs").select("user_email").eq("business_id", businessId).eq("date", today).is("clock_out_time", null).in("user_email", emails),
         admin.from("business_users").select("user_email, shift_start, shift_end, weekend_days").eq("business_id", businessId).in("user_email", emails),
-        admin.from("whatsapp_team_alerts").select("member_email").eq("business_id", businessId).gte("created_at", new Date(Date.now() - 86_400_000).toISOString()),
+        admin.from("whatsapp_team_alerts").select("member_email").eq("business_id", businessId).gte("created_at", new Date(Date.now() - 86_400_000).toISOString()).limit(1000),
     ]);
-    const clockedIn = on.filter(m => (present || []).some(p => p.user_email.toLowerCase() === m.email.toLowerCase()));
-    const scheduled = on.filter(m => (shifts || []).some(s => s.user_email.toLowerCase() === m.email.toLowerCase() && onShift(s.shift_start, s.shift_end, s.weekend_days)));
-    const pool = clockedIn.length ? clockedIn : scheduled.length ? scheduled : on;
-    const load = (m: TeamMember) => (sent || []).filter(s => String(s.member_email).toLowerCase() === m.email.toLowerCase()).length;
-    return pool.slice().sort((a, b) => load(a) - load(b))[0];
+    const shiftOf = (m: TeamMember) => (shifts || []).find(s => same(s.user_email, m.email));
+    const clockedIn = on.filter(m => (present || []).some(p => same(p.user_email, m.email)));
+    const scheduled = on.filter(m => { const s = shiftOf(m); return !!s && onShift(s.shift_start, s.shift_end, s.weekend_days); });
+    const working = on.filter(m => !((shiftOf(m)?.weekend_days || []) as string[]).includes(weekday));
+    const pool = clockedIn.length ? clockedIn : scheduled.length ? scheduled : here && working.length ? working : on;
+    const load = new Map(on.map(m => [m, (sent || []).filter(s => same(s.member_email, m.email)).length]));
+    for (const id of orderIds) {
+        const last = (before || []).find(b => b.order_id === id), follows = last && on.find(m => same(m.email, last.member_email));
+        const member = follows && (!here || pool.includes(follows)) ? follows : pool.slice().sort((a, b) => load.get(a)! - load.get(b)!)[0];
+        out.set(id, member);
+        load.set(member, load.get(member)! + 1);
+    }
+    return out;
 }
+const pickMember = async (businessId: string, orderId: string, members: TeamMember[]) => (await shareOut(businessId, [orderId], members)).get(orderId) ?? null;
 
 const label = (m: { type: string; body: string | null }) =>
     m.body?.trim() || ({ image: "[صورة]", audio: "[رسالة صوتية]", video: "[فيديو]", document: "[ملف]", sticker: "[ملصق]", location: "[موقع]" } as Record<string, string>)[m.type] || "";
@@ -162,6 +172,36 @@ export async function notifyTeamOfShippingReply(businessId: string, m: Incoming,
         body: text, wa_message_id: res.ok ? res.body?.messages?.[0]?.id || null : null, error: res.ok ? null : sendError(res.body),
     });
     if (error) console.error("whatsapp team alert", error.message);
+}
+
+/**
+ * Something about an order that a moderator has to do now, and cannot wait to be seen in the chat: a customer who
+ * changes or cancels one that is already confirmed, being packed, or on its way (cancel-flow.ts, confirm-flow.ts).
+ * To one of «فريق الشحن», on shift; the same request about the same order is not sent twice in 3 hours. False: nobody
+ * to tell, or it did not go; the note on the order still says it.
+ */
+export async function tellMember(businessId: string, orderId: string, request: string, words?: string | null): Promise<boolean> {
+    const biz = await businessOf(businessId), team = whatsappSettingsOf(biz?.theme_config).team_alerts;
+    if (!team.enabled || !team.members.some(x => x.on)) return false;
+    const { data: o } = await admin.from("orders").select("id, status, courier_code, customer_info, shipping_companies(name)").eq("business_id", businessId).eq("id", orderId).maybeSingle();
+    if (!o) return false;
+    const info = (o.customer_info || {}) as { name?: string; phone?: string; governorate?: string };
+    const params = [
+        (o.shipping_companies as { name?: string } | null)?.name || "لسه في المخزن", o.courier_code || "بكود الأوردر", o.id.slice(0, 8).toUpperCase(),
+        [info.name?.trim(), info.phone, governorateArabic(info.governorate) || info.governorate].filter(Boolean).join(" — ") || "-",
+        request, words ? `«${words.replace(/\s+/g, " ").slice(0, 500)}»` : "-",
+    ].map(p => p.replace(/[\r\n\t]+/g, " ").replace(/ {4,}/g, "   ").trim() || "-");
+    const text = teamShippingText(params);
+    const { count: told } = await admin.from("whatsapp_team_alerts").select("id", { count: "exact", head: true }).eq("order_id", o.id).eq("body", text).is("error", null)
+        .gte("created_at", new Date(Date.now() - 3 * 3_600_000).toISOString());
+    if (told) return true;
+    const member = await pickMember(businessId, o.id, team.members);
+    if (!member) return false;
+    const { tellTeam } = await import("@/lib/whatsapp/tell-team");
+    const sent = await tellTeam(businessId, [{ name: member.email, phone: member.phone }], { text, templates: ["team_shipping_update"], params: () => params, kind: "team_order", payload: { about: o.id } });
+    const { error } = await admin.from("whatsapp_team_alerts").insert({ business_id: businessId, order_id: o.id, member_email: member.email, member_phone: member.phone, body: text, wa_message_id: null, error: sent.length ? null : "ما اتبعتتش" });
+    if (error) console.error("whatsapp team alert", error.message);
+    return !!sent.length;
 }
 
 /** The message as the moderator reads and forwards it (the template's text with its values). */

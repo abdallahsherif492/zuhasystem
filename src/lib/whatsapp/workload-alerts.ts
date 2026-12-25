@@ -1,7 +1,7 @@
 import { accountOf, admin, graph, sendError, waNumber, businessOf } from "@/lib/whatsapp/server";
 import { whatsappSettingsOf, type TeamMember, type WorkloadAlerts } from "@/lib/whatsapp/settings";
 import { onShift } from "@/lib/whatsapp/team-alerts";
-import { WAITING_STATUSES } from "@/lib/orders/confirm-queue";
+import { begins, WAITING_STATUSES } from "@/lib/orders/confirm-queue";
 
 /**
  * «تنبيهات ضغط الشغل»: when work piles up, the moderators on shift get a
@@ -45,14 +45,14 @@ const local = (phone: string) => { const to = waNumber(phone); return /^20(1\d{9
 
 export async function measureWorkload(businessId: string, s: WorkloadAlerts, teamPhones: string[], now = Date.now()): Promise<Workload> {
     // Late confirmations: Waiting, older than late_hours, and due a call (not waiting on an appointment).
-    const { data: waiting } = await admin.from("orders").select("created_at, next_attempt_at")
+    const { data: waiting } = await admin.from("orders").select("created_at, confirm_attempts, next_attempt_at")
         .eq("business_id", businessId).in("status", WAITING_STATUSES).lte("created_at", new Date(now - s.late_hours * HOUR).toISOString()).limit(2000);
     const due = (waiting || []).filter(o => !o.next_attempt_at || Date.parse(o.next_attempt_at) <= now);
-    const oldest = due.reduce((m, o) => Math.max(m, now - Date.parse(o.created_at)), 0);
+    const oldest = due.reduce((m, o) => Math.max(m, now - begins(o)), 0);
 
-    // Unanswered: the last message of the chat is the customer's, older than unanswered_minutes, in the last day.
+    // Unanswered: the last message of the chat is the customer's, older than unanswered_minutes, in the last day («وصلنا كلامك», type ack, is no answer).
     const { data: msgs } = await admin.from("whatsapp_messages").select("customer_phone, direction, type, sent_at")
-        .eq("business_id", businessId).gte("sent_at", new Date(now - 24 * HOUR).toISOString()).neq("type", "reaction")
+        .eq("business_id", businessId).gte("sent_at", new Date(now - 24 * HOUR).toISOString()).not("type", "in", "(reaction,ack)")
         .order("sent_at", { ascending: false }).limit(5000);
     const team = new Set(teamPhones.map(local));
     const last = new Map<string, { direction: string; at: number }>();

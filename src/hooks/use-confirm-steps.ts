@@ -11,8 +11,13 @@ import type { WaitsFor } from "@/lib/orders/confirm-queue";
 export interface ConfirmStep {
     order_id: string; customer_phone: string; step: string; first_message: string | null; asked_at: string; asks: number; order_ok_at: string | null; contact_ok_at: string | null;
     address_at: string | null; delivery_time: string | null; twin_of: string | null; twin_answer: string | null; deposit_state: string | null; result: string | null; updated_at: string;
+    /** What they wrote that only a person can answer, and when. */
+    said: string | null; said_at: string | null;
+    /** Put off: the day we come back to them. */
+    resume_at: string | null;
+    deposit_reason: string | null; deposit_amount: number | null; fee_amount: number | null; fee_way: string | null;
 }
-const COLUMNS = "order_id, customer_phone, step, first_message, asked_at, asks, order_ok_at, contact_ok_at, address_at, delivery_time, twin_of, twin_answer, deposit_state, result, updated_at";
+const COLUMNS = "order_id, customer_phone, step, first_message, asked_at, asks, order_ok_at, contact_ok_at, address_at, delivery_time, twin_of, twin_answer, deposit_state, result, updated_at, said, said_at, resume_at, deposit_reason, deposit_amount, fee_amount, fee_way";
 /** Not a row that only something they wrote had opened: they were never asked, so the note from before the steps still speaks. */
 const wasAsked = (s: ConfirmStep) => s.step !== "order" || !!s.first_message || !!s.order_ok_at;
 const last10 = (p: string | null | undefined) => (p || "").replace(/\D/g, "").slice(-10);
@@ -114,11 +119,16 @@ export function waitsForUs(s: ConfirmStep | null | undefined, o: Tried, chat: Ch
 
 const STOPPED_AT: Record<string, string> = {
     twin: "سؤال الطلبين", twin_pick: "اختيار الطلب اللي يتلغي", order: "أول سؤال", deposit: "الديبوزت", address: "العنوان الكامل", contact: "تأكيد العنوان والموبايل", edit: "تعديل العنوان أو الموبايل", time: "ميعاد التوصيل",
+    after: "ميعاد التوصيل", later: "اختيار يوم تاني", cancel: "سؤال «تحب نلغي الطلب؟»", fee: "مصاريف الشحن",
 };
+const dayOf = (iso: string) => new Date(iso).toLocaleDateString("ar-EG-u-nu-latn", { weekday: "long", day: "numeric", month: "long", timeZone: "Africa/Cairo" }).replace("،", "");
+/** Their own words, while they still wait for an answer to them: written after the team's last attempt on the order. */
+export const saidOf = (s: ConfirmStep | null | undefined, o?: Tried) => (s?.said && s.said_at && !(o?.last_attempt_at && o.last_attempt_at > s.said_at) ? s.said : null);
 /** Where the customer stopped, in one line for the card; null when there is nothing to say beyond «اتبعتله التأكيد». */
 export function stepLine(s: ConfirmStep | null | undefined, now: number, order: Tried, chat: Chat | null): { tone: "danger" | "warning" | "info"; text: string } | null {
     const why = systemNote(order), wait = waitsForUs(s, order, chat, now);
-    if (wait?.wrote) return { tone: "danger", text: `كتبلنا ${ago(chat!.lastInAt!, now)} ومحدش رد عليه: كلامه في الشات.${s && STOPPED_AT[s.step] ? ` وهو واقف عند ${STOPPED_AT[s.step]}.` : ""}` };
+    const words = saidOf(s, order);
+    if (wait?.wrote) return { tone: "danger", text: `كتبلنا ${ago(chat!.lastInAt!, now)} ومحدش رد عليه: ${words ? `«${words}»` : "كلامه في الشات"}.${s && STOPPED_AT[s.step] ? ` وهو واقف عند ${STOPPED_AT[s.step]}.` : ""}` };
     if (!s) return why ? { tone: "warning", text: why } : null;
     const at = ago(s.asked_at, now), done = [s.order_ok_at && "الأوردر", s.contact_ok_at && "العنوان والموبايل", s.delivery_time && `الميعاد (${s.delivery_time})`].filter(Boolean).join("، ");
     const said = done ? `وافق على ${done}، و` : "";
@@ -131,7 +141,11 @@ export function stepLine(s: ConfirmStep | null | undefined, now: number, order: 
         case "time": return { tone: "info", text: `${said}واقف عند ميعاد التوصيل (سألناه ${at}).` };
         case "deposit": return s.deposit_state === "proof" ? { tone: "warning", text: "بعت صورة الديبوزت: راجعها وسجّلها." } : { tone: "warning", text: `طلبنا منه الديبوزت على الواتساب ${at}، ولسه ما بعتش صورة التحويل.` };
         case "review": return { tone: "warning", text: why || `خلّص خطوات التأكيد كلها${s.delivery_time ? ` والميعاد المناسب له ${s.delivery_time}` : ""}: راجع الأوردر وأكّده.` };
-        case "person": return { tone: "danger", text: why || "محتاج حد يكلمه: كلامه في الشات." };
+        case "person": return { tone: "danger", text: [why || "محتاج حد يكلمه.", words && !why?.includes(words) ? `كتب: «${words}»` : why ? "" : "كلامه في الشات."].filter(Boolean).join(" ") };
+        case "later": return s.resume_at ? { tone: "info", text: `أجّل الطلب${s.delivery_time ? ` لـ ${s.delivery_time}` : ""}: السيستم هيرجعله لوحده يوم ${dayOf(s.resume_at)}.` } : { tone: "warning", text: `عايز يأجّل: سألناه ${at} لإمتى، ولسه ما ردش.` };
+        case "cancel": return { tone: "danger", text: `كلامه إنه عايز يلغي: سألناه ${at} «تحب نلغي الطلب؟» ولسه ما ردش.` };
+        case "pull": return { tone: "danger", text: "العميل لغى، ومستنيين المخزن يطلّعه من الورق." };
+        case "fee": return { tone: "danger", text: s.fee_way === "transfer" ? `مش عايز الشحنة: طلبنا منه ${at} يحوّل مصاريف الشحن${s.fee_amount ? ` (${s.fee_amount} جنيه)` : ""}، ومستنيين صورة التحويل.` : `مش عايز الشحنة: سألناه ${at} هيدفع مصاريف الشحن${s.fee_amount ? ` (${s.fee_amount} جنيه)` : ""} إزاي، ولسه ما ردش.` };
         default: return s.deposit_state === "proof" ? { tone: "warning", text: "بعت صورة الديبوزت: راجعها وسجّلها." } : null;
     }
 }

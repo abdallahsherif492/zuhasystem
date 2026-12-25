@@ -96,7 +96,9 @@ async function stepRead({ run, add, errors }: Work): Promise<Step> {
     for (const [username, last_post] of Object.entries(cursors)) await admin.from("finder_channels").update({ last_post, read_at: new Date().toISOString() }).eq("business_id", b).eq("username", username);
     add("posts", posts.length); add("no_photo", posts.filter(p => !p.photos.length).length);
     // Three weeks of posts are enough to know who else offers a thing; what nobody wanted goes after six.
-    await admin.from("finder_posts").delete().eq("business_id", b).lt("created_at", new Date(Date.now() - 21 * DAY).toISOString());
+    await admin.from("finder_posts").delete().eq("business_id", b).is("own_ref", null).lt("created_at", new Date(Date.now() - 21 * DAY).toISOString());
+    // One of a product of ours is that supplier's price for it: «التحضير والمشتريات» shows them for 45 days (supplier_prices).
+    await admin.from("finder_posts").delete().eq("business_id", b).lt("created_at", new Date(Date.now() - 45 * DAY).toISOString());
     await clearOld(b);
     return "own";
 }

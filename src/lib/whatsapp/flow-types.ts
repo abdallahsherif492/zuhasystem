@@ -97,6 +97,16 @@ export const TEXT_FIELDS = [
     { key: "{رقم_الطلب}", label: "رقم الطلب" },
 ];
 
+/**
+ * With «التأكيد على 3 مراحل» on, the steps alone speak about confirming (lib/whatsapp/confirm-map.ts). A rule that
+ * would confirm, remind, or ask for a deposit on its own is left out then, whatever is still in the list; the editor
+ * says so beside it.
+ */
+const fold = (s: string) => s.toLowerCase().replace(/[\u064B-\u0652]/g, "").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
+export const aboutConfirming = (f: Pick<Flow, "trigger" | "conditions" | "actions">): boolean => f.trigger.type === "no_reply"
+    || f.conditions.some(c => c.field === "reply" && /تاكيد|تمام|موافق/.test(fold(c.value)))
+    || f.actions.some(a => (a.type === "status" && a.status === "Pending") || (a.type === "template" && (a.template === "confirm" || a.template === "reminder")) || (a.type === "text" && /دي?بوزي?ت|عربون/.test(fold(a.text))));
+
 export const newFlowId = () => Math.random().toString(36).slice(2, 10);
 
 /** Ready-made rules, one tap to add. */

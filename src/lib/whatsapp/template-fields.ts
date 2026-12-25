@@ -60,6 +60,8 @@ export const BUILTIN_PARAMS: Record<string, FieldKey[]> = {
     order_delivered_photo: ["first_name", "store"],
     confirmation_reminder: ["first_name", "items"],
     confirmation_reminder_v2: ["first_name", "items", "due"],
+    order_address_reminder: ["first_name", "items", "due", "address", "missing"],
+    order_resume: ["first_name", "items", "due"],
 };
 
 /** Editor text → Meta's body ({{n}}), which detail each number is, and the examples Meta asks for. Unknown {words} are an error. */

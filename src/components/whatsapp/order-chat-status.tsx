@@ -73,7 +73,8 @@ export function useChatStates(businessId: string | undefined, phones?: (string |
         // arrives (no reading everything again).
         const out = new Map<string, ChatState>();
         const apply = (m: Msg, isNew = true) => {
-            if (m.type === "reaction") return;
+            // A reaction, the team's own note, or «وصلنا كلامك وحد من الفريق هيرد» (ack): the customer still waits.
+            if (m.type === "reaction" || m.type === "note" || m.type === "ack") return;
             const key = last10(m.customer_phone);
             const s = out.get(key) || { phone: m.customer_phone, lastDirection: m.direction, lastAt: m.sent_at, waiting: 0, lastInAt: null, confirmSentAt: null, confirmStatus: null, noWhatsApp: false, lastTemplate: null, asks: [] };
             if (isNew && (m.sent_at >= s.lastAt || !out.has(key))) {

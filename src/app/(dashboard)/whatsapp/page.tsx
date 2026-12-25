@@ -22,6 +22,11 @@ import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
 import { OrderEditDialog } from "@/components/whatsapp/order-edit-dialog";
 import { PrepayReviews } from "@/components/whatsapp/prepay-reviews";
 import { DepositGate, type GatedOrder } from "@/components/orders/deposit-gate";
+import { ConfirmDialog } from "@/components/orders/confirm-dialog";
+import { GoOnButton, canWriteTo } from "@/components/orders/go-on-button";
+import { orderEvents, type OrderEvent } from "@/lib/orders/order-events";
+import { stepLine, useConfirmSteps } from "@/hooks/use-confirm-steps";
+import { stepsOn, whatsappSettingsOf } from "@/lib/whatsapp/settings";
 import { mayWaive, refusedForDeposit } from "@/lib/orders/deposit-gate";
 import { MyMessageCount } from "@/components/whatsapp/my-message-count";
 import { RequestForm, type ChatMedia } from "@/components/requests/request-form";
@@ -53,9 +58,12 @@ type Topic = "all" | "confirm" | "shipping";
 
 interface OrderLite {
     id: string; ref_code?: string | null; status: string; total_amount: number; paid_amount: number | null; created_at: string; closed_by?: string | null;
-    customer_info: { name?: string; phone?: string; governorate?: string; address?: string } | null;
+    customer_info: { name?: string; phone?: string; governorate?: string; address?: string; address_by?: string; address_at?: string } | null;
+    confirmed_at?: string | null; confirmed_by?: string | null; cancelled_at?: string | null; cancelled_by?: string | null;
+    confirm_attempts?: number | null; last_attempt_at?: string | null; last_attempt_note?: string | null;
     order_items: { quantity: number; variant_id: string | null; unmapped_name: string | null; variants: { title: string | null; products: { name: string | null; image_url?: string | null } | null } | null }[];
 }
+const NO_ORDERS: OrderLite[] = [];
 
 const last10 = (p: string) => p.replace(/\D/g, "").slice(-10);
 const STATUS_AR: Record<string, string> = {
@@ -396,8 +404,12 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
     owner: boolean; blocked: boolean; onBlocked: (b: boolean) => void; onDeleted: () => void;
     others: string[]; onBack: () => void; onSent: (m: WaMessage) => void; onSettled: (tempId: string, real: WaMessage | null) => void;
 }) {
-    const { currentUser, userRole } = useBusiness();
+    const { activeBusiness, currentUser, userRole } = useBusiness();
+    const waSettings = useMemo(() => whatsappSettingsOf(activeBusiness?.theme_config), [activeBusiness?.theme_config]);
     const [orders, setOrders] = useState<OrderLite[] | null>(null);
+    // Where each of their orders stands in the confirmation (hooks/use-confirm-steps.ts).
+    const { steps, refresh: refreshSteps } = useConfirmSteps(businessId, orders || NO_ORDERS);
+    const [confirming, setConfirming] = useState<OrderLite | null>(null);
     const [text, setText] = useState("");
     const [sending, setSending] = useState(false);
     const [replyTo, setReplyTo] = useState<WaMessage | null>(null);
@@ -416,6 +428,9 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
         return out;
     }, [messages]);
     const visible = messages.filter(m => m.type !== "reaction" && !isAlbum(m));
+    // What happened to their orders, between the messages: only from the oldest message shown on.
+    const events = useMemo(() => orderEvents(orders || NO_ORDERS), [orders]);
+    const between = (after: string | undefined, before: string | undefined) => events.filter(e => (after ? Date.parse(e.at) >= Date.parse(after) : false) && (!before || Date.parse(e.at) < Date.parse(before)));
     // Meta could not deliver to this number (131026: no WhatsApp, an old app,
     // or it blocked us) and the customer has not written since: call them.
     const undelivered = (() => {
@@ -503,10 +518,18 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
             .eq("business_id", businessId).ilike("customer_info->>phone", `%${last10(phone)}%`)
             .order("created_at", { ascending: false }).limit(5);
         // ref_code (re-xxxxxxxx) is there from 20261213; before it, the orders still load.
-        const first = await read(", ref_code");
+        const first = await read(", ref_code, confirmed_at, confirmed_by, cancelled_at, cancelled_by, confirm_attempts, last_attempt_at, last_attempt_note");
         const data = first.error ? (await read("")).data : first.data;
         setOrders((data || []) as unknown as OrderLite[]);
     }, [businessId, phone]);
+    // Their answer here may have confirmed the order, cancelled it, or changed its address.
+    const stood = useRef(new Map<string, string>());
+    useEffect(() => {
+        let moved = false;
+        for (const [id, s] of steps) { const was = stood.current.get(id); stood.current.set(id, s.updated_at); if (was && was !== s.updated_at) moved = true; }
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- read again from the server, once per answer
+        if (moved) void loadOrders();
+    }, [steps, loadOrders]);
     // «استرجاع / استبدال» on a delivered order, with the pictures and videos she sent here.
     const [requestFor, setRequestFor] = useState<string | null>(null);
     const chatMedia = useMemo<ChatMedia[]>(() => messages
@@ -784,6 +807,10 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
 
             <DepositGate businessId={businessId} order={gated} canWaive={mayWaive(userRole)} onClose={() => setGated(null)}
                 onReady={() => { const o = orders?.find(x => x.id === gated?.id); setGated(null); if (o) void confirmOrder(o); }} />
+            {confirming && (
+                <ConfirmDialog key={confirming.id} businessId={businessId} settings={waSettings} me={me} order={{ id: confirming.id, name: confirming.customer_info?.name, total: confirming.total_amount }}
+                    onClose={() => setConfirming(null)} onConfirm={() => { const o = confirming; setConfirming(null); void confirmOrder(o); }} />
+            )}
 
             <AlertDialog open={!!depositFor} onOpenChange={o => { if (!o && !depositSaving) { setDepositFor(null); setDepositAccount(""); } }}>
                 <AlertDialogContent dir="rtl">
@@ -856,7 +883,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                                     {waiting && (
                                         <div className="mt-1 flex gap-1.5">
                                             <button type="button" disabled={sending} onClick={() => sendConfirmation(o)} className="rounded-md border px-2.5 py-1 text-xs font-semibold hover:bg-muted">ابعت التأكيد</button>
-                                            <button type="button" onClick={() => confirmOrder(o)} className="rounded-md bg-[#25d366] px-2.5 py-1 text-xs font-bold text-white hover:bg-[#1fb855]">أكّد الأوردر</button>
+                                            <button type="button" onClick={() => (stepsOn(waSettings) ? setConfirming(o) : confirmOrder(o))} className="rounded-md bg-[#25d366] px-2.5 py-1 text-xs font-bold text-white hover:bg-[#1fb855]">أكّد الأوردر</button>
                                             <button type="button" onClick={() => setCancelling(o)} className="rounded-md border border-destructive/40 px-2.5 py-1 text-xs font-bold text-destructive hover:bg-destructive/10">الغي الأوردر</button>
                                         </div>
                                     )}
@@ -866,6 +893,21 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                     })}
                 </div>
             )}
+
+            {(orders || NO_ORDERS).slice(0, 3).map(o => {
+                // Where the confirmation of an open order stands, in the words of the confirmations page.
+                const s = steps.get(o.id), at = o.status?.toLowerCase();
+                if (!["waiting", "pending", "processing", "prepared", "shipped", "hold to redeliver", "returning"].includes(at) || (at !== "waiting" && !(s && ["pull", "fee"].includes(s.step)))) return null;
+                const line = stepLine(s, now, o, null);
+                if (!line) return null;
+                return (
+                    <div key={o.id} className={cn("flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-3 py-2 text-sm leading-relaxed",
+                        line.tone === "danger" ? "bg-red-50 text-red-950 dark:bg-red-950/40 dark:text-red-100" : line.tone === "warning" ? "bg-amber-50 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100" : "bg-muted/60 text-foreground")}>
+                        <p className="min-w-0 flex-1 basis-60"><b className="font-mono" dir="ltr">#{o.ref_code ? o.ref_code.toUpperCase() : orderRef(o.id)}</b> {line.text}</p>
+                        {s?.step === "person" && at === "waiting" && stepsOn(waSettings) && canWriteTo(chat?.lastIn?.sent_at, now) && <GoOnButton businessId={businessId} orderId={o.id} onDone={() => refreshSteps(o.id)} />}
+                    </div>
+                );
+            })}
 
             <div ref={scroller} onScroll={e => { const el = e.currentTarget; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80); }}
                 onDragOver={e => { if (e.dataTransfer?.types?.includes("Files")) e.preventDefault(); }}
@@ -877,15 +919,19 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                 {visible.map((m, i) => {
                     const prev = visible[i - 1];
                     const showDay = !prev || dayKey(prev.sent_at) !== dayKey(m.sent_at);
-                    const tail = !prev || prev.direction !== m.direction || showDay;
+                    const gap = between(prev?.sent_at, m.sent_at), sameDay = gap.filter(e => showDay && dayKey(e.at) === dayKey(m.sent_at));
+                    const tail = !prev || prev.direction !== m.direction || showDay || gap.length > 0;
                     return (
                         <div key={m.id}>
+                            {gap.filter(e => !sameDay.includes(e)).map(e => <EventLine key={e.key} e={e} day={dayKey(e.at) !== dayKey(prev!.sent_at)} />)}
                             {showDay && <div className="my-3 flex justify-center"><span className="rounded-lg bg-white px-3 py-1 text-xs text-[#54656f] shadow-sm dark:bg-[#182229] dark:text-[#8696a0]">{dayLabel(m.sent_at)}</span></div>}
+                            {sameDay.map(e => <EventLine key={e.key} e={e} day={false} />)}
                             <Bubble m={m} tail={tail} businessId={businessId} me={me} quoted={m.context_id ? byWaId.get(m.context_id) : undefined}
                                 reaction={m.wa_message_id ? reactions.get(m.wa_message_id) : undefined} onReply={() => setReplyTo(m)} />
                         </div>
                     );
                 })}
+                {between(visible[visible.length - 1]?.sent_at, undefined).map(e => <EventLine key={e.key} e={e} day={dayKey(e.at) !== dayKey(visible[visible.length - 1].sent_at)} />)}
                 {!atBottom && (
                     <button type="button" onClick={() => setAtBottom(true)} aria-label="انزل لآخر رسالة"
                         className="sticky bottom-2 ms-auto flex h-10 w-10 items-center justify-center rounded-full bg-white shadow-md dark:bg-[#202c33]"><ArrowDown className="h-5 w-5 text-[#54656f]" /></button>
@@ -1049,6 +1095,18 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
     );
 }
 
+/** One thing that happened to an order, between the messages: never sent to the customer. `day`: not the day of the message above it. */
+function EventLine({ e, day }: { e: OrderEvent; day: boolean }) {
+    return (
+        <div className="my-2 flex justify-center">
+            <span className="inline-flex max-w-[92%] items-center gap-1.5 rounded-lg bg-white/80 px-3 py-1 text-center text-xs text-[#54656f] shadow-sm dark:bg-[#182229]/90 dark:text-[#aebac1]">
+                <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", e.tone === "good" ? "bg-emerald-600" : e.tone === "bad" ? "bg-red-600" : "bg-[#8696a0]")} />
+                <span dir="rtl">{e.text}، {day ? `${dayLabel(e.at)} ` : ""}{time(e.at)}</span>
+            </span>
+        </div>
+    );
+}
+
 /** WhatsApp's own formatting, as the customer sees it: *bold*, _italic_, ~struck~. */
 function WaText({ text }: { text: string }) {
     const parts = text.split(/(\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~)/g);
@@ -1078,7 +1136,7 @@ function Bubble({ m, tail, businessId, me, quoted, reaction, onReply }: {
     const media = m.media_id ? `/api/whatsapp/media/${m.media_id}?business_id=${businessId}` : null;
     const header = m.payload?.header_image || null;
     const headers = m.payload?.header_images || [];
-    const buttons = m.direction === "out" && (m.type === "template" || m.type === "interactive") ? m.payload?.buttons || [] : [];
+    const buttons = m.direction === "out" && ["template", "interactive", "ack"].includes(m.type) ? m.payload?.buttons || [] : [];
     const loc = m.payload?.location;
     // «ضيفه لطلبي» on a card: which product (its id carries the variant).
     const tapped = !out ? tappedButtonId(m.payload) : "";

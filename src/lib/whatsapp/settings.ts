@@ -28,7 +28,18 @@ export interface WhatsAppSettings {
      */
     address_check: { enabled: boolean; street: boolean; floor: boolean; apartment: boolean };
     /** «التأكيد على 3 مراحل» (lib/whatsapp/confirm-flow.ts): the order, then the address and number, then the delivery time. */
-    confirm_steps: { enabled: boolean; times: string[]; nudge_hours: number };
+    confirm_steps: {
+        enabled: boolean; times: string[];
+        /** Never answered: one reminder of the open question after `remind_hours`. Stopped half way: after `nudge_hours`. */
+        remind_hours: number; nudge_hours: number;
+        /** «هيوصل إمتى؟»: Cairo and Giza, and everywhere else, as the customer is told. */
+        days: { near: string; far: string };
+    };
+    /**
+     * «العميل عايز يلغي» (lib/whatsapp/cancel-flow.ts). `ask_first`: «تحب نلغي الطلب؟» even when they said it plainly.
+     * `warehouse`: who takes the paper of a Processing order out; no number: a moderator does.
+     */
+    cancel_flow: { ask_first: boolean; warehouse: { name: string; phone: string } };
     /** «الأوردرات المكررة» (lib/whatsapp/twins.ts): a customer with two orders is asked to merge, cancel one or both, before anything else. */
     duplicates: { enabled: boolean };
     /**
@@ -51,8 +62,11 @@ export interface WhatsAppSettings {
     team_alerts: { enabled: boolean; members: TeamMember[] };
     /** «تنبيهات ضغط الشغل»: a few WhatsApp messages a day to the moderators on shift when work piles up (lib/whatsapp/workload-alerts.ts). */
     workload_alerts: WorkloadAlerts;
-    /** «تهرّب / الشحن ما اتحصّلش» (lib/shipping/loss-alerts.ts): which cases, and the owners too. */
-    courier_alerts: { enabled: boolean; owners: boolean; kinds: Record<LossKind, boolean> };
+    /**
+     * What the couriers report (lib/shipping/loss-alerts.ts), and which cases. Dodged, or back unpaid: every moderator, and
+     * the owners. `calls`: any other parcel with a problem, to the one on shift, who calls the customer.
+     */
+    courier_alerts: { enabled: boolean; owners: boolean; calls: boolean; kinds: Record<LossKind, boolean> };
     /** «منتجات الموردين»: new products from the suppliers' Telegram channels that pass Zuha's rules, to these numbers (lib/whatsapp/supplier-feed.ts). */
     supplier_feed: { enabled: boolean; members: { name: string; phone: string }[] };
     /** «ادفع دلوقتي بخصم»: the confirmation's second button (lib/whatsapp/prepay.ts); the screenshot is awaited this many hours. */
@@ -102,9 +116,15 @@ export const ORDER_EVENTS: { key: OrderEvent; label: string; template: string }[
  */
 export const DELIVERY_TIMES = ["من 10 الصبح لـ 3", "من 3 العصر لـ 9", "أي وقت مناسب"];
 
-export interface DepositRule { enabled: boolean; low_rate: boolean; returned: boolean; returning: boolean; road_days: number; window_hours: number }
-/** What deposit_need answers for an order that needs one. */
-export interface DepositNeed { reason: "low_rate" | "returned" | "returning" | "on_road"; amount: number; ref: string | null; days: number | null }
+export interface DepositRule {
+    enabled: boolean; low_rate: boolean; returned: boolean; returning: boolean; road_days: number; window_hours: number;
+    /** EasyOrders rates them «moderate»: 40% of their orders came back (off unless switched on). */
+    moderate_rate: boolean;
+    /** An order of more than `total_over` pays `total_amount` ahead (0: not asked). Asked by the steps only: a moderator may still confirm without it. */
+    total_over: number; total_amount: number;
+}
+/** What deposit_need answers for an order that needs one; «total» is worked out in depositNeed (confirm-core.ts). */
+export interface DepositNeed { reason: "low_rate" | "moderate_rate" | "returned" | "returning" | "on_road" | "total"; amount: number; ref: string | null; days: number | null; over?: number }
 
 export interface OrderRule { match: "all" | "any"; conditions: FlowCondition[] }
 
@@ -120,9 +140,10 @@ export const WHATSAPP_DEFAULTS: WhatsAppSettings = {
     deposit_wallet: "01100354568",
     min_address_words: 4,
     address_check: { enabled: false, street: true, floor: true, apartment: true },
-    confirm_steps: { enabled: false, times: DELIVERY_TIMES, nudge_hours: 3 },
+    confirm_steps: { enabled: false, times: DELIVERY_TIMES, remind_hours: 4, nudge_hours: 3, days: { near: "من 3 لـ 5 أيام", far: "من 4 لـ 7 أيام" } },
+    cancel_flow: { ask_first: false, warehouse: { name: "", phone: "" } },
     duplicates: { enabled: false },
-    deposit_rule: { enabled: false, low_rate: true, returned: true, returning: true, road_days: 5, window_hours: 24 },
+    deposit_rule: { enabled: false, low_rate: true, returned: true, returning: true, road_days: 5, window_hours: 24, moderate_rate: false, total_over: 0, total_amount: 50 },
     events: { new_order: true, confirmed: true, shipped: true, hold: true, returning: true, delivered: true },
     flows: [],
     upsell: { enabled: true, discount_percent: 10, count: 6, cheap_max: 150, offer_hours: 2 },
@@ -130,7 +151,7 @@ export const WHATSAPP_DEFAULTS: WhatsAppSettings = {
     case_templates: {},
     team_alerts: { enabled: false, members: [] },
     workload_alerts: { enabled: false, max_per_day: 5, gap_hours: 2, late_hours: 2, min_late: 10, unanswered_minutes: 30, min_unanswered: 5 },
-    courier_alerts: { enabled: false, owners: true, kinds: { evaded: true, refused: true, cancelled: true, no_answer: true, sender: false, other: true } },
+    courier_alerts: { enabled: false, owners: true, calls: true, kinds: { evaded: true, refused: true, cancelled: true, no_answer: true, postponed: true, address: true, sender: false, other: true } },
     supplier_feed: { enabled: false, members: [] },
     prepay: { enabled: true, window_hours: 6 },
 };
@@ -144,12 +165,16 @@ export function whatsappSettingsOf(themeConfig: { whatsapp?: Partial<WhatsAppSet
         supplier_feed: { enabled: !!saved.supplier_feed?.enabled, members: Array.isArray(saved.supplier_feed?.members) ? saved.supplier_feed!.members : [] },
         prepay: { ...WHATSAPP_DEFAULTS.prepay, ...(saved.prepay || {}) },
         address_check: { ...WHATSAPP_DEFAULTS.address_check, ...(saved.address_check || {}) },
-        confirm_steps: { ...WHATSAPP_DEFAULTS.confirm_steps, ...(saved.confirm_steps || {}), times: deliveryTimes(saved.confirm_steps?.times) },
+        confirm_steps: { ...WHATSAPP_DEFAULTS.confirm_steps, ...(saved.confirm_steps || {}), times: deliveryTimes(saved.confirm_steps?.times), days: { ...WHATSAPP_DEFAULTS.confirm_steps.days, ...(saved.confirm_steps?.days || {}) } },
+        cancel_flow: { ...WHATSAPP_DEFAULTS.cancel_flow, ...(saved.cancel_flow || {}), warehouse: { ...WHATSAPP_DEFAULTS.cancel_flow.warehouse, ...(saved.cancel_flow?.warehouse || {}) } },
         duplicates: { ...WHATSAPP_DEFAULTS.duplicates, ...(saved.duplicates || {}) },
         deposit_rule: { ...WHATSAPP_DEFAULTS.deposit_rule, ...(saved.deposit_rule || {}) },
         auto_confirm_rule: { ...WHATSAPP_DEFAULTS.auto_confirm_rule, ...(saved.auto_confirm_rule || {}) },
         auto_cancel_rule: { ...WHATSAPP_DEFAULTS.auto_cancel_rule, ...(saved.auto_cancel_rule || {}) } };
 }
+
+/** «التأكيد على 3 مراحل» is on: then the steps say everything about confirming, and nothing else does (lib/whatsapp/confirm-map.ts). */
+export const stepsOn = (s: WhatsAppSettings) => s.auto_confirm && s.confirm_steps.enabled;
 
 /** The times as they can be sent: short enough for WhatsApp, none twice, 10 at most; none left: the usual ones. */
 export function deliveryTimes(list: unknown): string[] {
@@ -165,6 +190,11 @@ export const ADDRESS_TEMPLATE = "order_confirm_address";
 /** …and when the customer has another order: one still with us, or one already out. */
 export const TWIN_TEMPLATE = "order_duplicate";
 export const TWIN_OUT_TEMPLATE = "order_duplicate_shipped";
+/** One reminder to whoever never answered, about the question that is open: the address; and to whoever put the order off, on the day. */
+export const ADDRESS_REMINDER_TEMPLATE = "order_address_reminder";
+export const RESUME_TEMPLATE = "order_resume";
+/** To the warehouse: take this order's paper out. */
+export const PULL_TEMPLATE = "team_pull_order";
 /** The confirmation templates: every first message a new order may have got. */
 export const CONFIRM_TEMPLATES = [STEPS_TEMPLATE, ADDRESS_TEMPLATE, TWIN_TEMPLATE, TWIN_OUT_TEMPLATE, "order_confirm_v4", "order_confirm_v3", "order_confirm_v2", "order_confirm", "order_confirm_photo", "order_confirmation"];
 

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Ban, Bot, FileText, Gift, Megaphone, Receipt, Send, Truck, Zap } from "lucide-react";
+import Link from "next/link";
+import { Ban, Bot, FileText, Gift, Megaphone, Receipt, Send, Truck, Workflow, Zap } from "lucide-react";
 import { BlockedList } from "@/components/whatsapp/blocked-list";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WhatsAppBulkSend } from "@/components/whatsapp/bulk-send";
@@ -23,8 +24,8 @@ import { CourierAlertsSettings } from "@/components/whatsapp/courier-alerts-sett
 import { WorkloadAlertsSettings } from "@/components/whatsapp/workload-alerts-settings";
 import { WhatsAppCost } from "@/components/whatsapp/whatsapp-cost";
 import { OrderCampaign } from "@/components/whatsapp/order-campaign";
-import { ConfirmStepsSettings } from "@/components/whatsapp/confirm-steps-settings";
-import { CONFIRM_TEMPLATES, ORDER_EVENTS, deliveryTimes, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
+import { NOT_SAVED, saveWhatsAppSettings } from "@/lib/whatsapp/save-settings";
+import { CONFIRM_TEMPLATES, ORDER_EVENTS, stepsOn, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 
 /**
  * Settings → WhatsApp, below the connected number: the message templates and
@@ -37,6 +38,8 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
     const [meta, setMeta] = useState<MetaTemplate[] | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [settings, setSettings] = useState<WhatsAppSettings | null>(null);
+    /** As read or last saved: only what differs from it is written. */
+    const [kept, setKept] = useState<WhatsAppSettings | null>(null);
     const [saving, setSaving] = useState(false);
     const TABS = [
         { key: "auto", label: "الرسايل الأوتوماتيك", icon: Bot },
@@ -61,7 +64,10 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
             ]);
             if (gone) return;
             setMeta(t.templates || []);
+            // Not read: nothing to show, and nothing to save over what is there.
+            if (b.error) { toast.error("مش قادر أقرا إعدادات الواتساب. حدّث الصفحة."); return; }
             setSettings(whatsappSettingsOf(b.data?.theme_config));
+            setKept(whatsappSettingsOf(b.data?.theme_config));
         })();
         return () => { gone = true; };
     }, [businessId]);
@@ -79,15 +85,13 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
     };
 
     const save = async () => {
-        if (!settings) return;
+        if (!settings || !kept) return;
         setSaving(true);
-        const { data: fresh } = await supabase.from("businesses").select("theme_config").eq("id", businessId).single();
-        const clean = { ...settings, confirm_steps: { ...settings.confirm_steps, times: deliveryTimes(settings.confirm_steps.times) } };
-        const theme_config = { ...(fresh?.theme_config || {}), whatsapp: clean };
-        const { data, error } = await supabase.from("businesses").update({ theme_config }).eq("id", businessId).select("id");
+        const done = await saveWhatsAppSettings(businessId, kept, settings);
         setSaving(false);
-        if (error || !data?.length) { toast.error("ما اتحفظش. الأونر أو الأدمن بس اللي يقدر يغيّر الإعدادات."); return; }
-        setSettings(clean);
+        if (!done) { toast.error(NOT_SAVED); return; }
+        setSettings(done);
+        setKept(done);
         toast.success("اتحفظ.");
     };
 
@@ -127,7 +131,17 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
 
             <TabsContent value="auto" className="mt-0">
                 <div className="grid items-start gap-4 lg:grid-cols-2">
-                {settings && <ConfirmStepsSettings businessId={businessId} settings={settings} set={set} manager={manager} statusOf={n => (meta ? byName.get(n)?.status : null)} saving={saving} onSave={save} />}
+                {settings && (
+                    <Link href="/confirm-map" className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-foreground p-5 text-background lg:col-span-2">
+                        <span className="max-w-2xl">
+                            <span className="flex items-center gap-2 text-xl font-bold"><Workflow className="h-6 w-6" />خريطة التأكيد</span>
+                            <span className="mt-1 block text-[15px] leading-relaxed opacity-90">{stepsOn(settings)
+                                ? "التأكيد كله ماشي بيها: أول رسالة، العنوان، الديبوزت، الميعاد، الإلغاء، التذكير، والعروض. كل إعداد جوه المربع بتاعه."
+                                : "التأكيد خطوة خطوة: الأوردر، العنوان، الميعاد، والديبوزت والإلغاء في رسمة واحدة. لسه مقفولة عندك."}</span>
+                        </span>
+                        <span className="rounded-lg bg-background px-4 py-2.5 text-base font-bold text-foreground">{stepsOn(settings) ? "افتح الخريطة" : "شوفها وشغّلها"}</span>
+                    </Link>
+                )}
                 {settings && (
                     <section className="space-y-3 rounded-2xl border bg-card p-5">
                         <h2 className="text-lg font-bold">رسايل بتتبعت لوحدها</h2>
@@ -151,14 +165,15 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
                             })}
                             <li className="py-3">
                                 <span className="block font-semibold">تذكير بالتأكيد</span>
-                                <span className="block text-xs text-muted-foreground">بيتبعت من قواعد الأتمتة (العميل مردش بعد X ساعة).</span>
+                                <span className="block text-xs text-muted-foreground">{stepsOn(settings) ? "بيتبعت من خريطة التأكيد، مربع «ماردش»." : "بيتبعت من قواعد الأتمتة (العميل مردش بعد X ساعة)."}</span>
                                 {caseTemplate("reminder")}
                             </li>
                         </ul>
                         {manager && <Button onClick={save} disabled={saving}>{saving && <Loader2 className="me-2 h-4 w-4 animate-spin" />}احفظ</Button>}
                     </section>
                 )}
-                {settings && (
+                {/* With the map, all of this is in its boxes. */}
+                {settings && !stepsOn(settings) && (
                     <section className="space-y-4 rounded-2xl border bg-card p-5">
                         <h2 className="text-lg font-bold">لما العميل يرد على رسالة التأكيد</h2>
                         <label className="flex items-start justify-between gap-4">
@@ -231,7 +246,7 @@ export function WhatsAppTemplatesAndRules({ businessId, manager, owner = false }
 
             <TabsContent value="flows" className="mt-0">
             {settings && (
-                <FlowsEditor businessId={businessId} flows={settings.flows} manager={manager} saving={saving}
+                <FlowsEditor businessId={businessId} flows={settings.flows} manager={manager} saving={saving} map={stepsOn(settings)}
                     onChange={flows => set({ flows })} onSave={save} />
             )}
             </TabsContent>

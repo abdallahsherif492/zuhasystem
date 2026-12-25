@@ -7,7 +7,7 @@ import { startWaiting } from "@/lib/whatsapp/confirm-waiting";
 import { processOutbox } from "@/lib/whatsapp/outbox";
 import { runTimedFlows } from "@/lib/whatsapp/flows";
 import { runPrepayTimers } from "@/lib/whatsapp/prepay";
-import { runConfirmTimers } from "@/lib/whatsapp/confirm-flow";
+import { runConfirmTimers } from "@/lib/whatsapp/confirm-timers";
 import { answerMissedTaps } from "@/lib/whatsapp/upsell";
 import { cancelSilentLastChance } from "@/lib/whatsapp/silent-cancel";
 import { sendDueShiftStarts } from "@/lib/whatsapp/team-alerts";
@@ -35,7 +35,7 @@ export async function GET(request: Request) {
     // The rules «العميل مردش بعد N ساعة» (hourly is enough for hours).
     try { await runTimedFlows(); } catch (e) { console.error("whatsapp timed rules", e); }
     try { await runPrepayTimers(); } catch (e) { console.error("whatsapp prepay timers", e); }
-    // «التأكيد على 3 مراحل»: one reminder to whoever stopped in the middle (lib/whatsapp/confirm-flow.ts).
+    // «التأكيد على 3 مراحل»: one reminder to whoever stopped in the middle (lib/whatsapp/confirm-timers.ts).
     try { await runConfirmTimers(); } catch (e) { console.error("whatsapp confirm timers", e); }
     // Offer buttons tapped but not answered (lib/whatsapp/upsell.ts).
     let taps: string[] = [];

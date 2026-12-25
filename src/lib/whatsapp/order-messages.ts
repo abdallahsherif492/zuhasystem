@@ -4,7 +4,7 @@ import { translateToArabic } from "@/lib/translate-ar";
 import { accountOf, admin, graph, sendError, storePhone, uploadImage, waNumber, businessOf } from "@/lib/whatsapp/server";
 import { cachedCollageId } from "@/lib/whatsapp/media-cache";
 import { brandOf, imageLink, renderTemplate, templateDef, templateFor } from "@/lib/whatsapp/templates";
-import { PREPAY_PERCENT, whatsappSettingsOf, type OrderEvent } from "@/lib/whatsapp/settings";
+import { PREPAY_PERCENT, TWIN_OUT_TEMPLATE, TWIN_TEMPLATE, whatsappSettingsOf, type OrderEvent } from "@/lib/whatsapp/settings";
 import { BUILTIN_PARAMS, type FieldKey, type MessageCase } from "@/lib/whatsapp/template-fields";
 import { readAddress, type AddressRule } from "@/lib/orders/address";
 import { missingText } from "@/lib/orders/address-message";
@@ -85,7 +85,8 @@ export async function orderValues(o: OrderRow, store: string, withItems: boolean
 /** Every product's picture in the order, each product once. */
 export const orderImages = (o: OrderRow) => [...new Set((o.order_items || []).map(i => i.variants?.products?.image_url).filter((u): u is string => !!u))];
 
-export async function sendOrderMessage(businessId: string, orderId: string, kind: OrderMessageKind, sentBy: string, storeName?: string)
+/** `first`: templates to try before the case's own (a reminder of the question that is open: confirm-timers.ts). */
+export async function sendOrderMessage(businessId: string, orderId: string, kind: OrderMessageKind, sentBy: string, storeName?: string, first: string[] = [])
     : Promise<{ ok: true; message: unknown } | { ok: false; error: string; /** Nothing went wrong: it was not needed. */ skipped?: true }> {
     const account = await accountOf(businessId);
     if (!account) return { ok: false, error: "مفيش رقم واتساب متربط بالبيزنس ده." };
@@ -111,8 +112,10 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
     };
     const chosen = settings.case_templates[theCase];
     // «التأكيد على 3 مراحل»: the first message depends on the order (two orders, a missing address); the one chosen stands in until Meta approves it.
-    const plan = theCase === "confirm" ? await import("@/lib/whatsapp/confirm-flow").then(f => f.planFirst(businessId, o, settings)) : null;
-    const names2 = [...new Set([...(plan?.templates || []), ...(chosen ? [chosen] : []), ...builtins[theCase]])];
+    const starts = theCase === "confirm", aboutTwo = first.some(t => t === TWIN_TEMPLATE || t === TWIN_OUT_TEMPLATE);
+    const plan = starts || aboutTwo ? await import("@/lib/whatsapp/confirm-flow").then(f => f.planFirst(businessId, o, settings)) : null;
+    if (aboutTwo && !plan?.twin) return { ok: false, error: "الأوردر التاني مابقاش مفتوح.", skipped: true };
+    const names2 = [...new Set([...first, ...(starts ? plan?.templates || [] : []), ...(chosen ? [chosen] : []), ...builtins[theCase]])];
     // The products' Arabic names only when a template carries them (they may need translating).
     const needsItems = names2.some(n => (settings.templates[n]?.params || BUILTIN_PARAMS[n] || []).includes("items"));
     const values = { ...await orderValues(o, storeName || biz?.name || "Zuha Store", needsItems, await storePhone(businessId), settings.address_check), ...plan?.twin?.values };
@@ -144,7 +147,7 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
 
     const to = waNumber(o.customer_info.phone);
     const local = /^20(1\d{9})$/.test(to) ? `0${to.slice(2)}` : to;
-    if (plan?.twinOf && !(await import("@/lib/whatsapp/confirm-flow").then(f => f.claimTwin(businessId, o.id, local, plan.twinOf!)))) {
+    if (starts && plan?.twinOf && !(await import("@/lib/whatsapp/confirm-flow").then(f => f.claimTwin(businessId, o.id, local, plan.twinOf!)))) {
         return { ok: false, error: "العميل ليه أوردرين، واتبعتله سؤال واحد عن الاتنين على الأوردر التاني.", skipped: true };
     }
     let lastError = "الرسالة ما اتبعتتش.";
@@ -170,7 +173,7 @@ export async function sendOrderMessage(businessId: string, orderId: string, kind
             if ([132001, 132000, 132012].includes(res.body?.error?.code)) continue;
             return { ok: false, error: lastError };
         }
-        if (plan) await import("@/lib/whatsapp/confirm-flow").then(f => f.recordFirst(businessId, o.id, local, t.name, plan));
+        if (starts && plan) await import("@/lib/whatsapp/confirm-flow").then(f => f.recordFirst(businessId, o.id, local, t.name, plan));
         const row = {
             business_id: businessId, phone_number_id: account.phone_number_id, wa_message_id: res.body?.messages?.[0]?.id || null,
             direction: "out", customer_phone: local, customer_wa_id: res.body?.contacts?.[0]?.wa_id || to,

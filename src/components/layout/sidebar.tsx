@@ -10,11 +10,12 @@ import { cn } from "@/lib/utils";
 import { canOpenPage } from "@/lib/navigation-access";
 import { useStarterMode, STARTER_PAGES } from "@/hooks/use-starter-mode";
 import { Button } from "@/components/ui/button";
-import { LayoutDashboard, AlertTriangle, Package, ShoppingCart, Settings, Users, Truck, Banknote, LineChart, ShoppingBag, Megaphone, Box, DollarSign, ShieldCheck, FileText, Ticket, CreditCard, Clock, Inbox, Calendar, LogOut, Globe, ChevronDown, ChevronRight, BarChart3, PieChart, History, BookOpen, Wallet, Upload, LifeBuoy, XCircle, Layers, Target, MessageCircle, RotateCcw, PackageSearch } from "lucide-react";
+import { LayoutDashboard, AlertTriangle, Package, ShoppingCart, Settings, Users, Truck, Banknote, LineChart, ShoppingBag, Megaphone, Box, DollarSign, ShieldCheck, FileText, Ticket, CreditCard, Clock, Inbox, Calendar, LogOut, Globe, ChevronDown, ChevronRight, BarChart3, PieChart, History, BookOpen, Wallet, Upload, LifeBuoy, XCircle, Layers, Target, MessageCircle, RotateCcw, PackageSearch, Workflow } from "lucide-react";
 
 import Image from "next/image";
 import { useState, useEffect } from "react";
 import { useNavCounts } from "@/hooks/use-nav-counts";
+import { stepsOn, whatsappSettingsOf } from "@/lib/whatsapp/settings";
 
 interface SidebarProps extends React.HTMLAttributes<HTMLDivElement> { }
 
@@ -141,7 +142,11 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
                         { title: t("Shipping problems"), href: "/logistics/issues", icon: LifeBuoy },
                     ]
                 },
-                { title: t("WhatsApp"), href: "/whatsapp", icon: MessageCircle },
+                {
+                    title: t("WhatsApp"), href: "/whatsapp", icon: MessageCircle,
+                    // Only where the confirmation runs by it; elsewhere it opens from Settings → WhatsApp.
+                    subItems: stepsOn(whatsappSettingsOf(activeBusiness?.theme_config)) ? [{ title: "خريطة التأكيد", href: "/confirm-map", icon: Workflow }] : undefined,
+                },
                 { title: "طلبات الاسترجاع والتعويض", href: "/requests", icon: RotateCcw },
                 { title: t("Customers"), href: "/customers", icon: Users },
                 { title: t("Support"), href: "/support", icon: Ticket },

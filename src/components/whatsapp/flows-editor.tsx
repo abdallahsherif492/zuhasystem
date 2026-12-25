@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { teamName } from "@/lib/team-names";
 import {
-    EVENT_LABEL, FIELD_CHOICES, FIELD_LABEL, FIELD_OPS, FLOW_PRESETS, OP_LABEL, TEMPLATE_LABEL, TEXT_FIELDS, newFlowId,
+    EVENT_LABEL, FIELD_CHOICES, FIELD_LABEL, FIELD_OPS, FLOW_PRESETS, OP_LABEL, TEMPLATE_LABEL, TEXT_FIELDS, aboutConfirming, newFlowId,
     type Flow, type FlowAction, type FlowCondition, type FlowEvent, type FlowField, type FlowTemplate, type FlowTrigger,
 } from "@/lib/whatsapp/flow-types";
 
@@ -49,8 +49,10 @@ function summary(f: Flow): string {
     return `لما ${when}${ifs ? `، لو ${ifs}` : ""} ← ${does || "…"}`;
 }
 
-export function FlowsEditor({ businessId, flows, onChange, onSave, saving, manager }: {
+export function FlowsEditor({ businessId, flows, onChange, onSave, saving, manager, map = false }: {
     businessId: string; flows: Flow[]; onChange: (flows: Flow[]) => void; onSave: () => void; saving: boolean; manager: boolean;
+    /** «خريطة التأكيد» runs the confirmation: a rule about confirming does nothing (lib/whatsapp/flows.ts), and says so. */
+    map?: boolean;
 }) {
     const [open, setOpen] = useState<string | null>(null);
     const [members, setMembers] = useState<string[]>([]);
@@ -69,7 +71,7 @@ export function FlowsEditor({ businessId, flows, onChange, onSave, saving, manag
         onChange([...flows, f]);
         setOpen(f.id);
     };
-    const unusedPresets = FLOW_PRESETS.filter(p => !flows.some(f => f.name === p.flow.name));
+    const unusedPresets = FLOW_PRESETS.filter(p => !flows.some(f => f.name === p.flow.name) && !(map && aboutConfirming(p.flow)));
 
     return (
         <section className="space-y-4 rounded-2xl border bg-card p-5">
@@ -91,6 +93,7 @@ export function FlowsEditor({ businessId, flows, onChange, onSave, saving, manag
                             <button type="button" onClick={() => setOpen(open === f.id ? null : f.id)} className="min-w-0 flex-1 text-start">
                                 <span className={cn("block font-semibold", !f.enabled && "text-muted-foreground")}>{f.name}</span>
                                 <span className="block text-sm text-muted-foreground">{summary(f)}</span>
+                                {map && f.enabled && aboutConfirming(f) && <span className="block text-sm font-medium text-amber-800 dark:text-amber-300">واقفة: الكلام عن التأكيد والديبوزت بقى من خريطة التأكيد بس. تقدر تقفلها أو تمسحها.</span>}
                             </button>
                             <ChevronDown className={cn("h-5 w-5 shrink-0 text-muted-foreground transition-transform", open === f.id && "rotate-180")} />
                         </div>

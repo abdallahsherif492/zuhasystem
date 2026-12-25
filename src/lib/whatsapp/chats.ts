@@ -49,10 +49,12 @@ export interface Chat {
     topic: "confirm" | "shipping" | null;
 }
 
-const CONFIRM = new Set(["order_confirm_v5", "order_confirm_address", "order_duplicate", "order_duplicate_shipped", "order_confirm_v4", "order_confirm_v3", "order_confirm_v2", "order_confirm", "order_confirm_photo", "order_confirmation", "confirmation_reminder", "confirmation_reminder_v2"]);
+const CONFIRM = new Set(["order_confirm_v5", "order_confirm_address", "order_duplicate", "order_duplicate_shipped", "order_confirm_v4", "order_confirm_v3", "order_confirm_v2", "order_confirm", "order_confirm_photo", "order_confirmation", "confirmation_reminder", "confirmation_reminder_v2", "order_address_reminder", "order_resume"]);
 const SHIPPING_PROBLEM = new Set(["delivery_failed", "delivery_failed_photo", "order_returning", "order_returning_photo"]);
 
 const DAY = 24 * 3_600_000;
+/** «وصلنا كلامك», sent by the system: not a reply, the customer still waits for one. */
+const isAck = (m: Pick<WaMessage, "type">) => m.type === "ack";
 
 export function chatsOf(messages: WaMessage[], me: string | null): Chat[] {
     const by = new Map<string, WaMessage[]>();
@@ -67,7 +69,7 @@ export function chatsOf(messages: WaMessage[], me: string | null): Chat[] {
         list.sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at));
         const last = list[list.length - 1];
         let waiting = 0;
-        for (let i = list.length - 1; i >= 0 && list[i].direction === "in"; i--) waiting++;
+        for (let i = list.length - 1; i >= 0 && (list[i].direction === "in" || isAck(list[i])); i--) if (!isAck(list[i])) waiting++;
         const unread = list.filter(m => m.direction === "in" && m.status === "received").length;
         const lastIn = [...list].reverse().find(m => m.direction === "in") || null;
         const name = [...list].reverse().find(m => m.contact_name)?.contact_name || null;
@@ -134,13 +136,13 @@ export const chatFromRow = (r: ChatListRow): Chat => ({
  * is waiting and unread; a changed one (ticks, read) updates its counts.
  */
 export function applyToChats(chats: Chat[], m: WaMessage, isNew: boolean, me: string | null): Chat[] {
-    if (m.type === "reaction") return chats;
+    if (m.type === "reaction" || isAck(m)) return chats;
     const i = chats.findIndex(c => c.phone === m.customer_phone);
     const c: Chat = i === -1
         ? { phone: m.customer_phone, name: m.contact_name, last: m, waiting: 0, unread: 0, lastIn: null, mine: false, topic: null }
         : { ...chats[i] };
     if (isNew) {
-        const before = i === -1 ? null : chats[i].last.direction;
+        const before = i === -1 ? null : isAck(chats[i].last) ? "in" : chats[i].last.direction;
         if (Date.parse(m.sent_at) >= Date.parse(c.last.sent_at) || i === -1) c.last = m;
         if (m.direction === "in") {
             // Waiting: customer messages since our last reply.

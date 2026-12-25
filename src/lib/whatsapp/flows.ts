@@ -2,11 +2,10 @@ import { admin, businessOf } from "@/lib/whatsapp/server";
 import { sendOrderMessage } from "@/lib/whatsapp/order-messages";
 import { say } from "@/lib/whatsapp/system-text";
 import { creditFollowUp } from "@/lib/whatsapp/credit";
-import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
-import { CONFIRM_TEMPLATES } from "@/lib/whatsapp/settings";
+import { CONFIRM_TEMPLATES, stepsOn, whatsappSettingsOf, type OrderRule } from "@/lib/whatsapp/settings";
 import { deliveryRateOf } from "@/lib/easyorders-delivery-rate";
 import { normalizeGovernorate } from "@/lib/governorates";
-import type { Flow, FlowAction, FlowCondition, FlowEvent } from "@/lib/whatsapp/flow-types";
+import { aboutConfirming, FIELD_CHOICES, FIELD_LABEL, OP_LABEL, type Flow, type FlowAction, type FlowCondition, type FlowEvent } from "@/lib/whatsapp/flow-types";
 
 /**
  * Runs the rules of Settings → WhatsApp («الأتمتة», lib/whatsapp/flow-types.ts).
@@ -18,11 +17,12 @@ import type { Flow, FlowAction, FlowCondition, FlowEvent } from "@/lib/whatsapp/
  * whatsapp_flow_runs (20261127) records each run, so a rule acts once per
  * order (once per message for answers). Before that migration no rule runs:
  * without the record a rule could repeat itself.
+ *
+ * «التأكيد على 3 مراحل» on: the rules about confirming are left out (aboutConfirming), and the others that wait for no
+ * particular word say nothing while an order is still Waiting. What is said about confirming comes from the steps only.
  */
 
 type Ctx = {
-    /** The steps of confirming ask on their own («confirm:<order>»): what was asked about this order before is not asked again. */
-    once?: boolean;
     businessId: string;
     orderId: string;
     order: OrderCtx;
@@ -145,6 +145,20 @@ export async function orderExcepted(businessId: string, orderId: string, rule: {
     return rule.match === "any" ? conditions.some(c => test(c, x)) : conditions.every(c => test(c, x));
 }
 
+/** «قيمة الأوردر أكتر من 1000»: a condition as the moderator reads it. */
+export const conditionText = (c: FlowCondition) =>
+    `${FIELD_LABEL[c.field]} ${c.op === "is" ? "" : `${OP_LABEL[c.op]} `}${FIELD_CHOICES[c.field]?.find(v => v.value === c.value)?.label || c.value}`;
+
+/** The same, naming the conditions the order met, so that a moderator reads why it was left to them. Empty: not an exception. */
+export async function exceptionsHit(businessId: string, orderId: string, rule: OrderRule | undefined, except: FlowCondition["field"][] = []): Promise<string[]> {
+    const conditions = (rule?.conditions || []).filter(c => !except.includes(c.field));
+    if (!rule || !conditions.length) return [];
+    const order = await loadOrder(businessId, orderId);
+    if (!order) return [];
+    const x: Ctx = { businessId, orderId, order, phone: order.customer_info?.phone || "" }, met = conditions.filter(c => test(c, x));
+    return rule.match === "any" || met.length === conditions.length ? met.map(conditionText) : [];
+}
+
 const matches = (f: Flow, x: Ctx) =>
     !f.conditions.length || (f.match === "any" ? f.conditions.some(c => test(c, x)) : f.conditions.every(c => test(c, x)));
 
@@ -157,9 +171,8 @@ function fill(text: string, o: OrderCtx) {
 
 /** Two rules with the same words («محتاجين ديبوزت 50 جنيه») matching one answer: they are said once. */
 async function alreadySaid(x: Ctx, text: string): Promise<boolean> {
-    let q = admin.from("whatsapp_messages").select("body").eq("business_id", x.businessId).eq("order_id", x.orderId).eq("direction", "out").neq("status", "failed");
-    if (!x.once) q = q.gte("sent_at", new Date(Date.now() - 10 * 60_000).toISOString());
-    const { data } = await q.order("sent_at", { ascending: false }).limit(40);
+    const { data } = await admin.from("whatsapp_messages").select("body").eq("business_id", x.businessId).eq("order_id", x.orderId).eq("direction", "out").neq("status", "failed")
+        .gte("sent_at", new Date(Date.now() - 10 * 60_000).toISOString()).order("sent_at", { ascending: false }).limit(40);
     const plain = (t: string | null) => String(t || "").replace(/\s+/g, " ").trim();
     return (data || []).some(m => plain(m.body) === plain(text));
 }
@@ -211,7 +224,8 @@ async function claim(businessId: string, flow: Flow, orderId: string, key: strin
     return !error;
 }
 
-async function run(flows: Flow[], x: Ctx, keyOf: (f: Flow) => string) {
+async function run(flows: Flow[], x: Ctx, keyOf: (f: Flow) => string): Promise<boolean> {
+    let said = false;
     for (const f of flows) {
         if (!f.enabled || !f.actions.length || !matches(f, x)) continue;
         if (!(await claim(x.businessId, f, x.orderId, keyOf(f)))) continue;
@@ -219,13 +233,15 @@ async function run(flows: Flow[], x: Ctx, keyOf: (f: Flow) => string) {
         for (const a of f.actions) {
             try { results.push(await act(a, x, f)); } catch (e) { results.push(`error ${(e as Error).message}`); }
         }
+        said ||= results.some(r => r.startsWith("sent"));
         await admin.from("whatsapp_flow_runs").update({ result: results.join(" · ") }).eq("flow_id", f.id).eq("run_key", keyOf(f));
     }
+    return said;
 }
 
 async function flowsOf(businessId: string) {
-    const data = await businessOf(businessId);
-    return whatsappSettingsOf(data?.theme_config).flows.filter(f => f.enabled);
+    const s = whatsappSettingsOf((await businessOf(businessId))?.theme_config), steps = stepsOn(s);
+    return s.flows.filter(f => f.enabled && !(steps && aboutConfirming(f)));
 }
 
 /** An order event (the outbox handled it). */
@@ -237,15 +253,18 @@ export async function runEventFlows(businessId: string, orderId: string, event: 
     await run(flows, { businessId, orderId, order, phone: order.customer_info.phone }, f => `${orderId}:${event}:${f.id}`);
 }
 
-/** A customer's message, about the order it answers. `wordsOnly`: only the rules that wait for certain words (the others would cut into the steps of confirming). */
-export async function runReplyFlows(businessId: string, orderId: string | null, phone: string, text: string, messageId: string, wordsOnly = false) {
-    if (!orderId || !text) return;
+/**
+ * A customer's message, about the order it answers. `wordsOnly`: only the rules that wait for certain words (the others
+ * would cut into the steps of confirming). True: one of them answered.
+ */
+export async function runReplyFlows(businessId: string, orderId: string | null, phone: string, text: string, messageId: string, wordsOnly = false): Promise<boolean> {
+    if (!orderId || !text) return false;
     const flows = (await flowsOf(businessId)).filter(f => f.trigger.type === "reply" && (!wordsOnly || f.conditions.some(c => c.field === "reply")));
-    if (!flows.length) return;
+    if (!flows.length) return false;
     const order = await loadOrder(businessId, orderId);
-    if (!order) return;
+    if (!order) return false;
     // A rule that does not say which answer it waits for («محافظته كذا» only) speaks once an order, not at every message.
-    await run(flows, { businessId, orderId, order, phone, reply: text, once: messageId.startsWith("confirm:") }, f => (f.conditions.some(c => c.field === "reply") ? `reply:${messageId}` : `reply:${orderId}`));
+    return run(flows, { businessId, orderId, order, phone, reply: text }, f => (f.conditions.some(c => c.field === "reply") ? `reply:${messageId}` : `reply:${orderId}`));
 }
 
 /**
@@ -260,7 +279,9 @@ export async function runTimedFlows() {
     if (hour < 9 || hour >= 22) return;
     const { data: businesses } = await admin.from("businesses").select("id, theme_config").not("theme_config->whatsapp->flows", "is", null);
     for (const b of businesses || []) {
-        const flows = whatsappSettingsOf(b.theme_config).flows.filter(f => f.enabled && f.trigger.type === "no_reply");
+        const s = whatsappSettingsOf(b.theme_config);
+        if (stepsOn(s)) continue; // the reminder is of the question that is open (confirm-timers.ts)
+        const flows = s.flows.filter(f => f.enabled && f.trigger.type === "no_reply");
         for (const f of flows) {
             const hours = Math.max(1, Number((f.trigger as { hours: number }).hours) || 4);
             const until = new Date(Date.now() - hours * 3_600_000).toISOString();

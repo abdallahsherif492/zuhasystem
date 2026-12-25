@@ -10,6 +10,7 @@ import { orderLogName } from "@/lib/logs/order-log-name";
 import { bundleLabel, expandBundle, loadBundles, type Bundle, type BundleVariant } from "@/lib/bundles";
 import { itemsCost, type EditableItem, type EditableOrder, type OrderEditActions } from "@/components/orders/store-order-editor";
 import { creditAdder } from "@/lib/orders/credit-adder";
+import { infoPatch, saveCustomerInfo } from "@/lib/orders/customer-info";
 
 /**
  * One order, editable with the same section as «New from stores»
@@ -91,9 +92,10 @@ export function useOrderEditor(businessId: string | undefined, orderId: string |
     const actions: OrderEditActions<ChatOrder> = {
         saveStatus,
         updateCustomerInfo: async (_o, field, value) => {
-            const info = { ...(ref.current?.customer_info || {}), [field]: value };
-            set({ ...ref.current!, customer_info: info });
-            try { await save(() => updateOrder({ customer_info: info })); return true; }
+            const patch = infoPatch(field, value, userEmail);
+            set({ ...ref.current!, customer_info: { ...(ref.current?.customer_info || {}), ...patch } });
+            // Only this field: what the customer has sent since the dialog was opened stays.
+            try { await save(() => saveCustomerInfo(businessId!, orderId!, patch)); return true; }
             catch { toast.error("ما اتحفظش، جرّب تاني."); return false; }
         },
         handleAutoSaveNotes: async (o, text) => {

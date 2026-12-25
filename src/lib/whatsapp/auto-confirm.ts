@@ -1,3 +1,4 @@
+import { callsTapped } from "@/lib/shipping/loss-alerts";
 import { admin, businessOf } from "@/lib/whatsapp/server";
 import { say } from "@/lib/whatsapp/system-text";
 import { orderExcepted, runReplyFlows } from "@/lib/whatsapp/flows";
@@ -8,14 +9,19 @@ import { supplierFeedReply } from "@/lib/whatsapp/supplier-feed";
 import { prepayProof, startDeposit, startPrepay } from "@/lib/whatsapp/prepay";
 import { CANCEL_CHOICES, whatsappSettingsOf, type WhatsAppSettings } from "@/lib/whatsapp/settings";
 import { askCancelReason, askedToConfirm, cancelOrder, confirmedText, depositNeed, moveToPending, needWhy, norm, note, orderAskedAbout, plain, type Incoming } from "@/lib/whatsapp/confirm-core";
-import { flowReply, stepsOn, stepsOpen } from "@/lib/whatsapp/confirm-flow";
+import { stepsOn, stepsOpen } from "@/lib/whatsapp/confirm-flow";
+import { flowReply } from "@/lib/whatsapp/confirm-reply";
+import { undoCancel, wantsCancel, warehouseTap } from "@/lib/whatsapp/cancel-flow";
+import { understand } from "@/lib/whatsapp/confirm-words";
+import { UNDO } from "@/lib/whatsapp/confirm-texts";
+import { load, open as openRow } from "@/lib/whatsapp/confirm-row";
 
 /**
  * What a customer's answer to the confirmation message does.
  *
  * With «التأكيد على 3 مراحل» on, the steps read the message first
- * (confirm-flow.ts) and what follows about «تأكيد» does not happen. Off, one
- * tap confirms:
+ * (confirm-reply.ts, by the map in confirm-map.ts) and what follows about
+ * confirming and cancelling does not happen. Off, one tap confirms:
  *
  * «تأكيد» (the button or the word) confirms the order on its own when nothing
  * about it needs a person. When something does, the order stays Waiting with
@@ -48,12 +54,16 @@ async function waitingOrder(businessId: string, orderId: string) {
 export async function handleReply(businessId: string, m: Incoming) {
     // A moderator's «جاهز» to the day's opening message: nothing else to do with it.
     try { if (await teamReady(businessId, m)) return; } catch (e) { console.error("whatsapp team ready", e); }
+    // …or «تمام هكلمهم» to the parcels that were not delivered: the whole list follows (lib/shipping/loss-alerts.ts).
+    try { if (await callsTapped(businessId, m)) return; } catch (e) { console.error("whatsapp calls", e); }
     // An owner's «ابعتهم» to the new supplier products' message: the products follow.
     try { if (await supplierFeedReply(businessId, m)) return; } catch (e) { console.error("whatsapp supplier feed reply", e); }
+    // The warehouse's «طلعته من الورق» to an order its customer cancelled (lib/whatsapp/cancel-flow.ts).
+    try { if (await warehouseTap(businessId, m)) return; } catch (e) { console.error("whatsapp warehouse", e); }
     const inSteps = await builtIn(businessId, m) === "steps";
     // An answer to a shipping message: to a moderator on shift, for the courier (Settings → «فريق الشحن»).
     try { await notifyTeamOfShippingReply(businessId, m); } catch (e) { console.error("whatsapp team alert", e); }
-    // An answer to one of the steps is not for the rules: they see «تأكيد» once, when the steps are done (confirm-flow.ts).
+    // What the steps dealt with is not for the rules: the steps ask them themselves about what they do not know (confirm-reply.ts).
     if (inSteps) return;
     try {
         const orderId = await orderAskedAbout(businessId, m.customer_phone, m.context_id);
@@ -65,7 +75,12 @@ export async function handleReply(businessId: string, m: Incoming) {
 async function builtIn(businessId: string, m: Incoming): Promise<"steps" | void> {
     // The offer's buttons (lib/whatsapp/upsell.ts).
     const buttonId = tappedButtonId(m.payload);
-    if (buttonId.startsWith("upsell:") && (await upsellAnswer(businessId, m.customer_phone, buttonId, m.sent_at ? Date.parse(m.sent_at) : Date.now()))) return;
+    if (buttonId.startsWith("upsell:")) {
+        const tap = () => upsellAnswer(businessId, m.customer_phone, buttonId, m.sent_at ? Date.parse(m.sent_at) : Date.now());
+        // Something did not answer in time: once more, and what is still left the hourly run finds (answerMissedTaps).
+        const done = await tap().catch(async e => { console.error("whatsapp offer tap", e); await new Promise(r => setTimeout(r, 1500)); return tap().catch(() => true); });
+        if (done) return;
+    }
     // A picture or a file after «انستا/محفظة»: the transfer's screenshot.
     try { if (await prepayProof(businessId, m)) return; } catch (e) { console.error("whatsapp prepay proof", e); }
 
@@ -76,17 +91,18 @@ async function builtIn(businessId: string, m: Incoming): Promise<"steps" | void>
 
     // A cancel reason picked from the list: the order was cancelled when the
     // customer pressed «إلغاء الطلب»; the reason is filled in now.
+    if (listId === UNDO.id) {
+        try { if (await undoCancel(businessId, m, settings)) return "steps"; } catch (e) { console.error("whatsapp undo", e); }
+        return;
+    }
     if (listId.startsWith("cancel:")) {
         const choice = CANCEL_CHOICES.find(c => c.id === listId);
         const orderId = await orderAskedAbout(businessId, m.customer_phone, m.context_id);
         if (!choice || !orderId) return;
-        const { data: o } = await admin.from("orders").select("status, cancelled_by").eq("business_id", businessId).eq("id", orderId).maybeSingle();
-        const st = String(o?.status || "").toLowerCase();
-        if (st === "cancelled" && o?.cancelled_by === "whatsapp-auto") {
-            // Both of their orders cancelled at once (twins.ts): the reason is for both.
-            const { data: both } = await admin.from("whatsapp_confirm_flow").select("twin_of").eq("order_id", orderId).eq("twin_answer", "cancel_both").maybeSingle();
+        const c = await theirCancel(businessId, orderId), st = c.status;
+        if (c.theirs) {
             await admin.from("orders").update({ cancel_reason: choice.reason, cancel_note: `العميل لغى من الواتساب: ${choice.title}` })
-                .eq("business_id", businessId).in("id", [orderId, both?.twin_of].filter((x): x is string => !!x)).ilike("status", "cancelled").eq("cancelled_by", "whatsapp-auto");
+                .eq("business_id", businessId).in("id", c.ids).ilike("status", "cancelled");
         } else if (st !== "waiting" || !(await cancelOrder(businessId, orderId, m.customer_phone, choice.reason, `العميل لغى من الواتساب: ${choice.title}`))) return;
         await say(businessId, m.customer_phone, choice.reason === "other"
             ? "شكراً 🌸 لو حابب تقولنا السبب اكتبهولنا هنا، يهمنا نعرف."
@@ -94,8 +110,13 @@ async function builtIn(businessId: string, m: Incoming): Promise<"steps" | void>
         return;
     }
 
-    // «التأكيد على 3 مراحل»: an answer to the question that is open (or an address) goes on with them.
-    if (stepsOn(settings) && !listId.startsWith("cancel:")) {
+    // «التأكيد على 3 مراحل»: every message about the order goes by its map (lib/whatsapp/confirm-map.ts).
+    if (stepsOn(settings)) {
+        // Why they cancelled, in their own words: before «مش محتاجه» is read as cancelling again.
+        if (!listId && (!m.type || m.type === "text") && !["yes", "thanks", "keep", "auto"].includes(understand(m.body).kind)) {
+            const orderId = await reasonWords(businessId, m, text);
+            if (orderId) { await say(businessId, m.customer_phone, "شكراً إنك قولتلنا 🌸 لو غيرت رأيك في أي وقت ابعتلنا هنا.", orderId); return "steps"; }
+        }
         try { if (await flowReply(businessId, m, settings)) return "steps"; } catch (e) { console.error("whatsapp confirm steps", e); }
     }
 
@@ -125,19 +146,8 @@ async function builtIn(businessId: string, m: Incoming): Promise<"steps" | void>
         return;
     }
 
-    // Words after «سبب تاني» (within 2 hours): the reason, kept on the order.
-    if (text && !listId && !YES.test(text)) {
-        const { data: lastOut } = await admin.from("whatsapp_messages").select("order_id, body, sent_at")
-            .eq("business_id", businessId).eq("customer_phone", m.customer_phone).eq("direction", "out")
-            .order("sent_at", { ascending: false }).limit(1).maybeSingle();
-        if (lastOut?.order_id && /اكتبهولنا هنا|ممكن تقولنا السبب/.test(lastOut.body || "") && Date.now() - Date.parse(lastOut.sent_at) < 2 * 3_600_000) {
-            const { data: o } = await admin.from("orders").select("status, cancelled_by, cancel_note").eq("id", lastOut.order_id).maybeSingle();
-            if (String(o?.status).toLowerCase() === "cancelled" && o?.cancelled_by === "whatsapp-auto") {
-                await admin.from("orders").update({ cancel_note: `${o.cancel_note || "العميل لغى من الواتساب"} — قال: «${(m.body || "").slice(0, 300)}»` }).eq("id", lastOut.order_id);
-                return;
-            }
-        }
-    }
+    // Words after «سبب تاني»: the reason, kept on the order.
+    if (text && !listId && !stepsOn(settings) && !YES.test(text) && await reasonWords(businessId, m, text)) return;
 
     if (await shippingAnswer(businessId, m, text)) return;
 
@@ -151,6 +161,29 @@ async function builtIn(businessId: string, m: Incoming): Promise<"steps" | void>
     }
     const cod = said.startsWith("تاكيد") && said.includes("كاش");
     if ((YES.test(text) || cod) && settings.auto_confirm && !stepsOn(settings)) await confirm(businessId, m, settings);
+}
+
+/** An order the customer cancelled themselves on WhatsApp; also when a moderator who followed it up is credited with it. `ids`: both, when they cancelled their two orders at once. */
+async function theirCancel(businessId: string, orderId: string): Promise<{ status: string; theirs: boolean; ids: string[]; note: string | null }> {
+    const [{ data: o }, { data: row }] = await Promise.all([
+        admin.from("orders").select("status, cancelled_by, cancel_note").eq("business_id", businessId).eq("id", orderId).maybeSingle(),
+        admin.from("whatsapp_confirm_flow").select("twin_of, twin_answer, result").eq("order_id", orderId).maybeSingle(),
+    ]);
+    const status = String(o?.status || "").toLowerCase(), theirs = status === "cancelled" && (o?.cancelled_by === "whatsapp-auto" || row?.result === "cancelled");
+    return { status, theirs, note: o?.cancel_note ?? null, ids: [orderId, ...(row?.twin_answer === "cancel_both" && row.twin_of ? [row.twin_of as string] : [])] };
+}
+
+/** The reason in their own words, within 2 hours of being asked for it. The order it is kept on; null: that is not what this message is. */
+async function reasonWords(businessId: string, m: Incoming, text: string): Promise<string | null> {
+    if (!text) return null;
+    const { data: lastOut } = await admin.from("whatsapp_messages").select("order_id, body, sent_at")
+        .eq("business_id", businessId).eq("customer_phone", m.customer_phone).eq("direction", "out")
+        .order("sent_at", { ascending: false }).limit(1).maybeSingle();
+    if (!lastOut?.order_id || !/اكتبهولنا هنا|ممكن تقولنا السبب/.test(lastOut.body || "") || Date.now() - Date.parse(lastOut.sent_at) >= 2 * 3_600_000) return null;
+    const c = await theirCancel(businessId, lastOut.order_id);
+    if (!c.theirs) return null;
+    await admin.from("orders").update({ cancel_note: `${c.note || "العميل لغى من الواتساب"} — قال: «${(m.body || "").slice(0, 300)}»` }).eq("id", lastOut.order_id);
+    return lastOut.order_id;
 }
 
 /**
@@ -211,7 +244,13 @@ async function shippingAnswer(businessId: string, m: Incoming, text: string): Pr
     const ymd = at.toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" });
     const dayName = a.days === 1 ? "بكرة" : at.toLocaleDateString("ar-EG", { weekday: "long", timeZone: "Africa/Cairo" }).replace(/^/, "يوم ");
 
-    // «مش عايزه» on a parcel already out: what the courier charges us for it, and where to send it.
+    // «مش عايزه» on a parcel already out: the map's own way for it (who pays the shipping), when the steps are on.
+    if (a.outcome === "customer_refused") {
+        const s = whatsappSettingsOf((await businessOf(businessId))?.theme_config), at = stepsOn(s) ? await load(businessId, asked.order_id) : null;
+        const x = at && (at.row ? { businessId, s, phone: m.customer_phone, row: at.row, o: at.o } : await openRow(businessId, s, m.customer_phone, at.o, { step: "done", result: "confirmed" }));
+        if (x && await wantsCancel(x, { sure: true, settled: true })) return true;
+    }
+    // …else what the courier charges us for it, and where to send it.
     const fee = a.outcome === "customer_refused" ? await refusalFee(businessId, asked.order_id) : null;
 
     if (a.outcome) {

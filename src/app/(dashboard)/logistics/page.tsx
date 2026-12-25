@@ -1,6 +1,7 @@
 "use client";
 
 import { OpenOfferBadge, useOpenOffers } from "@/components/whatsapp/open-offer";
+import { PullBadge, PullRequests, usePullRequests } from "@/components/logistics/pull-requests";
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -120,6 +121,7 @@ import { useActionFeedback } from "@/contexts/ActionFeedbackContext";
 function LogisticsContent() {
     const { activeBusiness, currentUser } = useBusiness();
     const openOffer = useOpenOffers(activeBusiness?.id);
+    const pulls = usePullRequests(activeBusiness?.id);
 
     const { t, language } = useLanguage();
     const ar = language !== "en";
@@ -499,9 +501,17 @@ function LogisticsContent() {
         });
     };
 
+    /** Selected orders whose customer has cancelled do not go on unseen; false: stop, and take them out first. */
+    const cancelledInside = () => {
+        const out = pulls.list.filter(p => selectedOrders.has(p.id)), one = out.length === 1;
+        return !out.length || window.confirm(`${one ? "العميل لغى أوردر" : `العملاء لغوا ${out.length} أوردرات`} من اللي اخترتهم: ${out.map(p => `#${p.code}`).join("، ")}.\nالمفروض ${one ? "يطلع" : "يطلعوا"} من الورق الأول، من الخانة اللي فوق الصفحة.\n\nنكمّل ${one ? "بيه" : "بيهم"} برضه؟`);
+    };
+
     const handleBulkStatusChange = (status: string) => {
         const ids = Array.from(selectedOrders);
         if (ids.length === 0) return;
+
+        if ((status === "Prepared" || status === "Shipped") && !cancelledInside()) return;
 
         // Same question as the single-order path, asked once for the batch.
         if (status === "Returned") {
@@ -759,6 +769,7 @@ function LogisticsContent() {
 
     /** The selected orders in a courier's sheet, or on their way to it by API: the page's order first, then any the filters now hide. */
     const openSheet = (courier: SheetCourier, send: boolean) => {
+        if (!cancelledInside()) return;
         setSheetCourier(courier); setSheetSend(send);
         const shown = filteredOrders.filter(o => selectedOrders.has(o.id)).map(o => o.id);
         setTelegraphIds(shown.concat(Array.from(selectedOrders).filter(id => !shown.includes(id))));
@@ -876,6 +887,8 @@ function LogisticsContent() {
                 </TabsList>
 
                 <TabsContent value="orders" className="mt-0 space-y-6">
+            {/* Cancelled by their customers while their paper is here. */}
+            {activeBusiness && <PullRequests businessId={activeBusiness.id} list={pulls.list} onDone={() => { void pulls.reload(); void fetchOrders(true); }} />}
             {/* Ready to prepare (with their waybills) and the ones late at the shelf. */}
             <PrepQueue onMoved={() => fetchOrders()} />
             {/* Filters Bar */}
@@ -1035,6 +1048,7 @@ function LogisticsContent() {
                                     <TableCell>
                                         <div className="font-medium">{order.customer_info?.name || "N/A"}</div>
                                         {openOffer(order.id) && <OpenOfferBadge until={openOffer(order.id)!} />}
+                                        {pulls.ids.has(order.id) && <PullBadge />}
                                         <div className="text-xs text-muted-foreground">{order.customer_info?.phone}</div>
                                         <div className="xl:hidden text-xs text-muted-foreground font-mono">
                                             {order.id.slice(0, 8)} · {new Date(order.created_at).toLocaleDateString()}

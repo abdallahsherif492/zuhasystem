@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { setTeamNames } from "@/lib/team-names";
+import { useTeamNames } from "@/hooks/use-team-names";
 import { supabase } from "@/lib/supabase";
 import { useRouter, usePathname } from "next/navigation";
 import { safeLocal } from "@/lib/safe-storage";
@@ -79,7 +79,7 @@ const STALE_MS = 5 * 60_000;
  * loaded here: they always start from a fresh read, and so does the page
  * opened after them.
  */
-const FRESH_PAGES = ["/settings", "/team", "/onboarding", "/getting-started", "/insights/planner", "/system-admin", "/login"];
+const FRESH_PAGES = ["/settings", "/confirm-map", "/team", "/onboarding", "/getting-started", "/insights/planner", "/system-admin", "/login"];
 const needsFresh = (path: string) => FRESH_PAGES.some(p => path === p || path.startsWith(`${p}/`));
 /**
  * The same object when nothing in it changed, so what follows it is not read
@@ -301,7 +301,7 @@ export const BusinessProvider = ({ children }: { children: React.ReactNode }) =>
   // The active business's team names, for anything that names a person by
   // email. Set while rendering, and only when the business's settings change,
   // so a name just saved from the team page is not undone by an older copy.
-  useMemo(() => setTeamNames(activeBusiness?.theme_config?.team_names), [activeBusiness?.theme_config]);
+  useTeamNames(activeBusiness?.theme_config);
 
   return (
     <BusinessContext.Provider value={{ activeBusiness, userRole, currentUser, allowedPages, shiftStart, shiftEnd, weekendDays, isSystemAdmin, businesses, platformSettings, setActiveBusiness, impersonateBusiness, loading }}>

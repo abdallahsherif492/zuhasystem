@@ -13,8 +13,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PurchaseListPdf } from "@/components/purchases/purchase-list-pdf";
 import { StockToBuy } from "@/components/purchases/stock-to-buy";
+import { BuyTag, PieceRow, ProductPicture, useSupplierPrices, VendorChip } from "@/components/purchases/piece-row";
 import { OPEN_STATUSES } from "@/lib/purchases/purchase-list";
 import { loadPrepOrders as loadOrders } from "@/lib/purchases/prep-orders";
+import { offersFor } from "@/lib/purchases/supplier-prices";
 import { ZONE_LABEL, rankForPrep, waitedLabel, type PrepItem, type PrepOrder, type Ranked } from "@/lib/purchases/prep-priority";
 import { governorateArabic, normalizeGovernorate } from "@/lib/governorates";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
@@ -23,28 +25,13 @@ import { syncStatusToEasyOrders } from "@/lib/easyorders";
 /**
  * التحضير والمشتريات: the confirmed orders waiting at the shelf (Pending,
  * Processing), in the order to prepare them (lib/purchases/prep-priority.ts),
- * which of them the shelf can fill now, the pieces they need, and what to buy.
+ * which of them the shelf can fill now, the pieces they need, and what to buy:
+ * with what a piece costs us, and what the suppliers ask for it on Telegram.
  */
 
 const SHOWN = 30;
 const money = (n: number) => `${Math.round(n).toLocaleString("en-US")} ج`;
 const fold = (s: string) => s.toLowerCase().replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/[\s\-_#]+/g, "");
-
-function ProductPicture({ src, size = 56 }: { src: string | null; size?: number }) {
-    const [failed, setFailed] = useState(false);
-    return (
-        <div className="shrink-0 overflow-hidden rounded-lg border bg-muted/40" style={{ width: size, height: size }}>
-            {src && !failed
-                ? <img src={src} alt="" loading="lazy" className="h-full w-full object-contain" onError={() => setFailed(true)} />
-                : <div className="flex h-full w-full items-center justify-center text-muted-foreground"><ShoppingCart className="h-5 w-5" /></div>}
-        </div>
-    );
-}
-
-/** Who we buy the product from (products.vendor), set on the product's page. */
-function VendorChip({ name }: { name: string }) {
-    return <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-800 dark:bg-violet-950 dark:text-violet-300" dir="auto">{name}</span>;
-}
 
 function Stat({ icon: Icon, label, value, tone }: { icon: typeof Check; label: string; value: string; tone: string }) {
     return (
@@ -70,6 +57,7 @@ export default function PurchasesPage() {
     const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
     const [reserve, setReserve] = useState("none");
     const reserveName = companies.find(x => x.id === reserve)?.name;
+    const supplierPrices = useSupplierPrices(businessId);
     useEffect(() => {
         setReserve("none"); setCompanies([]);
         if (!businessId) return;
@@ -214,7 +202,7 @@ export default function PurchasesPage() {
                         )}
                     </div>
 
-                    <Tabs value={tab} onValueChange={setTab}>
+                    <Tabs value={tab} onValueChange={setTab} dir="rtl">
                         <TabsList className="h-auto flex-wrap">
                             <TabsTrigger value="ready">حضّر بالترتيب ({ready.length})</TabsTrigger>
                             <TabsTrigger value="waiting">ناقصهم بضاعة ({waiting.length})</TabsTrigger>
@@ -265,36 +253,23 @@ export default function PurchasesPage() {
                                             </div>
                                             <div className="divide-y">
                                                 {g.rows.map(r => (
-                                                    <button key={r.item.variantId || r.item.name} type="button" onClick={() => { setQuery(r.item.sku || r.item.name); setTab(r.short > 0 ? "waiting" : "ready"); }}
-                                                        className={cn("flex w-full flex-wrap items-center gap-3 p-3 text-start hover:bg-muted/40", r.short > 0 && "border-s-4 border-s-red-500")}>
-                                                        <ProductPicture src={r.item.image} size={56} />
-                                                        <div className="min-w-40 flex-1">
-                                                            <p className="truncate font-semibold">{r.item.arabic || r.item.name}</p>
-                                                            <p className="truncate text-xs text-muted-foreground" dir="auto">{[r.item.sku, r.item.variantTitle].filter(Boolean).join(" · ") || r.item.name}</p>
-                                                            <p className="mt-1 text-xs text-muted-foreground">في {r.orders.toLocaleString("en-US")} أوردر{r.item.vendor && <> · <VendorChip name={r.item.vendor} /></>}</p>
-                                                        </div>
-                                                        <div className="flex items-center gap-4 text-center text-sm tabular-nums">
-                                                            <span><span className="block text-xs text-muted-foreground">مطلوب</span><b className="text-lg">{r.need}</b></span>
-                                                            <span><span className="block text-xs text-muted-foreground">في المخزن</span><b className="text-lg">{Math.max(0, r.item.stock)}</b></span>
-                                                            {r.short > 0 ? (
-                                                                <span className="min-w-28 rounded-xl bg-red-600 px-3 py-1.5 text-white">
-                                                                    <b className="block text-lg leading-tight">اشتري {r.short}</b>
-                                                                    <span className="block text-xs opacity-90">{r.item.cost ? money(r.short * r.item.cost) : "من غير تكلفة"}</span>
-                                                                </span>
-                                                            ) : (
-                                                                <span className="flex min-w-28 items-center justify-center gap-1 rounded-xl bg-emerald-100 px-3 py-2.5 font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                                                                    <Check className="h-4 w-4" />مغطّي
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                    </button>
+                                                    <PieceRow key={r.item.variantId || r.item.name} image={r.item.image} title={r.item.arabic || r.item.name}
+                                                        code={[r.item.sku, r.item.variantTitle].filter(Boolean).join("، ") || r.item.name} vendor={r.item.vendor}
+                                                        note={<span>في {r.orders.toLocaleString("en-US")} أوردر</span>} cost={r.item.cost} offers={offersFor(supplierPrices, r.item.productId, r.item.cost)}
+                                                        needLabel="مطلوب" need={r.need} stock={Math.max(0, r.item.stock)} buy={r.short}
+                                                        onOpen={() => { setQuery(r.item.sku || r.item.name); setTab(r.short > 0 ? "waiting" : "ready"); }} openLabel={`الأوردرات اللي فيها ${r.item.arabic || r.item.name}`}
+                                                        action={r.short > 0 ? <BuyTag pieces={r.short} cost={r.item.cost} /> : (
+                                                            <span className="flex min-w-28 items-center justify-center gap-1 rounded-xl bg-emerald-100 px-3 py-2.5 font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                                                                <Check className="h-4 w-4" />مغطّي
+                                                            </span>
+                                                        )} />
                                                 ))}
                                             </div>
                                         </section>
                                     ))}
                                 </div>
                             )}
-                            <p className="mt-2 text-xs text-muted-foreground">الأغلى في الشراء فوق. دوس على أي منتج تشوف الأوردرات اللي فيه.</p>
+                            <p className="mt-2 text-xs text-muted-foreground">الأغلى في الشراء فوق. دوس على أي منتج تشوف الأوردرات اللي فيه، وعلى أي مورد تفتح البوست بتاعه على التليجرام. الأسعار آخر سعر كل مورد نزّله في 45 يوم، فاسأله قبل ما تشتري.</p>
                         </TabsContent>
 
                         <TabsContent value="buy" className="mt-4">

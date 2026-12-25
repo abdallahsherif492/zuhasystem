@@ -14,7 +14,7 @@ import { useResync } from "@/hooks/use-resync";
 interface Row {
     id: string; order_id: string; customer_phone: string; customer_name: string | null;
     amount: number; due_before: number; discount: number; late: boolean;
-    proof_at: string | null; proof_media_id: string | null; order_status: string | null; kind?: "prepay" | "deposit" | null;
+    proof_at: string | null; proof_media_id: string | null; order_status: string | null; kind?: "prepay" | "deposit" | "shipping" | null;
 }
 
 /**
@@ -23,8 +23,10 @@ interface Row {
  * here a moderator checks the money arrived (the treasury it went into books
  * it and the order is paid) or did not (the discount is taken back). A
  * deposit is the same without a discount: once its money is seen, the order
- * is confirmed on its own if the customer finished the steps. Shown
- * only when there is one; read again when the page comes back to the front.
+ * is confirmed on its own if the customer finished the steps. The shipping of
+ * a parcel its customer does not want is written on the order, and they are
+ * thanked. Shown only when there is one; read again when the page comes back
+ * to the front.
  */
 export function PrepayReviews({ businessId, onOpenChat }: { businessId: string; onOpenChat: (phone: string) => void }) {
     const [rows, setRows] = useState<Row[]>([]);
@@ -80,7 +82,7 @@ function Item({ row: r, businessId, accounts, onChat, onDone }: {
     row: Row; businessId: string; accounts: { id: string; name: string }[]; onChat: () => void; onDone: () => void;
 }) {
     const [treasury, setTreasury] = useState("");
-    const deposit = r.kind === "deposit";
+    const deposit = r.kind === "deposit", shipping = r.kind === "shipping", asked = deposit || shipping;
     // Some send the whole price instead of the deposit.
     const [amount, setAmount] = useState(String(Math.round(r.amount)));
     const [busy, setBusy] = useState<"verify" | "reject" | null>(null);
@@ -89,12 +91,14 @@ function Item({ row: r, businessId, accounts, onChat, onDone }: {
         setBusy(action);
         const res = await fetch("/api/whatsapp/prepay", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ business_id: businessId, id: r.id, action, treasury: action === "verify" ? treasury : undefined, amount: deposit && action === "verify" ? Number(amount) : undefined }),
+            body: JSON.stringify({ business_id: businessId, id: r.id, action, treasury: action === "verify" ? treasury : undefined, amount: asked && action === "verify" ? Number(amount) : undefined }),
         }).catch(() => null);
         const j = await res?.json().catch(() => ({}));
         setBusy(null);
         if (!res?.ok) { toast.error(j?.error || "ماتسجلش، جرّب تاني."); if (res?.status === 409) onDone(); return; }
-        toast.success(deposit
+        toast.success(shipping
+            ? action === "verify" ? `اتسجل ${egp(Number(amount))} مصاريف شحن في ${treasury}. بلّغ شركة الشحن ترجّع الشحنة.` : "اتبعت للعميل إن التحويل ما وصلش."
+            : deposit
             ? action === "verify" ? `اتسجل ${egp(Number(amount))} في ${treasury}. الأوردر هيتأكد لوحده أول ما العميل يخلص الخطوات.` : "اتبعت للعميل إن التحويل ما وصلش، ومستنيين صورة تانية."
             : action === "verify" ? `اتسجل ${egp(r.amount)} في ${treasury}، والأوردر بقى مدفوع.` : "الخصم اتشال والأوردر رجع كاش عند الاستلام.");
         onDone();
@@ -112,11 +116,11 @@ function Item({ row: r, businessId, accounts, onChat, onDone }: {
                 <div className="flex flex-wrap items-center gap-x-2">
                     <span className="font-semibold">{r.customer_name || r.customer_phone}</span>
                     <span className="font-mono text-xs text-muted-foreground" dir="ltr">#{r.order_id.slice(0, 8).toUpperCase()}</span>
-                    <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">{deposit ? "ديبوزت الشحن" : "دفع مسبق بخصم 5٪"}</span>
+                    <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">{shipping ? "شحن أوردر مش عايز يستلمه" : deposit ? "ديبوزت الشحن" : "دفع مسبق بخصم 5٪"}</span>
                     {r.late && <span className="rounded bg-muted px-1.5 text-xs">بعد المعاد</span>}
-                    {shipped && <span className="rounded bg-red-100 px-1.5 text-xs text-red-700">الأوردر اتشحن</span>}
+                    {shipped && !shipping && <span className="rounded bg-red-100 px-1.5 text-xs text-red-700">الأوردر اتشحن</span>}
                 </div>
-                {deposit ? (
+                {asked ? (
                     <label className="flex flex-wrap items-center gap-2">
                         <span>المطلوب <b>{egp(r.amount)}</b>، واللي وصل:</span>
                         <Input inputMode="numeric" value={amount} onChange={e => setAmount(e.target.value.replace(/\D/g, ""))} className="h-8 w-24" aria-label="المبلغ اللي وصل" />
