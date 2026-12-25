@@ -50,7 +50,7 @@ export const splitOf = (m: Money, addon: boolean): Slice[] => addon
     : [{ key: "cost", name: "المورد", v: m.cost }, { key: "ship", name: "الشحن والمرتجع", v: m.ship }, { key: "ad", name: "الإعلان", v: m.adEach }, { key: "keep", name: "يفضلك", v: m.keep }];
 
 /** What saving on something we buy is worth a month: what was ordered in 30 days, less what never leaves (about four in ten). */
-export const savingOf = (c: Cheaper) => Math.round((c.cost - c.offer) * c.last30 * 0.6);
+export const savingOf = (c: Pick<Cheaper, "cost" | "offer" | "last30">) => Math.round((c.cost - c.offer) * c.last30 * 0.6);
 
 /** A test that settles it: four days at about four orders' worth a day; stop at three orders' worth without an order. */
 export function testPlan(m: Money): { daily: number; days: number; stopAt: number; keepUnder: number } {

@@ -1,12 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { CalendarClock, Check, Loader2, MoreHorizontal, PhoneCall, PhoneMissed, X } from "lucide-react";
+import { BellRing, CalendarClock, Check, Loader2, MoreHorizontal, PhoneCall, PhoneMissed, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
     QUEUE_TABS, STEP_NAME, claimedByOther, dueLabel, instructionFor, isMine, nextAttemptAt, queueStateOf, shortName, stepOf,
-    type FlowStep, type QueueOrder, type QueueState,
+    type FlowStep, type QueueOrder, type QueueState, type WaitsFor,
 } from "@/lib/orders/confirm-queue";
 import { type AttemptReason } from "@/components/orders/confirmation-attempts";
 import { useBusiness } from "@/contexts/BusinessContext";
@@ -17,9 +17,15 @@ import { useWhatsAppConnected } from "@/components/whatsapp/send-confirmation";
  * WhatsApp, the order is at its last chance, or the customer was asked on
  * WhatsApp twice and never answered. «آخر فرصة» is in it, so it has no tab
  * of its own (an appointment still waits under «ليهم ميعاد»).
+ *
+ * «مستنيينك»: before all of them, the customers who did their part on
+ * WhatsApp and wait for one of the team (waitsForUs).
  */
-export type QueueTab = QueueState | "call";
-const TABS: { key: QueueTab; label: string }[] = [{ key: "call", label: "للاتصال" }, ...QUEUE_TABS.filter(t => t.key !== "last")];
+export type QueueTab = QueueState | "call" | "ready";
+export const TAB_NAME: Record<QueueTab, string> = {
+    ready: "مستنيينك", call: "للاتصال", ...(Object.fromEntries(QUEUE_TABS.map(t => [t.key, t.label])) as Record<QueueState, string>),
+};
+const TABS: QueueTab[] = ["ready", "call", ...QUEUE_TABS.map(t => t.key).filter(k => k !== "last")];
 
 /** The queue's tabs: one per state, the count big enough to read at a glance. */
 export function QueueTabs({ value, onChange, counts }: {
@@ -29,30 +35,32 @@ export function QueueTabs({ value, onChange, counts }: {
 }) {
     return (
         <div dir="rtl" className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0">
-            {TABS.map(tab => {
-                const active = value === tab.key;
-                const n = counts[tab.key];
+            {TABS.map(key => {
+                const active = value === key;
+                const n = counts[key];
                 return (
                     <button
-                        key={tab.key}
+                        key={key}
                         type="button"
-                        onClick={() => onChange(tab.key)}
+                        onClick={() => onChange(key)}
                         className={cn(
                             "flex min-h-12 shrink-0 items-center gap-2 rounded-xl border px-4 text-sm font-semibold transition-colors",
                             active ? "border-foreground bg-foreground text-background"
-                                : tab.key === "call" && n ? "border-orange-300 bg-orange-50 text-orange-900 hover:bg-orange-100 dark:border-orange-900 dark:bg-orange-950/30 dark:text-orange-200"
+                                : key === "ready" && n ? "border-emerald-400 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200"
+                                : key === "call" && n ? "border-orange-300 bg-orange-50 text-orange-900 hover:bg-orange-100 dark:border-orange-900 dark:bg-orange-950/30 dark:text-orange-200"
                                 : "bg-background hover:bg-muted",
                         )}
                     >
-                        {tab.key === "call" && <PhoneCall className="h-4 w-4" />}
-                        <span>{tab.label}</span>
+                        {key === "ready" && <BellRing className="h-4 w-4" />}
+                        {key === "call" && <PhoneCall className="h-4 w-4" />}
+                        <span>{TAB_NAME[key]}</span>
                         <span className={cn(
                             "min-w-7 rounded-full px-2 py-0.5 text-center text-sm font-bold tabular-nums",
                             active ? "bg-background/20" :
-                                tab.key === "call" && n ? "bg-orange-600 text-white" :
-                                tab.key === "new" && n ? "bg-emerald-600 text-white" :
-                                tab.key === "whatsapp" && n ? "bg-sky-600 text-white" :
-                                tab.key === "last" && n ? "bg-red-600 text-white" : "bg-muted",
+                                key === "ready" && n ? "bg-emerald-600 text-white" :
+                                key === "call" && n ? "bg-orange-600 text-white" :
+                                key === "new" && n ? "bg-indigo-600 text-white" :
+                                key === "whatsapp" && n ? "bg-sky-600 text-white" : "bg-muted",
                         )}>{n}</span>
                     </button>
                 );
@@ -79,8 +87,8 @@ export function ClaimBadge({ order, me, now }: { order: QueueOrder; me?: string 
  * the buttons to do it with. An order whose time has not come gets a quiet
  * panel saying when it comes back.
  */
-export function FlowInstruction({ order, me, missed, now, children }: {
-    order: QueueOrder; me?: string | null; missed?: boolean; now: number;
+export function FlowInstruction({ order, me, missed, waits, now, children }: {
+    order: QueueOrder; me?: string | null; missed?: boolean; waits?: WaitsFor; now: number;
     /** The call and WhatsApp buttons. */
     children?: React.ReactNode;
 }) {
@@ -90,7 +98,7 @@ export function FlowInstruction({ order, me, missed, now, children }: {
     const at = nextAttemptAt(order);
     const step = stepOf(order, scheduled ? at : now);
 
-    if (scheduled) {
+    if (scheduled && !waits) {
         return (
             <section dir="rtl" aria-label="ميعاد الأوردر" className="mx-3 space-y-3 rounded-2xl border border-dashed p-4 sm:mx-4">
                 <div className="flex items-center justify-between gap-2 text-sm font-semibold text-muted-foreground">
@@ -107,14 +115,18 @@ export function FlowInstruction({ order, me, missed, now, children }: {
         );
     }
 
-    const { title, detail } = instructionFor(order, me, { missed, manual }, now);
+    const { title, detail } = instructionFor(order, me, { missed, manual, waits }, now);
     return (
         <section dir="rtl" aria-label="المطلوب منك"
             className="mx-3 space-y-4 rounded-2xl border-2 border-indigo-200 bg-indigo-50/70 p-4 text-indigo-950 sm:mx-4 sm:p-5 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-50">
-            <div className="flex items-center gap-3">
-                <StepBar step={step} className="w-24 shrink-0" />
-                <span className="text-sm font-bold text-indigo-700 dark:text-indigo-300">الخطوة {step} من 3: {STEP_NAME[step]}</span>
-            </div>
+            {waits ? (
+                <span className="flex items-center gap-2 text-sm font-bold text-emerald-700 dark:text-emerald-400"><BellRing className="h-4 w-4" />{WAITS_NAME[waits]}</span>
+            ) : (
+                <div className="flex items-center gap-3">
+                    <StepBar step={step} className="w-24 shrink-0" />
+                    <span className="text-sm font-bold text-indigo-700 dark:text-indigo-300">الخطوة {step} من 3: {STEP_NAME[step]}</span>
+                </div>
+            )}
             {/* What to do, then what to do if it does not work: a sequence, so numbered. */}
             <ol className="max-w-2xl space-y-2.5">
                 {[title, detail].map((line, i) => (
@@ -131,6 +143,8 @@ export function FlowInstruction({ order, me, missed, now, children }: {
         </section>
     );
 }
+
+const WAITS_NAME: Record<WaitsFor, string> = { review: "خلّص خطوات التأكيد", proof: "بعت صورة الديبوزت", person: "مستني رد مننا" };
 
 function StepBar({ step, className }: { step: FlowStep; className?: string }) {
     return (
@@ -194,9 +208,10 @@ export function HeadsUp({ items }: { items: HeadsUpItem[] }) {
  * customer cancelled. Step 3: confirm or cancel. «حاجة تانية» on every step
  * for anything else the customer said.
  */
-export function FlowActions({ order, now, busy, onConfirm, onAttempt, onCancel, onOther }: {
+export function FlowActions({ order, now, waits, busy, onConfirm, onAttempt, onCancel, onOther }: {
     order: QueueOrder;
     now: number;
+    waits?: WaitsFor;
     busy: AttemptReason | "confirm" | null;
     onConfirm: () => void;
     onAttempt: (reason: AttemptReason) => void;
@@ -215,11 +230,11 @@ export function FlowActions({ order, now, busy, onConfirm, onAttempt, onCancel, 
 
     return (
         <div dir="rtl" className="space-y-2">
-            <h4 className="text-sm font-bold">إيه اللي حصل في المكالمة؟</h4>
+            <h4 className="text-sm font-bold">{waits === "review" || waits === "proof" ? "بعد ما تراجعه" : "إيه اللي حصل في المكالمة؟"}</h4>
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                 <Button onClick={onConfirm} disabled={!!busy}
                     className={cn(big, "col-span-2 h-14 bg-emerald-600 text-lg text-white hover:bg-emerald-700 sm:min-w-44 sm:flex-1")}>
-                    {spin("confirm") || <Check />}{step === 1 && !scheduled ? "العميل أكّد" : "أكّد الأوردر"}
+                    {spin("confirm") || <Check />}{step === 1 && !scheduled && !(waits === "review" || waits === "proof") ? "العميل أكّد" : "أكّد الأوردر"}
                 </Button>
                 {step !== 3 && (
                     <Button variant="outline" disabled={!!busy} onClick={() => onAttempt(noAnswer.reason)}

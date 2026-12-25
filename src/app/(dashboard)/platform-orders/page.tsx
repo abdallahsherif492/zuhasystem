@@ -31,8 +31,8 @@ import { cn } from "@/lib/utils";
 import {
     AttemptHistory, FailedAttemptDialog, LastAttempt, ago, claimOrder, recordAttempt, type AttemptReason, type AttemptSummary,
 } from "@/components/orders/confirmation-attempts";
-import { ClaimBadge, FlowActions, FlowInstruction, HeadsUp, QueueTabs, type HeadsUpItem, type QueueTab } from "@/components/orders/confirm-queue";
-import { DUE_STATES, WAITING_STATUSES, byDue, claimedByOther, isMine, nextTryToast, queueStateOf, shortName, stepOf, whatsappFromOther, type QueueState } from "@/lib/orders/confirm-queue";
+import { ClaimBadge, FlowActions, FlowInstruction, HeadsUp, QueueTabs, TAB_NAME, type HeadsUpItem, type QueueTab } from "@/components/orders/confirm-queue";
+import { DUE_STATES, WAITING_STATUSES, byDue, claimedByOther, isMine, nextTryToast, queueStateOf, shortName, stepOf, whatsappFromOther } from "@/lib/orders/confirm-queue";
 
 import { deliveryRateOf } from "@/lib/easyorders-delivery-rate";
 import { byCallPriority } from "@/lib/orders/call-priority";
@@ -42,7 +42,7 @@ import { OrderSummary, egp } from "@/components/orders/order-summary";
 import { SendConfirmationButton } from "@/components/whatsapp/send-confirmation";
 import { DepositGate, type GatedOrder } from "@/components/orders/deposit-gate";
 import { depositMissing, depositWhy, mayWaive, refusedForDeposit, type OrderDeposit } from "@/lib/orders/deposit-gate";
-import { stepLine, useConfirmSteps } from "@/hooks/use-confirm-steps";
+import { stepLine, useConfirmSteps, waitsForUs } from "@/hooks/use-confirm-steps";
 import { OrderChatStatus, chatStateOf, silentOnWhatsApp, useChatStates, type ChatState } from "@/components/whatsapp/order-chat-status";
 import { governorateArabic } from "@/lib/governorates";
 import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
@@ -1009,7 +1009,7 @@ function PlatformOrdersContent() {
     // worked out again each minute so an order whose time comes moves to
     // "call now" on its own. The order's status stays Waiting throughout.
     const [queueTab, setQueueTabRaw] = useState<QueueTab>("new");
-    // «للاتصال» opens first once it has someone in it, unless a tab was already picked.
+    // «مستنيينك», or else «للاتصال», opens first when it has someone in it, unless a tab was already picked.
     const tabPicked = useRef(false);
     const setQueueTab = (t: QueueTab) => { tabPicked.current = true; setQueueTabRaw(t); };
     const [shown, setShown] = useState(CARDS_PER_PAGE);
@@ -1053,16 +1053,21 @@ function PlatformOrdersContent() {
      * The order's tab: its step, or «للاتصال» when only a call is left: its
      * number has no WhatsApp, it is at its last chance, or the customer was
      * asked on WhatsApp twice and never answered (an appointment still waits for its time).
+     * Before both, «مستنيينك»: the customer did their part and waits for one of us.
      */
     const tabOf = (o: Order, at: number): QueueTab => {
-        const st = queueStateOf(o, at);
+        const st = queueStateOf(o, at), wait = waitsForUs(steps.get(o.id), o);
+        if (wait && (st !== "scheduled" || wait.fresh)) return "ready";
         if (st === "scheduled") return st;
         const cs = chatStateOf(chatStates, o.customer_info?.phone);
         return st === "last" || cs?.noWhatsApp || silentOnWhatsApp(cs, o.created_at) ? "call" : st;
     };
     const byState = useMemo(() => {
-        const m: Record<QueueTab, Order[]> = { call: [], new: [], whatsapp: [], last: [], scheduled: [] };
+        const m: Record<QueueTab, Order[]> = { ready: [], call: [], new: [], whatsapp: [], last: [], scheduled: [] };
         for (const o of narrowed) m[tabOf(o, now)].push(o);
+        // «مستنيينك»: those one look away from confirmed first, then whoever has waited longest.
+        const wait = (o: Order) => waitsForUs(steps.get(o.id), o)!;
+        m.ready.sort((a, b) => Number(wait(a).what === "person") - Number(wait(b).what === "person") || wait(a).at - wait(b).at || byDue(a, b));
         // «للاتصال»: the likeliest to end collected first: newer (a customer who ordered a
         // little while ago still remembers it and answers) and well rated by EasyOrders
         // (receives their parcels); lib/orders/call-priority.ts. New orders: the one that came in last first.
@@ -1077,14 +1082,20 @@ function PlatformOrdersContent() {
         m.scheduled.sort(byDue);
         return m;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [narrowed, now, me, chatStates]);
+    }, [narrowed, now, me, chatStates, steps]);
     const queueCounts = {
-        call: byState.call.length, new: byState.new.length, whatsapp: byState.whatsapp.length, last: byState.last.length, scheduled: byState.scheduled.length,
+        ready: byState.ready.length, call: byState.call.length, new: byState.new.length, whatsapp: byState.whatsapp.length, last: byState.last.length, scheduled: byState.scheduled.length,
     };
     const visibleOrders = byState[queueTab];
+    const otherLists = (["ready", "call", ...DUE_STATES] as QueueTab[]).filter(k => k !== queueTab && queueCounts[k] > 0);
+    // Only while the page is opening: later on it would take the list from under someone's hands.
+    const openedAt = useRef(0);
+    useEffect(() => { openedAt.current = Date.now(); }, []);
     useEffect(() => {
-        if (!tabPicked.current && queueCounts.call > 0) setQueueTabRaw("call");
-    }, [queueCounts.call]);
+        if (tabPicked.current || Date.now() - openedAt.current > 30_000) return;
+        if (queueCounts.ready > 0) setQueueTabRaw("ready");
+        else if (queueCounts.call > 0) setQueueTabRaw("call");
+    }, [queueCounts.ready, queueCounts.call]);
 
     // Picked cards, for «ابعت رسالة التأكيد» on many at once; a tab or filter change clears them.
     const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -1187,7 +1198,7 @@ function PlatformOrdersContent() {
      * those due now and not held by someone else. It is claimed on the server
      * first, so two moderators pressing at once get different orders.
      */
-    const nextUp = (["call", ...DUE_STATES] as QueueTab[]).flatMap(k => byState[k]).filter(o => o.id !== focusId && !claimedByOther(o, me, now) && !inFlight.current.has(o.id));
+    const nextUp = (["ready", "call", ...DUE_STATES] as QueueTab[]).flatMap(k => byState[k]).filter(o => o.id !== focusId && !claimedByOther(o, me, now) && !inFlight.current.has(o.id));
     const [pickingNext, setPickingNext] = useState(false);
     const takeNext = async () => {
         setPickingNext(true);
@@ -1233,10 +1244,14 @@ function PlatformOrdersContent() {
     const headsUpFor = (o: Order): HeadsUpItem[] => {
         const out: HeadsUpItem[] = [];
         // Where they stopped in the steps on WhatsApp, and the deposit that must come first.
-        const step = stepLine(steps.get(o.id), now);
-        if (step) out.push({ key: "step", tone: step.tone, icon: ListChecks, text: step.text });
-        const need = needs.get(o.id), missing = missingDeposit(o);
-        if (need && missing > 0) out.push({
+        const s = steps.get(o.id), need = needs.get(o.id), missing = missingDeposit(o);
+        const step = stepLine(s, now, o), proof = !!need && missing > 0 && s?.deposit_state === "proof";
+        if (step && !(proof && ["order", "deposit"].includes(s!.step))) out.push({ key: "step", tone: step.tone, icon: ListChecks, text: step.text });
+        if (need && proof) out.push({
+            key: "deposit", tone: "warning", icon: HandCoins,
+            text: <>بعت صورة تحويل الديبوزت (<b>{egp(missing)}</b>). <button type="button" onClick={() => gate(o, need)} className="font-semibold underline underline-offset-2">شوفها وسجّلها</button></>,
+        });
+        else if (need && missing > 0) out.push({
             key: "deposit", tone: "danger", icon: HandCoins,
             text: <>لازم ديبوزت <b>{egp(missing)}</b> قبل ما يتأكد: {depositWhy(need)}. <button type="button" onClick={() => gate(o, need)} className="font-semibold underline underline-offset-2">اطلبه أو سجّله</button></>,
         });
@@ -1553,10 +1568,13 @@ function PlatformOrdersContent() {
             {orders.length > 0 && (
                 <div className="space-y-3" dir="rtl">
                     <QueueTabs value={queueTab} onChange={setQueueTab} counts={queueCounts} />
+                    {queueTab === "ready" && queueCounts.ready > 0 && (
+                        <p className="text-sm font-medium text-emerald-800 dark:text-emerald-300">دول عملوا اللي عليهم على الواتساب ومستنيين حد مننا: اللي وافق على كل حاجة راجعه وأكّده، واللي بعت صورة الديبوزت سجّلها، والباقي شوف كلامهم وكلّمهم.</p>
+                    )}
                     {queueTab === "call" && queueCounts.call > 0 && (
                         <p className="text-sm font-medium text-orange-800 dark:text-orange-300">دول مفيش غير المكالمة: رقمهم مش عليه واتساب، أو وصلوا «آخر فرصة» (لو مفيش رد بعد مكالمتين الغي الأوردر)، أو اتبعتلهم التأكيد والتذكير على الواتساب ومردوش.</p>
                     )}
-                    {visibleOrders.length > 0 && (
+                    {visibleOrders.length > 0 && queueTab !== "ready" && (
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-muted/30 px-3 py-2">
                             <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm font-semibold">
                                 <Checkbox checked={allPicked ? true : pickedHere.length ? "indeterminate" : false}
@@ -1607,9 +1625,9 @@ function PlatformOrdersContent() {
                     <p className="font-medium">
                         {queueTab === "scheduled" ? "مفيش أوردرات ليها ميعاد" : "مفيش أوردرات هنا دلوقتي 👌"}
                     </p>
-                    {queueTab !== "scheduled" && DUE_STATES.some(k => k !== queueTab && queueCounts[k] > 0) && (
-                        <button className="mt-2 text-sm text-primary underline" onClick={() => setQueueTab(DUE_STATES.find(k => k !== queueTab && queueCounts[k] > 0)!)}>
-                            فيه أوردرات عليها الدور في «{DUE_STATES.filter(k => k !== queueTab && queueCounts[k] > 0).map(k => ({ new: "جديد", whatsapp: "بعتلهم واتساب", last: "آخر فرصة", scheduled: "", call: "للاتصال" })[k]).join("» و«")}»
+                    {queueTab !== "scheduled" && otherLists.length > 0 && (
+                        <button className="mt-2 text-sm text-primary underline" onClick={() => setQueueTab(otherLists[0])}>
+                            فيه أوردرات عليها الدور في «{otherLists.map(k => TAB_NAME[k]).join("» و«")}»
                         </button>
                     )}
                     {queueTab !== "scheduled" && queueCounts.scheduled > 0 && (
@@ -1629,6 +1647,7 @@ function PlatformOrdersContent() {
                 <div className="mx-auto grid w-full max-w-3xl gap-6">
                     {drawnOrders.map(order => {
                         const info = order.customer_info || {};
+                        const waits = queueTab === "ready" ? waitsForUs(steps.get(order.id), order)?.what : undefined;
                         return (
                         <Card
                             key={order.id}
@@ -1643,7 +1662,7 @@ function PlatformOrdersContent() {
                             <div dir="rtl" className="flex items-start justify-between gap-3 p-4 pb-4 sm:px-5">
                                 <div className="min-w-0 space-y-1">
                                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                        <Checkbox aria-label="اختار الأوردر" className="size-5" checked={picked.has(order.id)} onCheckedChange={() => togglePick(order.id)} />
+                                        {queueTab !== "ready" && <Checkbox aria-label="اختار الأوردر" className="size-5" checked={picked.has(order.id)} onCheckedChange={() => togglePick(order.id)} />}
                                         <h3 className="break-words text-xl font-bold leading-tight">{info.name || "من غير اسم"}</h3>
                                         <ClaimBadge order={order} me={me} now={now} />
                                     </div>
@@ -1659,9 +1678,9 @@ function PlatformOrdersContent() {
                             <OrderChatStatus state={chatStateOf(chatStates, info.phone)} now={now} />
 
                             {/* 2. What to do now, with the buttons to do it. */}
-                            <FlowInstruction order={order} me={me} missed={isMissed(order)} now={now}>
+                            <FlowInstruction order={order} me={me} missed={isMissed(order)} waits={waits} now={now}>
                                 <ContactActions order={order as any} storeName={storeName} size="default" big
-                                    inverse={queueStateOf(order, now) !== "scheduled"} onContact={() => claim(order)} />
+                                    inverse={!!waits || queueStateOf(order, now) !== "scheduled"} onContact={() => claim(order)} />
                                 {activeBusiness && !chatStateOf(chatStates, info.phone)?.confirmSentAt && <SendConfirmationButton order={order as any} businessId={activeBusiness.id} />}
                             </FlowInstruction>
 
@@ -1696,6 +1715,7 @@ function PlatformOrdersContent() {
                                 <FlowActions
                                     order={order}
                                     now={now}
+                                    waits={waits}
                                     busy={busy?.id === order.id ? busy.what : null}
                                     onConfirm={() => askConfirm(order)}
                                     onAttempt={reason => quickAttempt(order, reason)}

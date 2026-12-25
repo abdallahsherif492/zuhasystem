@@ -5,13 +5,16 @@ import { supabase } from "@/lib/supabase";
 import { useResync } from "@/hooks/use-resync";
 import { followMessages, liveFeedPaused } from "@/lib/whatsapp/live";
 import { depositNeeds, type OrderDeposit } from "@/lib/orders/deposit-gate";
+import type { WaitsFor } from "@/lib/orders/confirm-queue";
 
 /** Where a customer stopped in the confirmation steps on WhatsApp (whatsapp_confirm_flow, lib/whatsapp/confirm-flow.ts). */
 export interface ConfirmStep {
-    order_id: string; customer_phone: string; step: string; asked_at: string; asks: number; order_ok_at: string | null; contact_ok_at: string | null;
-    address_at: string | null; delivery_time: string | null; twin_of: string | null; twin_answer: string | null; deposit_state: string | null; result: string | null;
+    order_id: string; customer_phone: string; step: string; first_message: string | null; asked_at: string; asks: number; order_ok_at: string | null; contact_ok_at: string | null;
+    address_at: string | null; delivery_time: string | null; twin_of: string | null; twin_answer: string | null; deposit_state: string | null; result: string | null; updated_at: string;
 }
-const COLUMNS = "order_id, customer_phone, step, asked_at, asks, order_ok_at, contact_ok_at, address_at, delivery_time, twin_of, twin_answer, deposit_state, result";
+const COLUMNS = "order_id, customer_phone, step, first_message, asked_at, asks, order_ok_at, contact_ok_at, address_at, delivery_time, twin_of, twin_answer, deposit_state, result, updated_at";
+/** Not a row that only something they wrote had opened: they were never asked, so the note from before the steps still speaks. */
+const wasAsked = (s: ConfirmStep) => s.step !== "order" || !!s.first_message || !!s.order_ok_at;
 const last10 = (p: string | null | undefined) => (p || "").replace(/\D/g, "").slice(-10);
 
 /**
@@ -44,7 +47,7 @@ export function useConfirmSteps(businessId: string | undefined, orders: { id: st
             for (const id of ids) { const v = fresh.get(id); if (v) next.set(id, v); else next.delete(id); }
             return next;
         };
-        if (!rows.error) setSteps(prev => put(prev, new Map(((rows.data || []) as ConfirmStep[]).map(r => [r.order_id, r]))));
+        if (!rows.error) setSteps(prev => put(prev, new Map(((rows.data || []) as ConfirmStep[]).filter(wasAsked).map(r => [r.order_id, r]))));
         setNeeds(prev => put(prev, found));
     }, [businessId]);
 
@@ -79,16 +82,34 @@ export function useConfirmSteps(businessId: string | undefined, orders: { id: st
 
 const ago = (iso: string, now: number) => {
     const min = Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
-    if (min < 60) return min < 2 ? "دلوقتي" : `من ${min} دقيقة`;
+    if (min < 60) return min < 2 ? "دلوقتي" : min === 2 ? "من دقيقتين" : `من ${min} ${min <= 10 ? "دقايق" : "دقيقة"}`;
     const h = Math.floor(min / 60);
-    if (h < 24) return h === 1 ? "من ساعة" : h === 2 ? "من ساعتين" : `من ${h} ساعات`;
+    if (h < 24) return h === 1 ? "من ساعة" : h === 2 ? "من ساعتين" : `من ${h} ${h <= 10 ? "ساعات" : "ساعة"}`;
     const d = Math.floor(h / 24);
     return d === 1 ? "من يوم" : d === 2 ? "من يومين" : `من ${d} أيام`;
 };
 
+/** An order as this file reads it: whether anyone tried it yet, and the note the system left for whoever does. */
+interface Tried { confirm_attempts?: number | null; last_attempt_at?: string | null; last_attempt_note?: string | null }
+/** The system's note, while no attempt of the team's own is shown with it («آخر محاولة»). */
+export const systemNote = (o: Tried) => (!o.confirm_attempts && o.last_attempt_note) || null;
+
+/**
+ * The customer did their part on WhatsApp and waits for one of the team: what for, and since when. Null when nothing
+ * is asked of us. An order with a note and no steps was answered before the steps existed (or with them off).
+ */
+export function waitsForUs(s: ConfirmStep | null | undefined, o: Tried): { what: WaitsFor; at: number; fresh: boolean } | null {
+    const what = s ? (s.deposit_state === "proof" ? "proof" : s.step === "review" || s.step === "person" ? s.step : null) : systemNote(o) ? "person" : null;
+    if (!what) return null;
+    const at = s ? Date.parse(s.updated_at) || 0 : 0;
+    // `fresh`: after the team's last attempt, so an appointment made then does not hide it.
+    return { what, at, fresh: !!s && at > (Date.parse(o.last_attempt_at || "") || 0) };
+}
+
 /** Where the customer stopped, in one line for the card; null when there is nothing to say beyond «اتبعتله التأكيد». */
-export function stepLine(s: ConfirmStep | null | undefined, now: number): { tone: "danger" | "warning" | "info"; text: string } | null {
-    if (!s) return null;
+export function stepLine(s: ConfirmStep | null | undefined, now: number, order: Tried = {}): { tone: "danger" | "warning" | "info"; text: string } | null {
+    const why = systemNote(order);
+    if (!s) return why ? { tone: "warning", text: why } : null;
     const at = ago(s.asked_at, now), done = [s.order_ok_at && "الأوردر", s.contact_ok_at && "العنوان والموبايل", s.delivery_time && `الميعاد (${s.delivery_time})`].filter(Boolean).join("، ");
     const said = done ? `وافق على ${done}، و` : "";
     switch (s.step) {
@@ -99,8 +120,8 @@ export function stepLine(s: ConfirmStep | null | undefined, now: number): { tone
         case "edit": return { tone: "warning", text: `قال العنوان أو الموبايل محتاج تعديل ${at}، ومستنيين الصح منه.` };
         case "time": return { tone: "info", text: `${said}واقف عند ميعاد التوصيل (سألناه ${at}).` };
         case "deposit": return s.deposit_state === "proof" ? { tone: "warning", text: "بعت صورة الديبوزت: راجعها وسجّلها." } : { tone: "warning", text: `طلبنا منه الديبوزت على الواتساب ${at}، ولسه ما بعتش صورة التحويل.` };
-        case "review": return { tone: "warning", text: `خلّص خطوات التأكيد كلها${s.delivery_time ? ` والميعاد المناسب له ${s.delivery_time}` : ""}: راجع الأوردر وأكّده.` };
-        case "person": return { tone: "danger", text: "محتاج حد يكلمه: السبب مكتوب في آخر محاولة، وكلامه في الشات." };
+        case "review": return { tone: "warning", text: why || `خلّص خطوات التأكيد كلها${s.delivery_time ? ` والميعاد المناسب له ${s.delivery_time}` : ""}: راجع الأوردر وأكّده.` };
+        case "person": return { tone: "danger", text: why || "محتاج حد يكلمه: كلامه في الشات." };
         default: return s.deposit_state === "proof" ? { tone: "warning", text: "بعت صورة الديبوزت: راجعها وسجّلها." } : null;
     }
 }

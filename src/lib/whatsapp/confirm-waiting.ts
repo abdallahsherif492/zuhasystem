@@ -1,6 +1,7 @@
 import { accountOf, admin, businessOf, graph, isOutage } from "@/lib/whatsapp/server";
 import { isYes, planFirst, stepsOn } from "@/lib/whatsapp/confirm-flow";
 import { ORDER_SELECT, sendOrderMessage, type OrderRow } from "@/lib/whatsapp/order-messages";
+import { reachOf, type Reach } from "@/lib/whatsapp/reach";
 import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
 
 /**
@@ -14,14 +15,17 @@ import { whatsappSettingsOf } from "@/lib/whatsapp/settings";
  *  - in the middle of a talk (a message in the last hour), or with a moderator who wrote in the last 3: tried again by
  *    the next call;
  *  - who wrote something nobody has answered: a person's to answer first.
+ *
+ * And no more than Meta lets the number write to in a day, less a share for the day's new orders (reach.ts).
  */
+const KEPT = 50;
 const HOUR = 3_600_000;
 const last10 = (p: unknown) => String(p ?? "").replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 0x660)).replace(/\D/g, "").slice(-10);
 /** Cairo's hour now: nobody is written to at night. */
 export const cairoHour = (at = new Date()) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", hourCycle: "h23" }).format(at));
 
 type Why = "no_phone" | "no_whatsapp" | "copy" | "same_number" | "appointment" | "talking" | "template" | "asked" | "said_cancel" | "unanswered";
-export interface WaitingRun { ok: boolean; error?: string; sent: { id: string; template: string }[]; failed: { id: string; error: string }[]; skipped: Partial<Record<Why, string[]>>; left: number }
+export interface WaitingRun { ok: boolean; error?: string; sent: { id: string; template: string }[]; failed: { id: string; error: string }[]; skipped: Partial<Record<Why, string[]>>; left: number; reach?: Reach }
 
 type Row = OrderRow & { created_at: string; last_attempt_note: string | null; next_attempt_at: string | null; easyorders_id: string | null; shopify_id: string | null };
 interface Msg { customer_phone: string; direction: string; template_name: string | null; status: string | null; error: unknown; body: string | null; sent_by: string | null; sent_at: string }
@@ -47,19 +51,22 @@ export async function startWaiting(businessId: string, opts: { max?: number; dry
     const phones = [...new Set(orders.map(o => last10(o.customer_info?.phone)).filter(p => p.length === 10).map(p => `0${p}`))];
     const chunks = Array.from({ length: Math.ceil(phones.length / 40) }, (_, i) => phones.slice(i * 40, i * 40 + 40));
     const [{ data: flow }, ...talks] = await Promise.all([
-        admin.from("whatsapp_confirm_flow").select("order_id, customer_phone, step").eq("business_id", businessId).in("order_id", orders.map(o => o.id)),
+        admin.from("whatsapp_confirm_flow").select("order_id, customer_phone, step, first_message, order_ok_at").eq("business_id", businessId).in("order_id", orders.map(o => o.id)),
         ...chunks.map(c => admin.from("whatsapp_messages").select("customer_phone, direction, template_name, status, error, body, sent_by, sent_at").eq("business_id", businessId).in("customer_phone", c)
             .gte("sent_at", new Date(Date.now() - 21 * 24 * HOUR).toISOString()).order("sent_at", { ascending: false }).limit(1000)),
     ]);
     if (talks.some(t => t.error)) return stop("could not read the chats");
-    const started = new Set((flow || []).map(f => f.order_id as string)), numbers = new Set((flow || []).map(f => last10(f.customer_phone)));
+    // A row with no first message and nothing answered was only opened by something they wrote: they were never asked.
+    const asked = (flow || []).filter(f => f.step !== "order" || f.first_message || f.order_ok_at);
+    const started = new Set(asked.map(f => f.order_id as string)), numbers = new Set(asked.map(f => last10(f.customer_phone)));
     const talk = new Map<string, Msg[]>();
     for (const m of talks.flatMap(t => (t.data || []) as Msg[])) { const k = last10(m.customer_phone); if (!talk.has(k)) talk.set(k, []); talk.get(k)!.push(m); }
 
     // Of the copies of one store order, the one worked on is the one asked about (else the first that came).
     const keep = new Map<string, Row>();
     for (const o of orders) { const store = o.shopify_id || o.easyorders_id; if (store && (!keep.has(store) || (o.last_attempt_note && !keep.get(store)!.last_attempt_note))) keep.set(store, o); }
-    const max = Math.min(40, opts.max ?? 20), end = Date.now() + 45_000;
+    out.reach = await reachOf(account);
+    const max = Math.max(0, Math.min(40, opts.max ?? 20, out.reach.limit - out.reach.used - KEPT)), end = Date.now() + 45_000;
     // Newest first: a customer's second order asks about the first, as it does when it arrives.
     for (const o of [...orders].reverse()) {
         const k = last10(o.customer_info?.phone), store = o.shopify_id || o.easyorders_id;

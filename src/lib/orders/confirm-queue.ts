@@ -49,6 +49,13 @@ export interface QueueOrder {
     whatsapp_sent_at?: string | null;
 }
 
+/**
+ * What a customer who did their part on WhatsApp waits for (hooks/use-confirm-steps.ts, waitsForUs):
+ * all the steps answered and someone has to look at the order, the picture of the deposit is in, or
+ * they said something only a person can answer.
+ */
+export type WaitsFor = "review" | "proof" | "person";
+
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 /** An order this old is at its last chance, however many tries it had. */
@@ -152,7 +159,7 @@ export function whatsappFromOther(o: QueueOrder, me: string | null | undefined):
  * to do if it does not work (`detail`).
  */
 /** `manual`: the business has no WhatsApp number connected, so the moderator sends the WhatsApp from their own phone. */
-export function instructionFor(o: QueueOrder, me: string | null | undefined, opts: { missed?: boolean; manual?: boolean } = {}, now = Date.now()): { title: string; detail: string } {
+export function instructionFor(o: QueueOrder, me: string | null | undefined, opts: { missed?: boolean; manual?: boolean; waits?: WaitsFor } = {}, now = Date.now()): { title: string; detail: string } {
     const step = stepOf(o, now);
     // Steps 2 and 3 always start from the WhatsApp: whoever sent it is asked
     // first, or, when nobody is known to have, the moderator checks it.
@@ -171,6 +178,13 @@ export function instructionFor(o: QueueOrder, me: string | null | undefined, opt
     const afterCall = step === 3 ? "لو مفيش رد، الغي الأوردر."
         : step === 2 ? "لو مردش، اختار «مردش تاني»."
         : "لو مردش، اختار «مردش».";
+
+    // They answered on WhatsApp after the last call, if there was one: that comes first.
+    switch (opts.waits) {
+        case "review": return { title: "العميل وافق على كل حاجة على الواتساب. راجع الأوردر وأكّده.", detail: "لو فيه حاجة مش مظبوطة أو عايز تتأكد منه، اتصل بيه الأول." };
+        case "proof": return { title: "العميل بعت صورة الديبوزت. اتأكد إن الفلوس دخلت وسجّلها.", detail: "لو الفلوس مادخلتش، كلّمه من الشات." };
+        case "person": return { title: "العميل مستني حد مننا. شوف كلامه في الشات وكلّمه.", detail: afterCall };
+    }
 
     // Something the customer said last time comes first.
     switch (o.last_attempt_reason) {

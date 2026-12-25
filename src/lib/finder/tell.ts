@@ -1,6 +1,7 @@
 import { admin } from "@/lib/whatsapp/server";
 import { SITE_URL } from "@/lib/whatsapp/templates";
 import { localPhone, tellTeam } from "@/lib/whatsapp/tell-team";
+import { savingOf } from "./board";
 import { finderSettingsOf } from "./settings";
 
 /** After a run: the best new ones, three at the most, and the best cheaper supplier it met, in one message with a link. Nothing good enough: no message. */
@@ -21,24 +22,31 @@ export function finderText(rows: Row[], waiting: number, saving: Saving | null =
     ].filter(Boolean).join("\n\n");
 }
 
-/** Of the posts this run read: the one that saves most on something the shop already buys. Told once, by the run that met it. */
-async function bestSaving(businessId: string, runId: string): Promise<Saving | null> {
+/** When the owners were last told something, a day back at the most: a run started by hand, or one whose message could not go, is told by the next. */
+async function lastTold(businessId: string): Promise<string> {
+    const { data } = await admin.from("finder_runs").select("done_at").eq("business_id", businessId).gt("counts->>told", "0").order("done_at", { ascending: false, nullsFirst: false }).limit(1);
+    return new Date(Math.max(Date.now() - 86_400_000, Date.parse(data?.[0]?.done_at || "") || 0)).toISOString();
+}
+
+/** Of the posts read since then: the one that saves most on something the shop already buys. Told once. */
+async function bestSaving(businessId: string, runId: string, since: string): Promise<Saving | null> {
     const [{ data: read }, { data: cheaper }] = await Promise.all([
-        admin.from("finder_posts").select("url").eq("run_id", runId).not("own_ref", "is", null).limit(300),
+        admin.from("finder_posts").select("url").eq("business_id", businessId).or(`run_id.eq.${runId},created_at.gt.${since}`).not("own_ref", "is", null).limit(400),
         admin.rpc("finder_cheaper", { p_business: businessId }),
     ]);
     const urls = new Set((read || []).map(p => p.url as string)), c = ((cheaper || []) as { name: string; skus: string[] | null; cost: number; offer: number; vendor: string; url: string; last30: number }[]).find(x => urls.has(x.url));
-    return c ? { name: c.skus?.[0] || String(c.name).split("|")[0].trim(), cost: Number(c.cost), offer: Number(c.offer), vendor: c.vendor, month: Math.round((Number(c.cost) - Number(c.offer)) * (c.last30 || 0)) } : null;
+    return c ? { name: c.skus?.[0] || String(c.name).split("|")[0].trim(), cost: Number(c.cost), offer: Number(c.offer), vendor: c.vendor, month: savingOf({ cost: Number(c.cost), offer: Number(c.offer), last30: c.last30 || 0 }) } : null;
 }
 
 export async function tellOwners(businessId: string, themeConfig: unknown, runId: string): Promise<number> {
     const f = finderSettingsOf(themeConfig);
     const readers = [...new Map(f.members.filter(m => m.phone.replace(/\D/g, "").length >= 10).map(m => [localPhone(m.phone), m])).values()];
     if (!f.tell || !readers.length) return 0;
+    const since = await lastTold(businessId);
     const [{ data }, { count }, saving] = await Promise.all([
-        admin.from("finder_products").select("id, name, rating, cost, price, detail").eq("business_id", businessId).eq("run_id", runId).eq("status", "new").is("told_at", null).in("section", ["win", "think"]).gte("rating", f.tell_from).order("rating", { ascending: false }).limit(3),
+        admin.from("finder_products").select("id, name, rating, cost, price, detail").eq("business_id", businessId).or(`run_id.eq.${runId},first_at.gt.${since}`).eq("status", "new").is("told_at", null).in("section", ["win", "think"]).gte("rating", f.tell_from).order("rating", { ascending: false }).limit(3),
         admin.from("finder_products").select("id", { count: "exact", head: true }).eq("business_id", businessId).eq("status", "new").in("section", ["win", "think"]),
-        bestSaving(businessId, runId),
+        bestSaving(businessId, runId, since),
     ]);
     const rows = (data || []) as unknown as Row[];
     if (!rows.length && (saving?.month || 0) < 300) return 0;
