@@ -1,4 +1,5 @@
-import { isSameOrder, storeOrderId } from '@/lib/store-order-id';
+import { isSameLines, isSameOrder, storeOrderId } from '@/lib/store-order-id';
+import { dbDown } from '@/lib/db-down';
 import { activeLast } from "@/lib/products";
 import { firstWorkingImage, productPhotoCandidates } from "@/lib/product-photos";
 import { processOutbox } from "@/lib/whatsapp/outbox";
@@ -115,6 +116,15 @@ export async function POST(request: Request) {
                 { ...received, ...(owner ? {} : { business_in_url: businessId ?? null }), ...extra });
         };
         businessIdForCatch = businessId;
+        // The database did not answer, so the order is not in (or not all of
+        // it): EasyOrders must send it again, which it only does when it is
+        // not told it was received. This used to answer 200, and an order that
+        // came while the database was down was lost (26 December 2026).
+        const sendAgain = async (what: string, error?: { message?: string } | null) => {
+            console.error(`[EasyOrders] order ${received.easyorders_id}: no answer from the database (${what})`, error?.message);
+            await log("error", `order ${received.easyorders_id ?? ""} not finished, the database did not answer (${what}). EasyOrders was asked to send it again.`);
+            return NextResponse.json({ success: false, error: 'Temporarily unavailable, please send it again' }, { status: 503, headers: { 'Retry-After': '60' } });
+        };
 
         if (!businessId || !token) {
             await log("error", "rejected, the URL has no business or token");
@@ -132,10 +142,11 @@ export async function POST(request: Request) {
         // 2. Verify token
         const { data: business, error: businessError } = await supabase
             .from('businesses')
-            .select('theme_config')
+            .select('token:theme_config->>easyorders_token')
             .eq('id', businessId)
             .single();
 
+        if (dbDown(businessError)) return sendAgain("the store's settings", businessError);
         if (businessError || !business) {
             await log("error", "rejected, no business with the id in the URL");
             return NextResponse.json({ success: false, error: 'Business not found. Check if the business ID in URL is correct.' }, { status: 200 });
@@ -143,7 +154,7 @@ export async function POST(request: Request) {
 
         businessFound = true;
 
-        if (business.theme_config?.easyorders_token !== token) {
+        if ((business as { token: string | null }).token !== token) {
             await log("error", "rejected, wrong token. Copy the webhook URL from Settings into EasyOrders again.");
             return NextResponse.json({ success: false, error: 'Invalid token. Please regenerate your Webhook URL in settings and update EasyOrders.' }, { status: 200 });
         }
@@ -171,21 +182,29 @@ export async function POST(request: Request) {
         }
 
         // limit(1): with two copies saved, maybeSingle finds "nothing" and a third is added.
-        const { data: existingOrders } = await supabase
+        const { data: existingOrders, error: existingError } = await supabase
             .from('orders')
-            .select('id, customer_info')
+            .select('id, customer_info, status, created_at, order_items(id)')
             .eq('easyorders_id', easyOrderId)
             .eq('business_id', businessId)
             .order('created_at')
             .limit(1);
+        if (dbDown(existingError)) return sendAgain("whether it is already here", existingError);
         const existingOrder = existingOrders?.[0];
+
+        // Extract items
+        const rawItems = payload.cart_items || payload.items || payload.line_items || [];
+        // Saved before, but the database went away before its lines were: they are added this time.
+        const unfinished = existingOrder && rawItems.length > 0 && !(existingOrder.order_items || []).length
+            && String(existingOrder.status).toLowerCase() === 'waiting' && Date.now() - Date.parse(existingOrder.created_at) < 3 * 86_400_000
+            ? existingOrder : null;
 
         // EasyOrders' rating of how likely this customer is to take the
         // parcel (lib/easyorders-delivery-rate.ts). Shown to whoever calls to
         // confirm; still null if EasyOrders had not finished rating them.
         const deliveryRate = readDeliveryRate(payload.metadata);
 
-        if (existingOrder) {
+        if (existingOrder && !unfinished) {
             if (deliveryRate && !existingOrder.customer_info?.delivery_rate) {
                 await supabase.from('orders')
                     .update({ customer_info: { ...(existingOrder.customer_info || {}), delivery_rate: deliveryRate } })
@@ -226,19 +245,20 @@ export async function POST(request: Request) {
         // Let's create or find the customer based on phone number and business ID
         let customerId = null;
         if (phone1) {
-            const { data: existingCustomers } = await supabase
+            const { data: existingCustomers, error: customerError } = await supabase
                 .from('customers')
                 .select('id')
                 .eq('phone', phone1)
                 .eq('business_id', businessId)
                 .limit(1);
+            if (dbDown(customerError)) return sendAgain("the customer", customerError);
 
             if (existingCustomers && existingCustomers.length > 0) {
                 customerId = existingCustomers[0].id;
             } else {
                 // Create customer
-                const { data: newCustomer } = await supabase
-                    .from('customers')
+                const { data: newCustomer, error: newCustomerError } = await supabase
+.from('customers')
                     .insert({
                         business_id: businessId,
                         name: customerName,
@@ -249,7 +269,8 @@ export async function POST(request: Request) {
                     })
                     .select('id')
                     .single();
-                
+                if (dbDown(newCustomerError)) return sendAgain("the new customer", newCustomerError);
+
                 if (newCustomer) {
                     customerId = newCustomer.id;
                 }
@@ -274,12 +295,14 @@ export async function POST(request: Request) {
         // that never appeared, which flatters profit on every report that uses it.
         let actualShippingCost = 0;
         try {
-            const { data: defaultCourier } = await supabase
-                .from('shipping_companies')
+            const { data: defaultCourier, error: courierError } = await supabase
+.from('shipping_companies')
                 .select('rates')
                 .eq('business_id', businessId)
                 .eq('is_default', true)
                 .maybeSingle();
+            // Not «no rate»: the courier's fee would be missing from the books again.
+            if (dbDown(courierError)) return sendAgain("the courier's rates", courierError);
 
             const rate = defaultCourier?.rates?.[mappedGov];
             if (rate !== undefined && rate !== null && rate !== '') {
@@ -303,17 +326,25 @@ export async function POST(request: Request) {
         let roundedBy = 0;
         let calculatedTotalCost = 0;
 
-        // Extract items
-        const rawItems = payload.cart_items || payload.items || payload.line_items || [];
-        
-        // We need to fetch all variants to match SKUs
-        const { data: allVariants } = await supabase
+        // Helper to normalize strings for better matching
+        const normalizeStr = (str: any) => (str || "").toString().replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+
+        // The variants the order's codes name. They are asked for as written;
+        // only when a code is not found that way (written differently here,
+        // archived, or a bundle's) are all of them read and compared by their
+        // letters and digits. All 665 used to be read for every order.
+        const codes = [...new Set<string>(rawItems.map((item: { variant?: { taager_code?: unknown }; product?: { sku?: unknown }; sku?: unknown }) => String(item.variant?.taager_code || item.product?.sku || item.sku || "").trim()))].filter(c => normalizeStr(c));
+        const variantsOf = () => supabase
             .from('variants')
             .select('id, sku, sale_price, cost_price, title, product_id, archived, products(archived)')
             .eq('business_id', businessId);
-
-        // Helper to normalize strings for better matching
-        const normalizeStr = (str: any) => (str || "").toString().replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+        const isOff = (v: { archived: boolean | null; products: unknown }) =>
+            v.archived === true || (Array.isArray(v.products) ? v.products[0] : v.products as { archived?: boolean | null } | null)?.archived === true;
+        let { data: allVariants, error: variantsError } = await variantsOf().in('sku', codes);
+        const found = new Set((allVariants || []).filter(v => !isOff(v)).map(v => normalizeStr(v.sku)));
+        if (variantsError || codes.some(c => !found.has(normalizeStr(c)))) ({ data: allVariants, error: variantsError } = await variantsOf());
+        // Without them every line would be saved as «unknown product».
+        if (dbDown(variantsError)) return sendAgain("the products", variantsError);
 
         // EasyOrders nests per-item data under `product` and `variant` (the SKU
         // lookup below already has to search all three levels), and quantity is
@@ -346,9 +377,13 @@ export async function POST(request: Request) {
         // SKU. That SKU is looked up among our bundles and the line is written
         // as the bundle's products, each at its share of what EasyOrders
         // charged (lib/bundles.ts). Before 20261108_bundles.sql is run the
-        // lookup fails and there are simply no bundles.
-        const { bundles } = await loadBundles(supabase, businessId).catch(() => ({ bundles: [] as Bundle[] }));
-        const bundlesBySku = bundleSkuIndex(bundles);
+        // lookup fails and there are simply no bundles. Read only when a code
+        // is no variant's: nothing else in the order can be a bundle.
+        const none = { bundles: [] as Bundle[], down: false };
+        const { bundles, down: bundlesDown } = codes.some(c => !variantsMap.has(normalizeStr(c)))
+            ? await loadBundles(supabase, businessId).catch(() => none) : none;
+        if (bundlesDown) return sendAgain("the bundles");
+const bundlesBySku = bundleSkuIndex(bundles);
 
         const processedItems: Record<string, unknown>[] = [];
 
@@ -478,7 +513,9 @@ export async function POST(request: Request) {
                 // Which ad brought it (utm tags and the visit), for the ads engine (20261204).
                 attribution: attributionOf(payload),
         };
-        let { data: newOrder, error: orderError } = await supabase.from('orders').insert(orderRow).select('id').single();
+        let { data: newOrder, error: orderError } = unfinished
+            ? { data: { id: unfinished.id as string }, error: null }
+            : await supabase.from('orders').insert(orderRow).select('id').single();
         if (orderError && /attribution/.test(orderError.message)) {
             // 20261204 not run yet: the order without where it came from, never lost.
             const { attribution: _skip, ...withoutAttribution } = orderRow;
@@ -490,6 +527,8 @@ export async function POST(request: Request) {
             await log("info", `order ${easyOrderId} received twice at once, saved once`);
             return NextResponse.json({ message: 'Order already processed' }, { status: 200 });
         }
+        // It may have gone in all the same: the next delivery finds it, and adds its lines.
+        if (dbDown(orderError)) return sendAgain("saving the order", orderError);
         if (orderError || !newOrder) {
             console.error("Order Insert Error:", orderError);
             await log("error", `order ${easyOrderId} could not be saved: ${orderError?.message}`);
@@ -502,18 +541,26 @@ export async function POST(request: Request) {
         // line item was written with a NULL tenant — 942 of them — and any
         // later update scoped by business_id matched zero rows and silently
         // did nothing. The Shopify webhook already sets it.
-        const itemsToInsert = processedItems.map(item => ({
+        //
+        // Each line's id is fixed, like the order's: sent again after an
+        // answer that never came, the lines are refused rather than doubled.
+        const orderId = newOrder.id as string;
+        const itemsToInsert = processedItems.map((item, i) => ({
             ...item,
+            id: storeOrderId('easyorders', businessId, `${easyOrderId}:line:${i}`),
             business_id: businessId,
-            order_id: newOrder.id
+            order_id: orderId
         }));
 
         if (itemsToInsert.length > 0) {
-            const { error: itemsError } = await supabase
-                .from('order_items')
-                .insert(itemsToInsert);
+            let { error: itemsError } = await supabase.from('order_items').insert(itemsToInsert);
+            if (dbDown(itemsError)) {
+                await new Promise(r => setTimeout(r, 800));
+                ({ error: itemsError } = await supabase.from('order_items').insert(itemsToInsert));
+            }
+            if (dbDown(itemsError)) return sendAgain("the order's lines", itemsError);
 
-            if (itemsError) {
+            if (itemsError && !isSameLines(itemsError)) {
                 console.error("Order Items Insert Error:", itemsError);
                 await logIntegrationActivity(businessId, "EasyOrders", "error",
                     `Order ${newOrder.id} saved but its items failed to insert: ${itemsError.message}`);

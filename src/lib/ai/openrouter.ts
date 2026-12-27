@@ -15,6 +15,8 @@ export interface ChatMessage {
     content: string | null;
     tool_calls?: ToolCall[];
     tool_call_id?: string;
+    /** The pages a search on the web brought (`web`). */
+    annotations?: { type: string; url_citation?: { url: string; title?: string; content?: string } }[];
     /** The model's reasoning, given back with its tool calls (OpenRouter keeps the thread). */
     reasoning_details?: unknown;
 }
@@ -32,6 +34,8 @@ export async function chat(opts: {
     schema?: Record<string, unknown>;
     /** How long it may think before answering; "none" for the ones that answer at once. */
     reasoning?: "none" | "minimal" | "low" | "medium";
+    /** Searches the web first, for so many pages (about $0.004 each); they come back in the message's annotations. */
+    web?: number;
 }): Promise<ChatResult | { error: string }> {
     const key = process.env.OPENROUTER_API_KEY;
     if (!key) return { error: "OPENROUTER_API_KEY مش متسجل على السيرفر" };
@@ -51,6 +55,7 @@ export async function chat(opts: {
                 ...(opts.tools?.length ? { tools: opts.tools } : {}),
                 ...(opts.schema ? { response_format: { type: "json_schema", json_schema: { name: "answer", strict: true, schema: opts.schema } } }
                     : opts.json ? { response_format: { type: "json_object" } } : {}),
+                ...(opts.web ? { plugins: [{ id: "web", engine: "exa", max_results: opts.web }] } : {}),
                 ...(opts.reasoning ? { reasoning: opts.reasoning === "none" ? { enabled: false } : { effort: opts.reasoning } } : {}),
                 max_tokens: opts.maxTokens ?? 800,
                 temperature: opts.temperature ?? 0.3,

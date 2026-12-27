@@ -7,6 +7,7 @@ import { CheckCircle2, ChevronDown, Circle, Loader2, LogIn, LogOut, TriangleAler
 import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { cn } from "@/lib/utils";
+import { useResync } from "@/hooks/use-resync";
 import { cairoDate } from "@/lib/cairo-day";
 import { Button } from "@/components/ui/button";
 import {
@@ -67,7 +68,8 @@ export default function MyDayPage() {
 
     // The clock on the shift bar moves every minute; the numbers reload every five.
     useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(t); }, []);
-    useEffect(() => { const t = setInterval(() => setReload(n => n + 1), 5 * 60_000); return () => clearInterval(t); }, []);
+    // Only while the page is in front (it read everything all day in a tab left open behind); on coming back, if five minutes passed.
+    useResync(() => setReload(n => n + 1), true, 5 * 60_000, undefined, 4.5 * 60_000);
 
     // Who I am, my shift, the rules.
     useEffect(() => {

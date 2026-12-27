@@ -12,8 +12,9 @@ import { useEffect, useRef } from "react";
  * At most once a minute: switching windows fires «focus» again and again, and
  * every read is a request Supabase logs (its free plan counts the log volume).
  * `skip`: another reader is about to do it (the live feed being joined again).
+ * `gapMs`: how soon after the last read coming back may read again; longer for a page whose read is heavy.
  */
-export function useResync(run: () => void, enabled = true, everyMs = 300_000, skip?: () => boolean) {
+export function useResync(run: () => void, enabled = true, everyMs = 300_000, skip?: () => boolean, gapMs = 60_000) {
     const ref = useRef(run);
     const skipRef = useRef(skip);
     useEffect(() => { ref.current = run; skipRef.current = skip; });
@@ -21,7 +22,7 @@ export function useResync(run: () => void, enabled = true, everyMs = 300_000, sk
         if (!enabled) return;
         let last = Date.now();
         const go = () => {
-            if (document.visibilityState !== "visible" || Date.now() - last < 60_000) return;
+            if (document.visibilityState !== "visible" || Date.now() - last < gapMs) return;
             last = Date.now();
             if (skipRef.current?.()) return;
             ref.current();
@@ -36,5 +37,5 @@ export function useResync(run: () => void, enabled = true, everyMs = 300_000, sk
             window.removeEventListener("online", go);
             clearInterval(timer);
         };
-    }, [enabled, everyMs]);
+    }, [enabled, everyMs, gapMs]);
 }

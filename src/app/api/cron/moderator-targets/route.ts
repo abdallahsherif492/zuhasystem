@@ -3,8 +3,8 @@ import { createClient } from "@supabase/supabase-js";
 import { resolveCronCaller } from "../auto-sync/cron-auth";
 import { cairoDate } from "@/lib/cairo-day";
 import {
-    ATTENDANCE_LABEL, METRIC_LABEL, dataSince, loadMonthStanding, loadTargetData, scoreDay, settingsOf,
-    type MetricKey, type Scorecard, type TargetSettings,
+    ATTENDANCE_LABEL, METRIC_LABEL, NOTHING_DONE, dataSince, loadMonthStanding, loadShiftData, loadTargetData, scoreDay, settingsOf,
+    type MetricKey, type Scorecard, type TargetData, type TargetSettings,
 } from "@/lib/hr/daily-targets";
 
 /**
@@ -82,15 +82,15 @@ async function scoreBusiness(businessId: string, settings: TargetSettings) {
     if (exErr) throw exErr;
     const done = new Set((existing || []).map(r => `${r.user_email.toLowerCase()}|${r.work_date}`));
 
-    const data = await loadTargetData(admin, businessId, dataSince(days, settings));
-    const ready: Scorecard[] = [];
-    for (const day of days) {
-        for (const card of scoreDay(day, settings, data, now)) {
-            if (Date.parse(card.counts_until || card.shift_end) + GRACE_MS > now) continue;
-            if (done.has(`${card.user_email}|${card.work_date}`)) continue;
-            ready.push(card);
-        }
-    }
+    const due = (data: TargetData): Scorecard[] => days.flatMap(day => scoreDay(day, settings, data, now)).filter(card =>
+        Date.parse(card.counts_until || card.shift_end) + GRACE_MS <= now && !done.has(`${card.user_email}|${card.work_date}`));
+    // Which shifts are over and not scored yet depends only on who worked and
+    // when. Most hours there is none, and the orders and messages of the last
+    // days (thousands) are then not read at all.
+    const since = dataSince(days, settings);
+    const shifts = await loadShiftData(admin, businessId, since);
+    if (!due({ ...NOTHING_DONE, ...shifts }).length) return out;
+    const ready = due(await loadTargetData(admin, businessId, since, shifts));
     if (!ready.length) return out;
 
     // Who is who in payroll.

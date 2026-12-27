@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { loadBundles, type Bundle } from "@/lib/bundles";
 
 /**
  * The products with their options, for the order pages. Each of them read
@@ -13,6 +14,7 @@ const COLS = "id, name, description, archived, image_url, vendor, variants(id, p
 type Kept<T> = Map<string, { at: number; read: Promise<T[]> }>;
 const catalogs: Kept<any> = new Map();
 const names: Kept<{ id: string; name: string; description: string | null }> = new Map();
+const bundleLists: Kept<Bundle> = new Map();
 
 function once<T>(kept: Kept<T>, key: string, ms: number, fresh: boolean, read: () => PromiseLike<{ data: unknown; error: any }>): Promise<T[]> {
     const hit = kept.get(key);
@@ -37,7 +39,11 @@ export const loadCatalog = async (businessId: string, fresh = false): Promise<an
 export const loadProductNames = (businessId: string) =>
     once(names, businessId, 10 * 60_000, false, () => supabase.from("products").select("id, name, description").eq("business_id", businessId).order("name"));
 
-export function forgetCatalog() { catalogs.clear(); names.clear(); }
+/** The bundles, kept with the catalogue: every order page and every chat that shows an order reads them. A copy too. */
+export const keptBundles = async (businessId: string): Promise<Bundle[]> =>
+    structuredClone(await once(bundleLists, businessId, KEEP_MS, false, () => loadBundles(supabase, businessId).then(r => ({ data: r.bundles, error: r.error ?? null }))));
+
+export function forgetCatalog() { catalogs.clear(); names.clear(); bundleLists.clear(); }
 
 /** The pages that change products or their stock. */
 export const changesCatalog = (path: string) => /^\/(products|inventory|purchases)(\/|$)/.test(path);

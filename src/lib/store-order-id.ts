@@ -15,3 +15,7 @@ export function storeOrderId(store: "shopify" | "easyorders", businessId: string
 /** The insert was refused because that order is already saved. */
 export const isSameOrder = (e: { code?: string; message?: string } | null | undefined) =>
     e?.code === "23505" && /orders_pkey/.test(e.message || "");
+
+/** The same for its lines, whose ids are fixed the same way (the order's own id and the line's place in it). */
+export const isSameLines = (e: { code?: string; message?: string } | null | undefined) =>
+    e?.code === "23505" && /order_items_pkey/.test(e.message || "");

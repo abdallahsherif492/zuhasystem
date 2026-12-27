@@ -121,10 +121,57 @@ export const LEARNING = 12;
  *  - at least one slot goes to a product still being tried, when there is one.
  */
 export async function pickProducts(businessId: string, productIds: string[], count: number, cheapMax = 150): Promise<Pick[]> {
-    const since = new Date(Date.now() - 180 * DAY).toISOString();
-    const together = new Map<string, number>();
+    const [together, stats, { data: products }] = await Promise.all([
+        boughtWith(businessId, productIds, new Date(Date.now() - 180 * DAY).toISOString()),
+        offerStats(businessId),
+        // Only what can be offered, and only what choosing needs; the chosen are read in full below.
+        admin.from("products").select("id, variants!inner(id, sale_price, stock_qty, archived)").eq("business_id", businessId).not("image_url", "is", null)
+            .or("archived.is.null,archived.eq.false").gt("variants.stock_qty", 0).gt("variants.sale_price", 0),
+    ]);
+    const maxTogether = Math.max(1, ...together.values());
 
+    type Cand = { productId: string; variantId: string; score: number; shown: number };
+    const cands: Cand[] = [];
+    for (const p of (products || []) as { id: string; variants: { id: string; sale_price: number | null; stock_qty: number | null; archived: boolean | null }[] }[]) {
+        if (productIds.includes(p.id)) continue;
+        const v = (p.variants || []).filter(x => !x.archived && Number(x.stock_qty) > 0 && Number(x.sale_price) > 0)
+            .sort((a, b) => Number(b.stock_qty) - Number(a.stock_qty))[0];
+        if (!v) continue;
+        const t = together.get(p.id) || 0;
+        const st = stats.get(v.id) || { shown: 0, added: 0 };
+        const cheap = Number(v.sale_price) <= cheapMax;
+        if (!t && !cheap && !st.added) continue;
+        // Prior: about 1 in 15 add it, worth 10 showings; then what really happened.
+        const theta = beta(st.added + 10 / 15, Math.max(0, st.shown - st.added) + 10 * 14 / 15);
+        const relevance = 1 + 1.5 * (t / maxTogether);
+        cands.push({ productId: p.id, variantId: v.id, score: theta * relevance, shown: st.shown });
+    }
+    cands.sort((a, b) => b.score - a.score);
+    const out = cands.slice(0, count);
+    // Keep learning: one place for a product still being tried.
+    if (out.length === count && !out.some(c => c.shown < LEARNING)) {
+        const fresh = cands.slice(count).find(c => c.shown < LEARNING);
+        if (fresh) out[out.length - 1] = fresh;
+    }
+    if (!out.length) return [];
+    const { data: full } = await admin.from("products").select(PRODUCT_COLS).in("id", out.map(c => c.productId));
+    const byId = new Map(((full || []) as unknown as ProductRow[]).map(p => [p.id, p]));
+    return out.flatMap(c => {
+        const p = byId.get(c.productId), v = p?.variants.find(x => x.id === c.variantId);
+        return p && v ? [toPick(p, v)] : [];
+    });
+}
+
+/** How many lines of each other product came in the orders that had one of these, since `since`, cancelled ones left out. */
+async function boughtWith(businessId: string, productIds: string[], since: string): Promise<Map<string, number>> {
+    const together = new Map<string, number>();
     if (productIds.length) {
+        // Counted in the database (products_bought_with, 20270107); before it, here, from the orders' lines.
+        const quick = await admin.rpc("products_bought_with", { p_business: businessId, p_products: productIds, p_since: since });
+        if (quick.error?.code !== "PGRST202") {
+            for (const r of (quick.data || []) as { product_id: string; n: number }[]) together.set(r.product_id, Number(r.n));
+            return together;
+        }
         const { data: theirVariants } = await admin.from("variants").select("id").in("product_id", productIds);
         const vids = (theirVariants || []).map(v => v.id);
         if (vids.length) {
@@ -140,37 +187,7 @@ export async function pickProducts(businessId: string, productIds: string[], cou
             }
         }
     }
-
-    const [stats, { data: products }] = await Promise.all([
-        offerStats(businessId),
-        admin.from("products").select(PRODUCT_COLS).eq("business_id", businessId).not("image_url", "is", null),
-    ]);
-    const maxTogether = Math.max(1, ...together.values());
-
-    type Cand = { pick: Pick; score: number; shown: number };
-    const cands: Cand[] = [];
-    for (const p of (products || []) as unknown as ProductRow[]) {
-        if (p.archived || productIds.includes(p.id)) continue;
-        const v = (p.variants || []).filter(x => !x.archived && Number(x.stock_qty) > 0 && Number(x.sale_price) > 0)
-            .sort((a, b) => Number(b.stock_qty) - Number(a.stock_qty))[0];
-        if (!v) continue;
-        const t = together.get(p.id) || 0;
-        const st = stats.get(v.id) || { shown: 0, added: 0 };
-        const cheap = Number(v.sale_price) <= cheapMax;
-        if (!t && !cheap && !st.added) continue;
-        // Prior: about 1 in 15 add it, worth 10 showings; then what really happened.
-        const theta = beta(st.added + 10 / 15, Math.max(0, st.shown - st.added) + 10 * 14 / 15);
-        const relevance = 1 + 1.5 * (t / maxTogether);
-        cands.push({ pick: toPick(p, v), score: theta * relevance, shown: st.shown });
-    }
-    cands.sort((a, b) => b.score - a.score);
-    const out = cands.slice(0, count);
-    // Keep learning: one place for a product still being tried.
-    if (out.length === count && !out.some(c => c.shown < LEARNING)) {
-        const fresh = cands.slice(count).find(c => c.shown < LEARNING);
-        if (fresh) out[out.length - 1] = fresh;
-    }
-    return out.map(c => c.pick);
+    return together;
 }
 
 interface Card { pick: Pick; mediaId: string; name: string; price: number }

@@ -27,7 +27,7 @@ import { GoOnButton, canWriteTo } from "@/components/orders/go-on-button";
 import { orderEvents, type OrderEvent } from "@/lib/orders/order-events";
 import { stepLine, useConfirmSteps } from "@/hooks/use-confirm-steps";
 import { stepsOn, whatsappSettingsOf } from "@/lib/whatsapp/settings";
-import { mayWaive, refusedForDeposit } from "@/lib/orders/deposit-gate";
+import { refusedForDeposit } from "@/lib/orders/deposit-gate";
 import { MyMessageCount } from "@/components/whatsapp/my-message-count";
 import { RequestForm, type ChatMedia } from "@/components/requests/request-form";
 import { RETURNABLE_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
@@ -65,6 +65,9 @@ interface OrderLite {
 }
 const NO_ORDERS: OrderLite[] = [];
 
+/** A customer with a WhatsApp username: Meta keeps their number from us and gives an id instead. */
+const hiddenNumber = (p: string) => /^[A-Z]{2}\./.test(p);
+const shownNumber = (p: string) => (hiddenNumber(p) ? "رقمه مخفي في واتساب" : p);
 const last10 = (p: string) => p.replace(/\D/g, "").slice(-10);
 const STATUS_AR: Record<string, string> = {
     waiting: "في الانتظار", pending: "اتأكد", processing: "بيتجهز", prepared: "جاهز", shipped: "اتشحن", "hold to redeliver": "المندوب ماقدرش يوصله",
@@ -162,6 +165,7 @@ function Chats() {
     useEffect(() => {
         if (!businessId) return;
         let gone = false;
+        let again: ReturnType<typeof setTimeout> | undefined;
         (async () => {
             const key = `${businessId}:${me}`;
             const kept = keptChats(key);
@@ -179,6 +183,10 @@ function Chats() {
                 setChats(prev => (onlyChanged ? mergeChats(same && prev ? prev : kept.chats, got) : got.sort(byLatest)));
                 return;
             }
+            // Not read this time (a slow connection, a busy database): what is shown stays and the same light read is
+            // tried again in a moment. The older, heavier reads below are only for a database without the function: used
+            // for a read that was only late, they made a busy database busier (26 December 2026).
+            if (sync.error?.code !== "PGRST202") { again = setTimeout(() => setTick(t => t + 1), kept ? 30_000 : 6_000); return; }
             // Before 20261210: the whole list every time.
             const rpc = await supabase.rpc("whatsapp_chat_list", { p_business: businessId, p_days: 60 });
             if (gone) return;
@@ -192,7 +200,7 @@ function Chats() {
             if (error) { setProblem(/whatsapp_messages/.test(error.message) ? "شغّل ملف 20261124_whatsapp_messages.sql في Supabase الأول." : error.message); setChats([]); return; }
             setChats(chatsOf((data || []) as WaMessage[], me));
         })();
-        return () => { gone = true; };
+        return () => { gone = true; clearTimeout(again); };
     }, [businessId, me, tick]);
 
     useEffect(() => {
@@ -350,7 +358,7 @@ function Chats() {
                                     <Avatar name={c.name || c.phone} />
                                     <span className="min-w-0 flex-1 border-b py-3">
                                         <span className="flex items-center justify-between gap-2">
-                                            <span className={cn("truncate text-[15px]", unreadNow ? "font-bold" : "font-semibold")}>{c.name || c.phone}</span>
+                                            <span className={cn("truncate text-[15px]", unreadNow ? "font-bold" : "font-semibold")}>{c.name || shownNumber(c.phone)}</span>
                                             <span className={cn("shrink-0 text-xs", unreadNow ? "font-semibold text-[#25d366]" : "text-muted-foreground")}>{listTime(c.last.sent_at)}</span>
                                         </span>
                                         <span className="mt-0.5 flex items-center justify-between gap-2">
@@ -404,7 +412,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
     owner: boolean; blocked: boolean; onBlocked: (b: boolean) => void; onDeleted: () => void;
     others: string[]; onBack: () => void; onSent: (m: WaMessage) => void; onSettled: (tempId: string, real: WaMessage | null) => void;
 }) {
-    const { activeBusiness, currentUser, userRole } = useBusiness();
+    const { activeBusiness, currentUser } = useBusiness();
     const waSettings = useMemo(() => whatsappSettingsOf(activeBusiness?.theme_config), [activeBusiness?.theme_config]);
     const [orders, setOrders] = useState<OrderLite[] | null>(null);
     // Where each of their orders stands in the confirmation (hooks/use-confirm-steps.ts).
@@ -542,7 +550,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
         return () => { gone = true; };
     }, [loadOrders]);
 
-    const name = chat?.name || orders?.[0]?.customer_info?.name || phone;
+    const name = chat?.name || orders?.[0]?.customer_info?.name || shownNumber(phone);
     const waitingOrder = orders?.find(o => o.status?.toLowerCase() === "waiting") || null;
 
     const post = async (url: string, body: BodyInit, json = true) => {
@@ -747,7 +755,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                     <div className="min-w-0">
                         <p className="truncate text-base font-semibold leading-tight">{name}</p>
                         <p className="truncate text-xs text-muted-foreground">
-                            {others.length > 0 ? <span className="font-semibold text-amber-600">{others.join("، ")} فاتح المحادثة</span> : <span dir="ltr">{phone}</span>}
+                            {others.length > 0 ? <span className="font-semibold text-amber-600">{others.join("، ")} فاتح المحادثة</span> : hiddenNumber(phone) ? <span>{shownNumber(phone)}</span> : <span dir="ltr">{phone}</span>}
                         </p>
                     </div>
                 </div>
@@ -760,7 +768,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                         </Button>
                     )}
                     <Button variant="ghost" size="icon" className="h-10 w-10" onClick={markUnread} aria-label="علّمها غير مقروءة" title="علّمها غير مقروءة"><MessageSquareDot className="h-5 w-5" /></Button>
-                    <Button asChild variant="ghost" size="icon" className="h-10 w-10" aria-label="اتصل"><a href={telLink(phone)}><Phone className="h-5 w-5" /></a></Button>
+                    {!hiddenNumber(phone) && <Button asChild variant="ghost" size="icon" className="h-10 w-10" aria-label="اتصل"><a href={telLink(phone)}><Phone className="h-5 w-5" /></a></Button>}
                     {owner && (
                         // Owners only: block on the company number, or delete the chat from the system.
                         <DropdownMenu dir="rtl">
@@ -793,7 +801,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                     <AlertDialogHeader className="text-start">
                         <AlertDialogTitle>تمسح الشات ده نهائياً؟</AlertDialogTitle>
                         <AlertDialogDescription>
-                            كل الرسايل مع {chat?.name || phone} هتتمسح من السيستم ومش هترجع. العميل بيفضل عنده المحادثة على موبايله (واتساب مابيسمحش بالمسح من عنده).
+                            كل الرسايل مع {name} هتتمسح من السيستم ومش هترجع. العميل بيفضل عنده المحادثة على موبايله (واتساب مابيسمحش بالمسح من عنده).
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter className="gap-2">
@@ -805,7 +813,7 @@ function ChatView({ phone, chat, messages, loading, businessId, me, now, others,
                 </AlertDialogContent>
             </AlertDialog>
 
-            <DepositGate businessId={businessId} order={gated} canWaive={mayWaive(userRole)} onClose={() => setGated(null)}
+            <DepositGate businessId={businessId} order={gated} onClose={() => setGated(null)}
                 onReady={() => { const o = orders?.find(x => x.id === gated?.id); setGated(null); if (o) void confirmOrder(o); }} />
             {confirming && (
                 <ConfirmDialog key={confirming.id} businessId={businessId} settings={waSettings} me={me} order={{ id: confirming.id, name: confirming.customer_info?.name, total: confirming.total_amount }}

@@ -673,18 +673,56 @@ const STORE = "easyorders_id.not.is.null,shopify_id.not.is.null,tags.cs.{missed}
 const STORE_COLS = "id, created_at, status, confirmed_at, confirmed_by, cancelled_at, cancelled_by, cancelled_from, customer_phone:customer_info->>phone";
 const STUCK = ["Returning", "returning", "Hold To redeliver", "Hold to redeliver", "hold to redeliver", "Shipped", "shipped"];
 
+const soft = async <T>(p: PromiseLike<{ data: T[] | null; error: unknown }>): Promise<T[]> => {
+    try { const { data, error } = await p; return error ? [] : (data || []); } catch { return []; }
+};
+
+/** Who works, and when they did: the only part that decides which scorecards there are (scoreDay's `shifts`). */
+export type ShiftData = Pick<TargetData, "members" | "leaves" | "clockings">;
+
+export async function loadShiftData(client: Client, businessId: string, since: string): Promise<ShiftData> {
+    const sinceDay = cairoDate(new Date(since));
+    const [members, leaves, clockings] = await Promise.all([
+        soft<Member>(client.from("business_users").select("user_email, shift_start, shift_end, weekend_days").eq("business_id", businessId)),
+        soft<Leave & { status: string; request_type: string }>(client.from("hr_requests").select("user_email, start_time, end_time, status, request_type")
+            .eq("business_id", businessId).eq("status", "approved").eq("request_type", "leave").gte("end_time", since)),
+        soft<Clocking>(client.from("attendance_logs").select("user_email, date, clock_in_time, clock_out_time").eq("business_id", businessId).gte("date", sinceDay)),
+    ]);
+    return { members, leaves, clockings };
+}
+
+/** Nothing done by anyone: with loadShiftData's part, enough to ask scoreDay which scorecards there are. */
+export const NOTHING_DONE: Omit<TargetData, keyof ShiftData> = { storeOrders: [], manualOrders: [], stuck: [], followups: [], attempts: [], whatsapp: [] };
+
+/**
+ * The messages a page of this browser read last. The live score reads the same
+ * five or six days again every few minutes (~5,000 messages): after the first
+ * time, only the last day's are read again and the older ones are kept. The
+ * scorecards themselves are worked out on the server, always from everything.
+ */
+let heldMessages: { business: string; since: string; at: number; rows: WaMsg[] } | null = null;
+
+async function messagesSince(client: Client, businessId: string, since: string): Promise<WaMsg[]> {
+    const started = Date.now();
+    const held = typeof window !== "undefined" && heldMessages?.business === businessId && heldMessages.since <= since ? heldMessages : null;
+    const from = held ? new Date(Math.max(Date.parse(since), held.at - 24 * HOUR)).toISOString() : since;
+    const read = await all<WaMsg>((a, b) => client.from("whatsapp_messages")
+        .select("customer_phone, direction, sent_at, sent_by, type, order_id, template_name, status, error, event:payload->>event, by:payload->>by")
+        .eq("business_id", businessId).gte("sent_at", from).order("sent_at").range(a, b));
+    const lo = Date.parse(since), hi = Date.parse(from);
+    const rows = held ? [...held.rows.filter(m => { const t = Date.parse(m.sent_at); return t >= lo && t < hi; }), ...read] : read;
+    if (typeof window !== "undefined") heldMessages = { business: businessId, since, at: started, rows };
+    return rows;
+}
+
 /**
  * Everything scoreDay needs since `since`. Tables a caller may not read (a
  * moderator cannot see others' attendance) come back empty rather than fail.
+ * `shifts`: loadShiftData's part, when the caller has just read it.
  */
-export async function loadTargetData(client: Client, businessId: string, since: string): Promise<TargetData> {
-    const sinceDay = cairoDate(new Date(since));
-    const soft = async <T>(p: PromiseLike<{ data: T[] | null; error: unknown }>): Promise<T[]> => {
-        try { const { data, error } = await p; return error ? [] : (data || []); } catch { return []; }
-    };
-
-    const [members, arrived, handled, manual, stuck, followups, leaves, clockings, attempts, whatsapp] = await Promise.all([
-        soft<Member>(client.from("business_users").select("user_email, shift_start, shift_end, weekend_days").eq("business_id", businessId)),
+export async function loadTargetData(client: Client, businessId: string, since: string, shifts?: ShiftData): Promise<TargetData> {
+    const [people, arrived, handled, manual, stuck, followups, attempts, whatsapp] = await Promise.all([
+        shifts ?? loadShiftData(client, businessId, since),
         all<StoreOrder>((a, b) => client.from("orders").select(STORE_COLS).eq("business_id", businessId)
             .or(STORE).gte("created_at", since).order("id").range(a, b)),
         // Handled in the window though they arrived earlier.
@@ -696,26 +734,19 @@ export async function loadTargetData(client: Client, businessId: string, since: 
             .in("status", STUCK).order("id").range(a, b)),
         all<Followup>((a, b) => client.from("shipping_followups").select("order_id, created_by, created_at").eq("business_id", businessId)
             .gte("created_at", since).order("created_at").range(a, b)),
-        soft<Leave & { status: string; request_type: string }>(client.from("hr_requests").select("user_email, start_time, end_time, status, request_type")
-            .eq("business_id", businessId).eq("status", "approved").eq("request_type", "leave").gte("end_time", since)),
-        soft<Clocking>(client.from("attendance_logs").select("user_email, date, clock_in_time, clock_out_time").eq("business_id", businessId).gte("date", sinceDay)),
         all<Attempt>((a, b) => client.from("order_confirmation_attempts").select("order_id, attempted_by, created_at, reason").eq("business_id", businessId)
             .gte("created_at", since).order("created_at").range(a, b)).catch(() => [] as Attempt[]),
         // The company number's messages (none: a business without it, or before 20261124).
-        all<WaMsg>((a, b) => client.from("whatsapp_messages")
-            .select("customer_phone, direction, sent_at, sent_by, type, order_id, template_name, status, error, event:payload->>event, by:payload->>by")
-            .eq("business_id", businessId).gte("sent_at", since).order("sent_at").range(a, b)).catch(() => [] as WaMsg[]),
+        messagesSince(client, businessId, since).catch(() => [] as WaMsg[]),
     ]);
 
     return {
-        members,
+        ...people,
         storeOrders: [...arrived, ...handled],
         manualOrders: manual.filter(o => !(o.tags || []).includes("missed")),
         stuck,
         followups,
-        leaves,
         attempts,
-        clockings,
         whatsapp,
     };
 }

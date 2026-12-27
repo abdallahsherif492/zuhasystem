@@ -4,10 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { activeCatalog } from "@/lib/products";
-import { loadCatalog } from "@/lib/catalog";
+import { keptBundles, loadCatalog } from "@/lib/catalog";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { orderLogName } from "@/lib/logs/order-log-name";
-import { bundleLabel, expandBundle, loadBundles, type Bundle, type BundleVariant } from "@/lib/bundles";
+import { bundleLabel, expandBundle, type Bundle, type BundleVariant } from "@/lib/bundles";
 import { itemsCost, type EditableItem, type EditableOrder, type OrderEditActions } from "@/components/orders/store-order-editor";
 import { creditAdder } from "@/lib/orders/credit-adder";
 import { infoPatch, saveCustomerInfo } from "@/lib/orders/customer-info";
@@ -42,7 +42,7 @@ export function useOrderEditor(businessId: string | undefined, orderId: string |
             const [{ data: o }, p, b] = await Promise.all([
                 supabase.from("orders").select(ORDER_COLS).eq("business_id", businessId).eq("id", orderId).maybeSingle(),
                 loadCatalog(businessId),
-                loadBundles(supabase, businessId).then(r => r.bundles).catch(() => [] as Bundle[]),
+                keptBundles(businessId).catch(() => [] as Bundle[]),
             ]);
             if (gone) return;
             if (o) { ref.current = o as unknown as ChatOrder; setOrder(o as unknown as ChatOrder); }

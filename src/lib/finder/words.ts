@@ -4,7 +4,8 @@
  */
 
 const DIGITS = "٠١٢٣٤٥٦٧٨٩";
-export const plain = (s: unknown) => String(s || "").toLowerCase().replace(/[ً-ٰٟـ]/g, "")
+/** One form for the same words. (The vowel marks go; the digits ٠-٩, right after them in Unicode, stay.) */
+export const plain = (s: unknown) => String(s || "").toLowerCase().replace(/[\u0640\u064B-\u065F\u0670]/g, "")
     .replace(/[أإآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/ؤ/g, "و").replace(/ئ/g, "ي").replace(/[٠-٩]/g, d => String(DIGITS.indexOf(d)))
     .replace(/([ء-ي])(\d)/g, "$1 $2").replace(/(\d)([ء-ي])/g, "$1 $2").replace(/[^a-z0-9ء-ي]+/g, " ").trim();
 

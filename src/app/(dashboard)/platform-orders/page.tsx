@@ -1,7 +1,7 @@
 "use client";
 
 import { activeCatalog } from "@/lib/products";
-import { loadCatalog } from "@/lib/catalog";
+import { keptBundles, loadCatalog } from "@/lib/catalog";
 import { useEffect, useState, useMemo, useRef, Suspense } from "react";
 
 import { supabase } from "@/lib/supabase";
@@ -46,7 +46,7 @@ import { ConfirmDialog } from "@/components/orders/confirm-dialog";
 import { GoOnButton, canWriteTo } from "@/components/orders/go-on-button";
 import { infoPatch, saveCustomerInfo } from "@/lib/orders/customer-info";
 import { stepsOn, whatsappSettingsOf } from "@/lib/whatsapp/settings";
-import { depositMissing, depositWhy, mayWaive, refusedForDeposit, type OrderDeposit } from "@/lib/orders/deposit-gate";
+import { depositMissing, depositWhy, refusedForDeposit, type OrderDeposit } from "@/lib/orders/deposit-gate";
 import { stepLine, useConfirmSteps, waitsForUs } from "@/hooks/use-confirm-steps";
 import { OrderChatStatus, chatStateOf, silentOnWhatsApp, useChatStates, type ChatState } from "@/components/whatsapp/order-chat-status";
 import { governorateArabic } from "@/lib/governorates";
@@ -54,7 +54,7 @@ import { CancelOrderDialog } from "@/components/orders/cancel-order-dialog";
 import {
     CANCEL_REASON_FALLBACK, FLOW_CANCEL_REASONS, LAST_STEP_CANCEL_REASONS, cancelReasonLabel, type CancelReason,
 } from "@/lib/orders/cancel-reasons";
-import { bundleLabel, expandBundle, loadBundles, type Bundle, type BundleVariant } from "@/lib/bundles";
+import { bundleLabel, expandBundle, type Bundle, type BundleVariant } from "@/lib/bundles";
 
 const ORDER_SELECT = `
     *,
@@ -188,7 +188,7 @@ import { orderLogName } from "@/lib/logs/order-log-name";
 
 
 function PlatformOrdersContent() {
-    const { activeBusiness, currentUser, userRole } = useBusiness();
+    const { activeBusiness, currentUser } = useBusiness();
     // Signed on the confirmation message, so it reads as coming from the store
     // the customer ordered from rather than from nobody.
     const storeName = activeBusiness?.name || "متجرنا";
@@ -226,7 +226,7 @@ function PlatformOrdersContent() {
             fetchOrders();
             fetchProducts();
             fetchAccounts();
-            loadBundles(supabase, activeBusiness.id).then(r => setBundles(r.bundles));
+            keptBundles(activeBusiness.id).then(setBundles);
         }
     }, [activeBusiness]);
 
@@ -390,12 +390,19 @@ function PlatformOrdersContent() {
                 await promoteMissedOrders(businessId);
                 // With the attempt summary when the column exists; without it
                 // until 20261006_confirmation_attempts.sql has been run.
-                const query = (cols: string) => supabase.from('orders').select(cols).eq('business_id', businessId).in('status', WAITING_STATUSES);
-                const attempts = 'id, status, easyorders_id, tags, confirm_attempts, last_attempt_at, last_attempt_reason, last_attempt_note, last_attempt_by';
+                // Only the orders this page lists (isWaitingPlatformOrder), left out in the database: the store's
+                // own id and the tags of a hundred orders came with every look, only to be checked here.
+                const query = (cols: string) => {
+                    const q = supabase.from('orders').select(cols).eq('business_id', businessId).in('status', WAITING_STATUSES)
+                        .or(`easyorders_id.not.is.null,tags.ov.{easyorders,shopify,${MISSED_TAG}}`);
+                    return MISSED_ORDERS_IN_QUEUE ? q : q.or(`tags.is.null,tags.not.cs.{${MISSED_TAG}}`);
+                };
+                const attempts = 'id, confirm_attempts, last_attempt_at, last_attempt_reason, last_attempt_note, last_attempt_by';
                 let res = await query(`${attempts}, next_attempt_at, claimed_by, claimed_at`);
-                if (res.error) res = await query(attempts);
-                if (res.error) res = await query('id, status, easyorders_id, tags');
-                const data = res.data as unknown as (AttemptSummary & { id: string; status: string; easyorders_id: string | null; tags: unknown })[] | null;
+                // Columns from before a migration; a read that only failed waits for the next look.
+                if (res.error?.code === '42703') res = await query(attempts);
+                if (res.error?.code === '42703') res = await query('id');
+                const data = res.data as unknown as (AttemptSummary & { id: string })[] | null;
                 if (res.error || !data) return;
                 const attemptsById = new Map(data.map(o => [o.id, o]));
                 if (data.some(o => o.confirm_attempts !== undefined)) {
@@ -415,7 +422,7 @@ function PlatformOrdersContent() {
                         return changed ? next : prev;
                     });
                 }
-                const live = new Set(data.filter(isWaitingPlatformOrder).map(o => o.id as string));
+                const live = new Set(data.map(o => o.id));
                 const current = ordersRef.current;
                 const gone = current.filter(o => !live.has(o.id));
                 if (gone.length) {
@@ -1532,7 +1539,7 @@ function PlatformOrdersContent() {
 
             {/* The customer must pay the shipping ahead first (Settings → WhatsApp → «لازم ديبوزت»). */}
             {activeBusiness && (
-                <DepositGate businessId={activeBusiness.id} order={gated} canWaive={mayWaive(userRole)} onClose={() => setGated(null)}
+                <DepositGate businessId={activeBusiness.id} order={gated} onClose={() => setGated(null)}
                     onAsked={() => { if (gated) refreshSteps(gated.id); }}
                     onReady={paid => {
                         const o = orders.find(x => x.id === gated?.id);

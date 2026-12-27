@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { DAILY, type Board, type RunNote } from "@/lib/finder/board";
 import { All } from "./all";
+import { Ask } from "./ask";
 import { Decide } from "./decide";
 import { ago } from "./parts";
 import { Savings } from "./savings";
@@ -15,15 +16,15 @@ import { Trying } from "./trying";
 import { useBoard } from "./use-board";
 
 /**
- * «منتجات جديدة». Four places, each with one job, so nobody gets lost: decide on today's best few, follow what is being tried,
- * save on what is already bought, and, only for whoever wants it, everything by rating.
+ * «منتجات جديدة». Five places, each with one job, so nobody gets lost: decide on today's best few, follow what is being tried,
+ * save on what is already bought, ask for anything about products and competitors, and, only for whoever wants it, everything by rating.
  */
-type Tab = "decide" | "trying" | "savings" | "all";
+type Tab = "decide" | "ask" | "trying" | "savings" | "all";
 
 /** Read only once the page has data, so never on the server. */
 function tabInAddress(): Tab {
     const t = new URLSearchParams(window.location.search).get("tab");
-    return t === "trying" || t === "savings" || t === "all" ? t : "decide";
+    return t === "ask" || t === "trying" || t === "savings" || t === "all" ? t : "decide";
 }
 
 export function NewProducts({ businessId }: { businessId: string }) {
@@ -31,17 +32,17 @@ export function NewProducts({ businessId }: { businessId: string }) {
     if (!board) return problem ? (
         <div dir="rtl" className="space-y-4"><h1 className="text-3xl font-bold tracking-tight">منتجات جديدة</h1><p className="max-w-[60ch] leading-7 text-muted-foreground">{problem}</p><Button variant="outline" onClick={() => void acts.reload()}>جرّب تاني</Button></div>
     ) : <Waiting />;
-    return <Screen board={board} said={said} writing={writing} starting={starting} acts={acts} list={list} first={tabInAddress()} />;
+    return <Screen board={board} said={said} writing={writing} starting={starting} acts={acts} list={list} first={tabInAddress()} businessId={businessId} />;
 }
 
-export function Screen({ board, said, writing, starting, acts, list, first = "decide" }: Pick<ReturnType<typeof useBoard>, "said" | "writing" | "starting" | "acts" | "list"> & { board: Board; first?: Tab }) {
+export function Screen({ board, said, writing, starting, acts, list, businessId, first = "decide" }: Pick<ReturnType<typeof useBoard>, "said" | "writing" | "starting" | "acts" | "list"> & { board: Board; businessId: string; first?: Tab }) {
     const [tab, pick] = useState<Tab>(first), [settings, setSettings] = useState(false);
     const setTab = (t: Tab) => { pick(t); const u = new URL(window.location.href); if (t === "decide") u.searchParams.delete("tab"); else u.searchParams.set("tab", t); window.history.replaceState(null, "", u); };
     const run = board.run, going = !!run && !run.doneAt;
     // What is left of the day's few, not of everything.
     const waiting = Math.min(board.products.filter(p => p.section !== "extra").length, Math.max(0, DAILY - new Set([...board.today.map(x => x.id), ...Object.keys(said)]).size));
     const tabs: { key: Tab; name: string; n: number }[] = [
-        { key: "decide", name: "قرارك", n: waiting }, { key: "trying", name: "بنجرّبها", n: board.trying.length }, { key: "savings", name: "وفّر", n: board.cheaper.length }, { key: "all", name: "كل المنتجات", n: 0 },
+        { key: "decide", name: "قرارك", n: waiting }, { key: "ask", name: "اسأل", n: 0 }, { key: "trying", name: "بنجرّبها", n: board.trying.length }, { key: "savings", name: "وفّر", n: board.cheaper.length }, { key: "all", name: "كل المنتجات", n: 0 },
     ];
     const trouble = run?.errors.find(e => /OpenRouter|الصرف اليومي/.test(e));
     return (
@@ -68,6 +69,7 @@ export function Screen({ board, said, writing, starting, acts, list, first = "de
             </div>
             <div role="tabpanel" id="np-panel" aria-labelledby={`np-${tab}`}>
                 {tab === "decide" && <Decide key={run?.doneAt || "first"} board={board} acts={acts} said={said} goTo={setTab} />}
+                {tab === "ask" && <Ask businessId={businessId} board={board} acts={acts} goTrying={() => setTab("trying")} />}
                 {tab === "trying" && <Trying board={board} acts={acts} writing={writing} />}
                 {tab === "savings" && <Savings board={board} acts={acts} />}
                 {tab === "all" && <All board={board} acts={acts} list={list} />}

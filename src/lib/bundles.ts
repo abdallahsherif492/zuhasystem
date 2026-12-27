@@ -8,6 +8,8 @@
  * webhook, so it takes the Supabase client it should use.
  */
 
+import { dbDown } from "@/lib/db-down";
+
 export const BUNDLES_MIGRATION = "supabase/migrations/20261108_bundles.sql";
 
 export interface BundleProduct {
@@ -80,8 +82,9 @@ type Client = { from: (table: string) => any };
 /**
  * The business's bundles, newest first. `missing` is true when the migration
  * has not been run yet (then there are none, and the pages carry on as before).
+ * `down`: the database did not answer, so there may be some.
  */
-export async function loadBundles(client: Client, businessId: string): Promise<{ bundles: Bundle[]; missing: boolean; error?: string }> {
+export async function loadBundles(client: Client, businessId: string): Promise<{ bundles: Bundle[]; missing: boolean; down: boolean; error?: string }> {
     const { data, error } = await client
         .from("bundles")
         .select(BUNDLE_SELECT)
@@ -89,9 +92,9 @@ export async function loadBundles(client: Client, businessId: string): Promise<{
         .order("created_at", { ascending: false });
     if (error) {
         const missing = ["42P01", "PGRST205", "PGRST200"].includes(error.code) || /bundle/i.test(error.message || "") && /schema cache|does not exist/i.test(error.message || "");
-        return { bundles: [], missing, error: missing ? undefined : error.message };
+        return { bundles: [], missing, down: !missing && dbDown(error), error: missing ? undefined : error.message };
     }
-    return { bundles: ((data || []) as Bundle[]).map(tidy), missing: false };
+    return { bundles: ((data || []) as Bundle[]).map(tidy), missing: false, down: false };
 }
 
 export const bundleLabel = (bundle: Pick<Bundle, "name">, variant: Pick<BundleVariant, "title">) =>

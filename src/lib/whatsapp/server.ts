@@ -101,8 +101,23 @@ async function readAccount(businessId: string): Promise<WaAccount | null | undef
     return token ? { business_id: data.business_id, phone_number_id: data.phone_number_id, waba_id: data.waba_id, token, app_id: own } : null;
 }
 
+/**
+ * Meta's id for a customer who took a WhatsApp username and whose number it
+ * no longer tells us ("EG.13491208655302741918"). It stands where the number
+ * would: their chat is kept under it and answered through it.
+ */
+export const isUserId = (p: string | null | undefined) => /^[A-Z]{2}\.(ENT\.)?[A-Za-z0-9]{1,128}$/.test(p || "");
+
+/** Meta takes a number in "to" and such an id in "recipient". */
+export const addressed = <T extends { to?: unknown }>(message: T) => {
+    if (typeof message?.to !== "string" || !isUserId(message.to)) return message;
+    const { to, ...rest } = message;
+    return { ...rest, recipient_type: "individual", recipient: to };
+};
+
 /** 01xxxxxxxxx -> 201xxxxxxxxx, the form WhatsApp addresses a number by. */
 export function waNumber(phone: string): string {
+    if (isUserId(phone)) return phone;
     const d = phone.replace(/\D/g, "");
     if (/^01\d{9}$/.test(d)) return `2${d}`;
     if (/^1\d{9}$/.test(d)) return `20${d}`;
@@ -110,8 +125,10 @@ export function waNumber(phone: string): string {
 }
 
 export async function graph(path: string, token: string, init?: RequestInit) {
+    const json = typeof init?.body === "string" && init.body.includes('"to":') ? JSON.stringify(addressed(JSON.parse(init.body))) : init?.body;
     const res = await fetch(`${GRAPH}/${path}`, {
         ...init,
+        body: json,
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init?.headers || {}) },
         signal: AbortSignal.timeout(15000),
     });

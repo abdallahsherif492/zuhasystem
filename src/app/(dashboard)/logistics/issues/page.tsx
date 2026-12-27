@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { ShippingChatStatus, chatStateOf, useChatStates } from "@/components/whatsapp/order-chat-status";
@@ -104,8 +104,10 @@ export default function ShippingIssuesPage() {
 
     // `quiet`: the automatic refresh — no spinner, and a failed refresh
     // leaves the list as it was instead of replacing it with an error.
+    const readAt = useRef(0);
     const load = useCallback(async (quiet = false) => {
         if (!activeBusiness) return;
+        readAt.current = Date.now();
         if (!quiet) setLoading(true);
         const { data, error } = await supabase.rpc("get_shipping_issues", {
             p_business_id: activeBusiness.id,
@@ -133,7 +135,8 @@ export default function ShippingIssuesPage() {
     // and whenever someone comes back to the tab, it reloads quietly, so a
     // follow-up a colleague recorded moves the order to its tab here too.
     useEffect(() => {
-        const refresh = () => { if (document.visibilityState === "visible") load(true); };
+        // Coming back fires both events below, and switching windows fires them again and again: one read for them all.
+        const refresh = () => { if (document.visibilityState === "visible" && Date.now() - readAt.current > 10_000) load(true); };
         const timer = setInterval(refresh, 30_000);
         document.addEventListener("visibilitychange", refresh);
         window.addEventListener("focus", refresh);

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { accountOf, admin, memberOf, sendError, uploadImage, waNumber } from "@/lib/whatsapp/server";
+import { accountOf, addressed, admin, memberOf, sendError, uploadImage, waNumber } from "@/lib/whatsapp/server";
 import { GRAPH } from "@/lib/whatsapp/config";
 
 /**
@@ -45,7 +45,7 @@ export async function POST(request: Request) {
     const media: Record<string, unknown> = { id: uploaded.id, ...(caption ? { caption } : {}), ...(kind === "document" && file instanceof File ? { filename: file.name } : {}) };
     const res = await fetch(`${GRAPH}/${account.phone_number_id}/messages`, {
         method: "POST", headers: { Authorization: `Bearer ${account.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ messaging_product: "whatsapp", to, type: kind, [kind]: media, ...(replyTo ? { context: { message_id: replyTo } } : {}) }),
+        body: JSON.stringify(addressed({ messaging_product: "whatsapp", to, type: kind, [kind]: media, ...(replyTo ? { context: { message_id: replyTo } } : {}) })),
     });
     const sent = await res.json().catch(() => ({}));
     if (!res.ok) return NextResponse.json({ error: sendError(sent) }, { status: 502 });

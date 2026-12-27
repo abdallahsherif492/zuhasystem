@@ -24,7 +24,7 @@ const ASKS = new Set([...CONFIRM_TEMPLATES, "confirmation_reminder", "confirmati
 const REACHED = new Set(["delivered", "read"]);
 const last10 = (p: unknown) => String(p ?? "").replace(/\D/g, "").slice(-10);
 
-type Row = QueueOrder & { id: string; customer_info: { phone?: string } | null };
+type Row = QueueOrder & { id: string; phone: string | null };
 
 /** `dryRun`: which orders it would cancel now, changing nothing (any hour). */
 export async function cancelSilentLastChance(opts: { dryRun?: boolean } = {}): Promise<{ business: string; cancelled: string[] }[]> {
@@ -39,11 +39,11 @@ export async function cancelSilentLastChance(opts: { dryRun?: boolean } = {}): P
         const waitMs = Math.max(1, settings.auto_cancel_silent_hours) * 3_600_000;
 
         const { data: orders } = await admin.from("orders")
-            .select("id, created_at, customer_info, confirm_attempts, confirm_rounds, last_attempt_at, last_attempt_reason, next_attempt_at")
+            .select("id, created_at, phone:customer_info->>phone, confirm_attempts, confirm_rounds, last_attempt_at, last_attempt_reason, next_attempt_at")
             .eq("business_id", businessId).in("status", WAITING_STATUSES)
             .or("easyorders_id.not.is.null,shopify_id.not.is.null").limit(2000);
         const now = Date.now();
-        const last = ((orders || []) as Row[]).filter(o => last10(o.customer_info?.phone).length === 10 && queueStateOf(o, now) === "last");
+        const last = ((orders || []) as Row[]).filter(o => last10(o.phone).length === 10 && queueStateOf(o, now) === "last");
         if (!last.length) continue;
 
         // What we asked each of them, and when.
@@ -65,7 +65,7 @@ export async function cancelSilentLastChance(opts: { dryRun?: boolean } = {}): P
 
         // Anything the customer sent since (a word, a button, a photo).
         const lastIn = new Map<string, number>();
-        const phones = [...new Set(ripe.map(o => `0${last10(o.customer_info?.phone)}`))];
+        const phones = [...new Set(ripe.map(o => `0${last10(o.phone)}`))];
         const earliest = new Date(Math.min(...ripe.map(o => asks.get(o.id)!.first))).toISOString();
         for (let i = 0; i < phones.length; i += 200) {
             const { data } = await admin.from("whatsapp_messages").select("customer_phone, sent_at")
@@ -78,7 +78,7 @@ export async function cancelSilentLastChance(opts: { dryRun?: boolean } = {}): P
         }
 
         const cancelled: string[] = [];
-        for (const o of ripe.filter(o => (lastIn.get(last10(o.customer_info?.phone)) || 0) < asks.get(o.id)!.first).slice(0, 50)) {
+        for (const o of ripe.filter(o => (lastIn.get(last10(o.phone)) || 0) < asks.get(o.id)!.first).slice(0, 50)) {
             if (await orderExcepted(businessId, o.id, settings.auto_cancel_rule)) continue;
             if (opts.dryRun) { cancelled.push(o.id); continue; }
             const { data: moved } = await admin.from("orders")

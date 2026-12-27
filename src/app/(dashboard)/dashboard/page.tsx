@@ -50,7 +50,8 @@ interface RecentOrder { id: string; created_at: string; status: string; total_am
 interface TopProduct { product_name?: string; name?: string; total_sold?: number; total_units?: number; quantity?: number; total_revenue?: number }
 interface DailySale { day_date: string; total_sales: number; order_count: number }
 interface ChartPoint { name: string; sales: number; orders: number }
-interface VariantRow { id: string; title: string; sku: string | null; stock_qty: number | null; cost_price: number | null; products: { name: string } | { name: string }[] | null }
+interface VariantRow { id: string; stock_qty: number | null; cost_price: number | null }
+interface VariantName { id: string; title: string; sku: string | null; products: { name: string } | { name: string }[] | null }
 const unitsOf = (p: TopProduct) => Number(p.total_sold ?? p.total_units ?? p.quantity ?? 0);
 
 /**
@@ -197,7 +198,7 @@ function DashboardContent() {
       for (let page = 0; ; page++) {
         const { data } = await supabase
           .from("variants")
-          .select("id, title, sku, stock_qty, cost_price, products(name)")
+          .select("id, stock_qty, cost_price")
           .eq("business_id", activeBusiness.id)
           .range(page * 1000, (page + 1) * 1000 - 1);
         if (!data || data.length === 0) break;
@@ -224,9 +225,9 @@ function DashboardContent() {
         if (needToBuy > 0) {
           alerts.push({
             variantId: v.id,
-            productName: (Array.isArray(v.products) ? v.products[0]?.name : v.products?.name) || "Unknown Product",
-            variantTitle: v.title,
-            sku: v.sku || "N/A",
+            productName: "Unknown Product",
+            variantTitle: "",
+            sku: "N/A",
             currentStock,
             dailyVelocity: Number(dailyVelocity.toFixed(2)),
             predictedDemand: Math.ceil(predictedDemand),
@@ -235,7 +236,20 @@ function DashboardContent() {
         }
       });
       alerts.sort((a, b) => b.needToBuy - a.needToBuy);
-      setRestockAlerts(alerts.slice(0, 6));
+      // Six are shown: their names are read for them alone, not for every variant.
+      const shown = alerts.slice(0, 6);
+      if (shown.length) {
+        const { data: named } = await supabase.from("variants").select("id, title, sku, products(name)").in("id", shown.map(a => a.variantId));
+        const byId = new Map(((named || []) as VariantName[]).map(v => [v.id, v]));
+        for (const a of shown) {
+          const v = byId.get(a.variantId);
+          if (!v) continue;
+          a.productName = (Array.isArray(v.products) ? v.products[0]?.name : v.products?.name) || "Unknown Product";
+          a.variantTitle = v.title;
+          a.sku = v.sku || "N/A";
+        }
+      }
+      setRestockAlerts(shown);
       setStock({ value: stockValue, units: stockUnits });
     } catch (error) {
       console.error("Error fetching dashboard data:", error);

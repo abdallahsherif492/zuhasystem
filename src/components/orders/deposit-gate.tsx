@@ -18,24 +18,24 @@ export interface GatedOrder { id: string; name?: string | null; phone?: string |
 
 /**
  * «محتاج ديبوزت قبل ما يتأكد»: opened instead of confirming an order whose customer must pay the shipping ahead.
- * Three ways on: ask the customer for it, write down the one that arrived (then the order is confirmed), or, for an
- * owner or admin, confirm without it. `onReady`: nothing is in the way any more; confirm it now.
+ * Three ways on: ask the customer for it, write down the one that arrived (then the order is confirmed), or confirm
+ * without it, which anyone in the store may do and which is kept with their name. `onReady`: nothing is in the way any more; confirm it now.
  */
-export function DepositGate({ businessId, order, canWaive, onClose, onReady, onAsked }: {
-    businessId: string; order: GatedOrder | null; canWaive: boolean;
+export function DepositGate({ businessId, order, onClose, onReady, onAsked }: {
+    businessId: string; order: GatedOrder | null;
     onClose: () => void; onReady: (paid: number) => void; onAsked?: () => void;
 }) {
     return (
         <Dialog open={!!order} onOpenChange={o => { if (!o) onClose(); }}>
             <DialogContent dir="rtl" className="max-h-[92dvh] max-w-lg overflow-y-auto">
-                {order && <Body key={order.id} businessId={businessId} order={order} canWaive={canWaive} onReady={onReady} onAsked={onAsked} onClose={onClose} />}
+                {order && <Body key={order.id} businessId={businessId} order={order} onReady={onReady} onAsked={onAsked} onClose={onClose} />}
             </DialogContent>
         </Dialog>
     );
 }
 
-function Body({ businessId, order, canWaive, onReady, onAsked, onClose }: {
-    businessId: string; order: GatedOrder; canWaive: boolean; onReady: (paid: number) => void; onAsked?: () => void; onClose: () => void;
+function Body({ businessId, order, onReady, onAsked, onClose }: {
+    businessId: string; order: GatedOrder; onReady: (paid: number) => void; onAsked?: () => void; onClose: () => void;
 }) {
     const [desk, setDesk] = useState<DepositDesk | null>(null);
     const [accounts, setAccounts] = useState<{ id: string; name: string }[]>([]);
@@ -144,13 +144,12 @@ function Body({ businessId, order, canWaive, onReady, onAsked, onClose }: {
                 </Button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+            <div className="space-y-2 border-t pt-4">
+                <Button variant="outline" onClick={waive} disabled={!!busy} className="h-12 w-full gap-2 text-base font-bold">
+                    {busy === "waive" && <Loader2 className="h-4 w-4 animate-spin" />}أكّد بدون ديبوزت
+                </Button>
+                <p className="text-sm text-muted-foreground">اسمك بيتسجل في سجل الأوردر إنك أكّدته من غير ديبوزت.</p>
                 <Button variant="ghost" onClick={onClose}>رجوع</Button>
-                {canWaive && (
-                    <Button variant="ghost" onClick={waive} disabled={!!busy} className="text-destructive hover:text-destructive">
-                        {busy === "waive" && <Loader2 className="me-1 h-4 w-4 animate-spin" />}أكّده من غير ديبوزت (على مسؤوليتي)
-                    </Button>
-                )}
             </div>
         </>
     );

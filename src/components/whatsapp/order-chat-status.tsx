@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Send } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
@@ -57,7 +57,8 @@ const last10 = (p: string | null | undefined) => (p || "").replace(/\D/g, "").sl
 /**
  * `phones`: the customers on the page. Only their messages are read (in small
  * batches: a single read stops at 1,000 rows, which left older customers
- * without their line), so the page stays light.
+ * without their line), so the page stays light. Each customer is read once:
+ * an order that joins or leaves the page does not read the others again.
  */
 export function useChatStates(businessId: string | undefined, phones?: (string | null | undefined)[]) {
     const [states, setStates] = useState<Map<string, ChatState>>(new Map());
@@ -66,12 +67,14 @@ export function useChatStates(businessId: string | undefined, phones?: (string |
     const [tick, setTick] = useState(0);
     const resync = useCallback(() => setTick(t => t + 1), []);
     useResync(resync, !!businessId, 300_000, () => liveFeedPaused(businessId));
+    const held = useRef<{ key: string; out: Map<string, ChatState>; asked: Set<string> } | null>(null);
     useEffect(() => {
         if (!businessId) return;
-        let gone = false;
         // Read once, then each new message or status change is applied as it
         // arrives (no reading everything again).
-        const out = new Map<string, ChatState>();
+        const key = `${businessId}:${tick}`;
+        if (held.current?.key !== key) held.current = { key, out: new Map(), asked: new Set() };
+        const mine = held.current, { out, asked } = mine;
         const apply = (m: Msg, isNew = true) => {
             // A reaction, the team's own note, or «وصلنا كلامك وحد من الفريق هيرد» (ack): the customer still waits.
             if (m.type === "reaction" || m.type === "note" || m.type === "ack") return;
@@ -107,16 +110,21 @@ export function useChatStates(businessId: string | undefined, phones?: (string |
             }
             out.set(key, s);
         };
-        const publish = () => { if (!gone) setStates(new Map(out)); };
-        (async () => {
+        const publish = () => { if (held.current === mine) setStates(new Map(out)); };
+        const fresh = (wanted ? wanted.split(",") : []).filter(p => !asked.has(p));
+        // What the live feed said of them before is part of what is read now.
+        for (const p of fresh) { asked.add(p); out.delete(p); }
+        if (fresh.length) (async () => {
             const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-            const locals = wanted ? wanted.split(",").map(p => `0${p}`) : [];
             const batches: string[][] = [];
-            for (let i = 0; i < locals.length; i += 40) batches.push(locals.slice(i, i + 40));
+            for (let i = 0; i < fresh.length; i += 40) batches.push(fresh.slice(i, i + 40));
             const results = await Promise.all(batches.map(b => supabase.from("whatsapp_messages")
                 .select("customer_phone, direction, type, template_name, status, error, sent_at, event:payload->>event")
-                .eq("business_id", businessId).in("customer_phone", b).gte("sent_at", since).order("sent_at", { ascending: true }).limit(1000)));
-            if (gone) return;
+                .eq("business_id", businessId).in("customer_phone", b.map(p => `0${p}`)).gte("sent_at", since).order("sent_at", { ascending: true }).limit(1000)));
+            // Read all over again meanwhile, or another business.
+            if (held.current !== mine) return;
+            // Not read: asked for again the next time the list changes.
+            results.forEach((r, i) => { if (r.error) for (const p of batches[i]) asked.delete(p); });
             const rows = results.flatMap(r => (r.data || []) as Msg[]).sort((x, y) => x.sent_at.localeCompare(y.sent_at));
             for (const m of rows) apply(m);
             publish();
@@ -126,7 +134,7 @@ export function useChatStates(businessId: string | undefined, phones?: (string |
             apply(m, isNew);
             publish();
         }, resync, true);
-        return () => { gone = true; stop(); };
+        return stop;
     }, [businessId, wanted, tick, resync]);
     return states;
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { activeCatalog } from "@/lib/products";
-import { loadCatalog } from "@/lib/catalog";
+import { keptBundles, loadCatalog } from "@/lib/catalog";
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -9,7 +9,7 @@ import { formatCurrency } from "@/lib/utils";
 import { depositDue } from "@/lib/accounting/order-deposits";
 import { STOCK_OUT_STATUSES, validateStock } from "@/lib/inventory";
 import { BundlePicker, BundleTag } from "@/components/bundles/bundle-picker";
-import { bundleLabel, bundleVariantIndex, expandBundle, loadBundles, type Bundle, type BundleVariant } from "@/lib/bundles";
+import { bundleLabel, bundleVariantIndex, expandBundle, type Bundle, type BundleVariant } from "@/lib/bundles";
 import { syncStatusToEasyOrders } from "@/lib/easyorders";
 import { processOrderForVrobo } from "@/lib/vrobo/api";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ import { Label } from "@/components/ui/label";
 import { Loader2, ArrowLeft, Printer, Save, Edit, PlusCircle, Trash2, Check, ChevronsUpDown, Search, RotateCcw } from "lucide-react";
 import { RequestForm } from "@/components/requests/request-form";
 import { DepositGate, type GatedOrder } from "@/components/orders/deposit-gate";
-import { mayWaive, refusedForDeposit } from "@/lib/orders/deposit-gate";
+import { refusedForDeposit } from "@/lib/orders/deposit-gate";
 import { RETURNABLE_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
 import {
     Table,
@@ -79,7 +79,7 @@ import { logBusinessAction, ActionDiff } from "@/lib/logs/actions-logger";
 import { orderLogName } from "@/lib/logs/order-log-name";
 
 export default function OrderDetailsPage() {
-    const { activeBusiness, currentUser, userRole } = useBusiness();
+    const { activeBusiness, currentUser } = useBusiness();
     const [requestOpen, setRequestOpen] = useState(false);
     // «محتاج ديبوزت قبل ما يتأكد» (Settings → WhatsApp): the database refused the new status without it.
     const [gated, setGated] = useState<GatedOrder | null>(null);
@@ -139,7 +139,7 @@ export default function OrderDetailsPage() {
         if (activeBusiness) {
             fetchOrderDetails();
             fetchProducts();
-            loadBundles(supabase, activeBusiness.id).then(r => setBundles(r.bundles));
+            keptBundles(activeBusiness.id).then(setBundles);
             fetchAccounts();
             fetchShippingCompanies();
         }
@@ -560,7 +560,7 @@ export default function OrderDetailsPage() {
         <div className="space-y-6 max-w-5xl mx-auto">
             {activeBusiness && <RequestForm businessId={activeBusiness.id} orderId={order.id} open={requestOpen} onOpenChange={setRequestOpen} />}
             {activeBusiness && (
-                <DepositGate businessId={activeBusiness.id} order={gated} canWaive={mayWaive(userRole)} onClose={() => setGated(null)}
+                <DepositGate businessId={activeBusiness.id} order={gated} onClose={() => setGated(null)}
                     onReady={paid => {
                         setGated(null);
                         setOrder((o: any) => (o ? { ...o, paid_amount: paid } : o));

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { accountOf, admin, graph, waNumber } from "@/lib/whatsapp/server";
+import { accountOf, admin, graph, isUserId, waNumber } from "@/lib/whatsapp/server";
 import { ownerOf } from "@/lib/whatsapp/owner";
 
 /**
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
 
     const res = await graph(`${account.phone_number_id}/block_users`, account.token, {
         method: body.action === "block" ? "POST" : "DELETE",
-        body: JSON.stringify({ messaging_product: "whatsapp", block_users: [{ user: waNumber(body.phone) }] }),
+        body: JSON.stringify({ messaging_product: "whatsapp", block_users: [isUserId(body.phone) ? { user_id: body.phone } : { user: waNumber(body.phone) }] }),
     });
     const failed = res.body?.block_users?.failed_users || res.body?.error?.error_data?.details;
     if (!res.ok || (Array.isArray(failed) && failed.length)) {

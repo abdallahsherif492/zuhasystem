@@ -43,9 +43,8 @@ export function depositWhy(n: DepositNeed): string {
     return `عنده أوردر${code(n.ref)} في الشحن${n.days ? ` من ${n.days} أيام` : " بقاله كام يوم"} ولسه ما استلمهوش`;
 }
 
-/** An owner or admin takes it on themselves: the order can be confirmed without the deposit. */
+/** Confirmed without the deposit, by whoever in the store decides so (20270109); their name is kept on the order. */
 export async function waiveDeposit(orderId: string): Promise<string | null> {
     const { error } = await supabase.rpc("waive_deposit", { p_order: orderId });
     return error ? error.message || "ماتسجلش، جرّب تاني." : null;
 }
-export const mayWaive = (role: string | null | undefined) => ["owner", "admin", "platform admin", "super admin"].includes(String(role || "").trim().toLowerCase().replace(/_/g, " "));

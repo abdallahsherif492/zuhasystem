@@ -55,7 +55,9 @@ async function signedByMeta(raw: string, header: string | null): Promise<boolean
 const localPhone = (waId: string) => (/^20(1\d{9})$/.test(waId) ? `0${waId.slice(2)}` : waId);
 
 interface WaMessage {
-    id: string; from: string; timestamp: string; type: string;
+    id: string; timestamp: string; type: string;
+    /** Left out for a customer with a username whose number Meta does not tell; from_user_id is always there. */
+    from?: string; from_user_id?: string;
     text?: { body: string };
     button?: { text: string; payload?: string };
     interactive?: { type: string; button_reply?: { title: string; id: string }; list_reply?: { title: string; id: string } };
@@ -121,6 +123,27 @@ export async function POST(request: Request) {
 
 class DbDown extends Error {}
 
+/**
+ * The number behind messages that came without one, when we know it: the
+ * message they answer went to a number of ours, or this customer wrote before
+ * with it. Without either the customer goes by Meta's id (isUserId).
+ */
+async function numbersOf(businessId: string, messages: WaMessage[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (const m of messages) {
+        const answered = m.context?.id ?? m.reaction?.message_id;
+        const known = (column: string, value: string) => admin.from("whatsapp_messages").select("customer_phone")
+            .eq("business_id", businessId).eq(column, value).like("customer_phone", "0%").order("sent_at", { ascending: false }).limit(1).maybeSingle();
+        for (const [column, value] of [["wa_message_id", answered], ["payload->>from_user_id", m.from_user_id]] as const) {
+            if (!value || out.has(m.id)) continue;
+            const { data, error } = await known(column, value);
+            if (error) throw new DbDown(error.message);
+            if (data?.customer_phone) out.set(m.id, data.customer_phone);
+        }
+    }
+    return out;
+}
+
 async function handle(payload: { entry?: { changes?: { field: string; value: Record<string, unknown> }[] }[] }) {
     const business = async (phoneNumberId: string) => {
         const hit = numberCache.get(phoneNumberId);
@@ -137,7 +160,7 @@ async function handle(payload: { entry?: { changes?: { field: string; value: Rec
             if (change.field !== "messages") continue;
             const v = change.value as {
                 metadata?: { phone_number_id?: string };
-                contacts?: { wa_id: string; profile?: { name?: string } }[];
+                contacts?: { wa_id?: string; user_id?: string; profile?: { name?: string; username?: string } }[];
                 messages?: WaMessage[];
                 statuses?: { id: string; status: string; timestamp: string; recipient_id: string; errors?: unknown[] }[];
             };
@@ -146,19 +169,24 @@ async function handle(payload: { entry?: { changes?: { field: string; value: Rec
             const businessId = await business(phoneNumberId);
             if (!businessId) { await trace("info", "Webhook for a number not connected", { phone_number_id: phoneNumberId }); continue; }
 
-            const names = new Map((v.contacts || []).map(c => [c.wa_id, c.profile?.name || null]));
+            const names = new Map((v.contacts || []).flatMap(c => {
+                const name = c.profile?.name || (c.profile?.username ? `@${c.profile.username}` : null);
+                return [c.wa_id, c.user_id].filter((k): k is string => !!k).map(k => [k, name] as const);
+            }));
+            const hidden = await numbersOf(businessId, (v.messages || []).filter(m => !m.from));
             // An album's photos arrive one by one as images; the album itself comes
             // as an empty «unsupported» message, a blank bubble: not kept.
             const rows = (v.messages || []).filter(m => !(m.type === "unsupported" && m.unsupported?.type === "album")).map(m => {
                 const { body, media } = bodyOf(m);
+                const who = m.from || m.from_user_id || "";
                 return {
                     business_id: businessId,
                     phone_number_id: phoneNumberId,
                     wa_message_id: m.id,
                     direction: "in",
-                    customer_phone: localPhone(m.from),
-                    customer_wa_id: m.from,
-                    contact_name: names.get(m.from) ?? null,
+                    customer_phone: m.from ? localPhone(m.from) : hidden.get(m.id) || who || "—",
+                    customer_wa_id: who || null,
+                    contact_name: names.get(who) ?? null,
                     type: m.type,
                     body,
                     media_id: media?.id ?? null,

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { admin, businessOf, memberOf } from "@/lib/whatsapp/server";
-import { isAdsManager } from "@/lib/ads/meta-api";
+import { admin, businessOf } from "@/lib/whatsapp/server";
 import type { OutPost, Status } from "@/lib/finder/board";
+import { allowed, no } from "@/lib/finder/gate";
 import { writeKit } from "@/lib/finder/kit";
 import { boardOf, COLS, factsOf, lastRun, runOf, shown } from "@/lib/finder/page-data";
 import { moneyOf } from "@/lib/finder/rate";
@@ -17,14 +17,6 @@ import { cleanMembers, finderSettingsOf } from "@/lib/finder/settings";
  * POST { business_id, action, … }
  */
 export const maxDuration = 60;
-
-const no = (error: string, status = 400) => NextResponse.json({ error }, { status });
-async function allowed(businessId: string | null | undefined): Promise<{ email: string } | NextResponse> {
-    if (!businessId) return no("بيانات ناقصة.");
-    const who = await memberOf(businessId);
-    if ("error" in who) return no(who.error, who.status);
-    return await isAdsManager(businessId, who.email) ? who : no("الأونر أو الأدمن بس.", 403);
-}
 
 export async function GET(request: Request) {
     const q = new URL(request.url).searchParams, b = q.get("business_id"), view = q.get("view"), id = q.get("id");
