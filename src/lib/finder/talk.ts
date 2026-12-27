@@ -18,7 +18,7 @@ export interface Found {
     /** Kept on the server: what «نجرّبه» needs to save a supplier's post as a product. */ hold?: { seen: Seen; offers: Offer[]; like: Like | null; text: string; photos: string[]; prints: string[]; cover: boolean };
 }
 export interface Step { say: string; done: boolean; /** How many it brought; null when it is not a search. */ n: number | null; error?: string }
-export interface Turn { ask: string; at: string; /** The picture the owner attached. */ picture?: string; /** It was looked at: the short name of the thing in it. */ saw?: string | null; /** Times all the free models were busy. */ waits?: number; /** Which model answered. */ model?: string; steps: Step[]; text: string | null; items: (Found & { why: string })[]; next: string[]; /** Kept on the server's side of the answer: see Bench.list. */ list?: string[]; met?: string[]; /** What was found and not named in the answer, the best rated first. */ more?: (Found & { why: string })[]; /** Answered; videos of these are still being looked for. */ film?: string[]; state: "working" | "done" | "stopped" | "failed" }
+export interface Turn { ask: string; at: string; /** The picture the owner attached. */ picture?: string; /** It was looked at: the short name of the thing in it. */ saw?: string | null; /** Times all the free models were busy. */ waits?: number; /** Which model answered. */ model?: string; steps: Step[]; text: string | null; items: (Found & { why: string })[]; next: string[]; /** Kept on the server's side of the answer: see Bench.list. */ list?: string[]; met?: string[]; /** What was found and not named in the answer, the best rated first. */ more?: (Found & { why: string })[]; /** Answered; videos of these are still being looked for. */ film?: string[]; /** The product being launched that this speaks of (api/launch). */ launch?: string; state: "working" | "done" | "stopped" | "failed" }
 export interface Chat { id: string; title: string; at: string; working: boolean; turns: Turn[] }
 export interface ChatLine { id: string; title: string; at: string; pinned?: boolean }
 
@@ -38,7 +38,16 @@ export function lookYourself(f: Pick<Found, "name" | "en"> & { picture?: string 
 /** A weak model slips into English in the middle of its Arabic: how many such words, leaving out links, codes and names. */
 export const foreign = (v: unknown) => (String(v ?? "").replace(/https?:\S+|[\w-]+\.(?:com|shop|store|net|org|eg)\S*/gi, " ").match(/(?<![\p{L}\d@#/_-])[a-z]{3,}(?![\p{L}\d])/gu) || []).length;
 /** Too much of it to be shown, unless English was asked for. */
-export const mixed = (v: unknown, q: string) => foreign(v) >= 2 && !/[اإ]ن[جكق]لي[زش]|english/i.test(q);
+export const mixed = (v: unknown, q: string) => /[A-Za-z][ء-ي]/.test(String(v ?? "")) || foreign(v) >= 2 && !/[اإ]ن[جكق]لي[زش]|english/i.test(q);
 
 /** Titles and texts are cut to a length, and a cut can halve an emoji: the database refuses everything saved with it. */
 export const sound = <T>(v: T): T => JSON.parse(JSON.stringify(v), (_, s) => typeof s === "string" ? s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]|\u0000/g, "") : s);
+/** Book Arabic, which nobody here speaks: «وجدت», «لا تكفي», «هذا»… */
+export const bookish = (v: unknown) => (String(v ?? "").match(/(?<![ء-ي])و?(?:وجدت|وجدنا|لقيتك|يوجد|توجد|لدي|لديك|لدينا|سوف|الذي|التي|الذين|هذا|هذه|ليس|ليست|يمكنك|يمكن|لكنه|لكنها|حيث|بينما|أمامك|لذلك|بالتالي|قد [يت][ء-ي]{2,}|لا [تي][ء-ي]{2,})(?![ء-ي])/g) || []).length;
+/** What was found, in words nobody has to check: for when no model wrote it properly. */
+export function plainly(items: Pick<Found, "kind" | "name" | "from" | "cost" | "rating">[]): string {
+    const of = items.filter(i => i.kind === "post" || i.kind === "rated"), best = of.filter(i => i.rating != null).sort((a, b) => b.rating! - a.rating!)[0], cheap = of.filter(i => i.cost).sort((a, b) => a.cost! - b.cost!)[0];
+    if (!best) return "ده اللي لقيته:";
+    const say = (i: typeof best) => `**${i.name}**${i.from ? ` من ${i.from}` : ""}${i.cost ? ` بـ ${i.cost} ج` : ""}`;
+    return `${of.length === 1 ? "لقيت منتج واحد" : of.length === 2 ? "لقيت منتجين" : `لقيت ${of.length} ${of.length <= 10 ? "منتجات" : "منتج"}`}. ${of.length === 1 ? `${say(best)}، تقييمه ${best.rating}.` : `أعلى تقييم ${say(best)}، ${best.rating} من 100.${cheap && cheap !== best ? ` والأرخص ${say(cheap)}.` : ""}`}`;
+}

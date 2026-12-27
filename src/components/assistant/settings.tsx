@@ -1,15 +1,16 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { Loader2, Plus, Trash2, X } from "lucide-react";
+import { ChevronDown, Loader2, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
-import { counted } from "@/components/ads/ads-parts";
+import { Choice, counted } from "@/components/ads/ads-parts";
 import { ago } from "@/components/new-products/parts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { askSettingsOf, facebookPage, SOURCES, type AskSettings, type Places } from "@/lib/finder/ask-settings";
+import { LOOKS, type Look } from "@/lib/launch/types";
 import { ModelPick } from "./composer";
 import type { AssistantState } from "./use-assistant";
 
@@ -36,7 +37,7 @@ export function Settings({ a, first }: { a: AssistantState; first: AskSettings }
     const [s, setS] = useState(first), [saving, setSaving] = useState(false), [places, setPlaces] = useState<Places | null>(null), { places: read } = a;
     useEffect(() => { let on = true; void read().then(p => { if (on) setPlaces(p); }); return () => { on = false; }; /* once, when it opens */ // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-    const set = (more: Partial<AskSettings>) => setS(x => ({ ...x, ...more })), changed = JSON.stringify(s) !== JSON.stringify(a.settings);
+    const set = (more: Partial<AskSettings>) => setS(x => ({ ...x, ...more })), launch = (more: Partial<AskSettings["launch"]>) => setS(x => ({ ...x, launch: { ...x.launch, ...more } })), changed = JSON.stringify(s) !== JSON.stringify(a.settings);
     const save = async () => { const clean = askSettingsOf(s); setS(clean); setSaving(true); if (await a.save(clean)) toast.success("اتحفظ، وبيمشي عليه من السؤال الجاي."); setSaving(false); };
     const channel = async (body: Parameters<typeof a.channel>[0]) => { if (!await a.channel(body)) return false; const p = await read(); if (p) setPlaces(p); return true; };
     const shop = async (site: string, remove = false) => { const p = await a.shop(site, remove); if (p) setPlaces(p); return !!p; };
@@ -82,6 +83,21 @@ export function Settings({ a, first }: { a: AssistantState; first: AskSettings }
                     {s.avoid.length > 0 && <ul className="flex flex-wrap gap-2">{s.avoid.map(w => <li key={w} className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-muted pe-1 ps-3 text-sm">{w}<button type="button" aria-label={`شيل «${w}»`} onClick={() => set({ avoid: s.avoid.filter(x => x !== w) })} className="flex h-7 w-7 items-center justify-center rounded-md outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring"><X className="h-3.5 w-3.5" /></button></li>)}</ul>}
                     <Add label="كلمة" placeholder="مثلاً: ملابس" add={v => { if (!s.avoid.includes(v)) set({ avoid: [...s.avoid, v] }); return true; }} />
                 </div>
+            </Part>
+            <Part title="إطلاق المنتجات" note="اللي بيبدأ بيه كل منتج جديد. بتغيّره في أي منتج لوحده.">
+                <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
+                    <label className="space-y-1.5"><span className="block text-sm">ميزانية الاختبار في اليوم (ج)</span><Input inputMode="numeric" className="h-10 w-36" value={s.launch.daily || ""} onChange={e => launch({ daily: number(e.target.value) || 0 })} /></label>
+                    <div className="space-y-1.5"><span className="block text-sm">السن</span><span className="flex items-center gap-2"><Input aria-label="من سن" inputMode="numeric" className="h-10 w-16" value={s.launch.ages[0] || ""} onChange={e => launch({ ages: [number(e.target.value) || 0, s.launch.ages[1]] })} />لـ<Input aria-label="لحد سن" inputMode="numeric" className="h-10 w-16" value={s.launch.ages[1] || ""} onChange={e => launch({ ages: [s.launch.ages[0], number(e.target.value) || 0] })} /></span></div>
+                    <div className="space-y-1.5"><span className="block text-sm">الجمهور</span><Choice label="الجمهور" value={s.launch.audience} onChange={audience => launch({ audience })} options={[{ value: "class", label: "متوسط وعالي" }, { value: "broad", label: "كل المدن" }]} /></div>
+                    <div className="space-y-1.5"><span className="block text-sm">يبدأ</span><Choice label="يبدأ إمتى" value={s.launch.start} onChange={start => launch({ start })} options={[{ value: "morning", label: "6 الصبح" }, { value: "now", label: "أول ما أشغّله" }]} /></div>
+                    <div className="space-y-1.5"><span className="block text-sm">بنكلّم مين</span><Choice label="بنكلّم مين" value={s.launch.voice} onChange={voice => launch({ voice })} options={[{ value: "she", label: "بنت أو ست" }, { value: "he", label: "الكل" }]} /></div>
+                    <div className="space-y-1.5"><span className="block text-sm">ألوان الصفحة</span><Choice label="ألوان الصفحة" value={s.launch.look || "auto"} onChange={v => launch({ look: v === "auto" ? "" : v })} options={[{ value: "auto", label: "حسب المنتج" }, ...(Object.keys(LOOKS) as Look[]).map(k => ({ value: k, label: LOOKS[k] }))]} /></div>
+                </div>
+                <label className="block space-y-1.5"><span className="block text-sm">أسلوب الكتابة في الصفحات والإعلانات</span><Textarea value={s.launch.tone} maxLength={1200} onChange={e => launch({ tone: e.target.value })} className="field-sizing-content min-h-20 leading-7" placeholder="مثلاً: جمل قصيرة، من غير إيموجي كتير، وابدأ دايمًا بموقف من البيت." /></label>
+                <details className="group"><summary className="flex min-h-10 w-fit cursor-pointer list-none items-center gap-1.5 rounded-lg text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">أرقام ميتا والموقع<ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" /></summary>
+                    <p className="pt-2 text-sm leading-6 text-muted-foreground">سيبها فاضية وهياخدها من إعلاناتك الشغالة.</p>
+                    <div className="grid gap-4 pt-3 sm:grid-cols-2">{([["site", "عنوان الموقع", "https://www.example.com"], ["page", "رقم صفحة الفيسبوك", ""], ["instagram", "رقم حساب إنستجرام", ""], ["pixel", "رقم البيكسل", ""]] as const).map(([k, name, hint]) => <label key={k} className="space-y-1.5"><span className="block text-sm">{name}</span><Input dir="ltr" className="h-10" placeholder={hint} value={s.launch[k]} onChange={e => launch({ [k]: e.target.value })} /></label>)}</div>
+                </details>
             </Part>
             <Part title="أسئلة جاهزة" note="بتظهر في أول محادثة جديدة.">
                 {s.prompts.length > 0 && <ul className={LIST}>{s.prompts.map((p, k) => <li key={k} className="flex items-center gap-2 py-1.5 pe-2 ps-2"><Input aria-label={`سؤال ${k + 1}`} maxLength={200} value={p} onChange={e => set({ prompts: s.prompts.map((x, i) => i === k ? e.target.value : x) })} className="h-10 border-0 bg-transparent shadow-none" /><Off say="شيل السؤال" onClick={() => set({ prompts: s.prompts.filter((_, i) => i !== k) })} /></li>)}</ul>}

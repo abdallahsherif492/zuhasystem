@@ -1,10 +1,17 @@
-import { FREE_MODELS, isFree } from "@/lib/ai/models";
+import { FREE_MODELS, isFree, TALKERS } from "@/lib/ai/models";
+import type { Audience, Look, Voice } from "@/lib/launch/types";
 import { sound } from "./talk";
 
 /** «مساعد البحث» as each business set it: who they are, how it should work, where it may look (table assistant_settings, the server only). */
 
 export type Source = "suppliers" | "stores" | "market" | "videos" | "pictures" | "ads";
 export interface Page { name: string; url: string }
+/** How a product is launched («إطلاق»): the voice, the colours, and what its test campaign starts with. */
+export interface LaunchSettings {
+    /** Notes on the voice, on top of the shop's own. */ tone: string; voice: Voice; /** Empty: by the kind of product. */ look: Look | "";
+    daily: number; ages: [number, number]; audience: Audience; start: "now" | "morning";
+    /** Empty: as in the shop's running ads. */ site: string; page: string; instagram: string; pixel: string;
+}
 export interface AskSettings {
     /** What the shop sells and to whom. */ about: string;
     /** The owner's own instructions, followed in every answer. */ instructions: string;
@@ -14,6 +21,7 @@ export interface AskSettings {
     /** Never offered: words in a product's name. */ avoid: string[];
     /** The highest supplier price, and the lowest rating shown. */ max_cost: number | null; min_rating: number | null;
     /** The free model asked first, and how long it thinks. */ model: string; effort: "low" | "medium" | "high";
+    launch: LaunchSettings;
 }
 
 export const SOURCES: { key: Source; name: string; note: string }[] = [
@@ -34,6 +42,15 @@ export const PROMPTS = [
 const text = (v: unknown, most: number) => sound(String(v ?? "").replace(/\r/g, "").trim().slice(0, most));
 const texts = (v: unknown, many: number, most: number) => [...new Set((Array.isArray(v) ? v : []).map(x => text(x, most)).filter(Boolean))].slice(0, many);
 const within = (v: unknown, min: number, max: number) => v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) || Number(v) <= 0 ? null : Math.max(min, Math.min(max, Math.round(Number(v))));
+const digits = (v: unknown) => String(v ?? "").replace(/[٠-٩]/g, d => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/\D/g, "").slice(0, 25);
+function launchOf(v: unknown): LaunchSettings {
+    const s = (v && typeof v === "object" ? v : {}) as Partial<Record<keyof LaunchSettings, unknown>>, a = Array.isArray(s.ages) ? s.ages : [], from = within(a[0], 18, 60) ?? 22, to = within(a[1], 20, 65) ?? 55;
+    let site = ""; try { const u = new URL(/^https?:/.test(String(s.site || "")) ? String(s.site) : `https://${String(s.site || "")}`); if (/^[\w-]+(?:\.[\w-]+)+$/.test(u.hostname)) site = `https://${u.hostname}`; } catch { /* none */ }
+    return {
+        tone: text(s.tone, 1200), voice: s.voice === "he" ? "he" : "she", look: (["cream", "sage", "blush", "night"] as const).find(k => k === s.look) || "", daily: within(s.daily, 60, 5000) ?? 150, ages: [Math.min(from, to - 2), to], audience: s.audience === "broad" ? "broad" : "class", start: s.start === "now" ? "now" : "morning",
+        site, page: digits(s.page), instagram: digits(s.instagram), pixel: digits(s.pixel),
+    };
+}
 /** Whatever was saved or sent, made whole. */
 export function askSettingsOf(saved: unknown): AskSettings {
     const s = (saved && typeof saved === "object" ? saved : {}) as Partial<Record<keyof AskSettings, unknown>>, on = (s.sources || {}) as Partial<Record<Source, unknown>>;
@@ -42,7 +59,8 @@ export function askSettingsOf(saved: unknown): AskSettings {
         sources: Object.fromEntries(SOURCES.map(x => [x.key, on[x.key] !== false])) as Record<Source, boolean>,
         pages: (Array.isArray(s.pages) ? s.pages : []).flatMap((p): Page[] => { const url = facebookPage((p as Page)?.url); return url ? [{ url, name: text((p as Page).name, 60) || url.split("/").pop() || "صفحة" }] : []; }).filter((p, i, all) => all.findIndex(q => q.url === p.url) === i).slice(0, 20),
         avoid: texts(s.avoid, 40, 40), max_cost: within(s.max_cost, 1, 100_000), min_rating: within(s.min_rating, 1, 95),
-        model: FREE_MODELS.some(m => m.id === s.model) && isFree(String(s.model)) ? String(s.model) : FREE_MODELS[0].id, effort: s.effort === "low" || s.effort === "medium" ? s.effort : "high",
+        model: TALKERS.some(m => m.id === s.model) && isFree(String(s.model)) ? String(s.model) : FREE_MODELS[0].id, effort: s.effort === "low" || s.effort === "medium" ? s.effort : "high",
+        launch: launchOf(s.launch),
     };
 }
 /** A page's link in one shape, or null when it is not a page's. */

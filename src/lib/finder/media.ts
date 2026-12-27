@@ -39,25 +39,54 @@ const videoPage = (q: string) => read(`https://www.bing.com/videos/search?q=${en
 
 /** The two sites in turn, so that neither hides the other. */
 const mixed = (l: Video[], most: number) => { const of = (s: Video["site"]) => l.filter(v => v.site === s), a = of("tiktok"), b = of("instagram"), out: Video[] = []; for (let i = 0; out.length < most && (a[i] || b[i]); i++) out.push(...[a[i], b[i]].filter(Boolean)); return out.slice(0, most); };
+
+/** Words that fit a hundred things: a title that says nothing else of what was asked is about something else. */
+const LOOSE = wordsOf("organizer holder box stand rack shelf storage set tool kit kitchen home bathroom car mini electric automatic manual foldable folding adjustable rotating plastic metal steel stainless wooden bamboo glass silicone acrylic waterproof rechargeable wireless layer round corner wall desk table smart magic cute transparent reusable multifunctional " +
+    "منظم حامل علبه استاند رف تخزين مطبخ حمام عربيه كهربائي يدوي قابل للطي معدن خشب بامبو زجاج سيليكون اكريليك ادوار ركنه حائط مكتب ذكي شفاف مقسم قابله متحرك");
+/** What holds, hangs or keeps things goes by many names: any of them will do for another. */
+const KEEPS = wordsOf("organizer holder box stand rack shelf storage tray drawer container basket caddy bin منظم حامل علبه استاند رف تخزين صينيه درج سله مقسم مقسمه");
+/** The word that says what it is: the last of an English name («greek yogurt strainer»), the first of an Arabic one («مصفاة زبادي»). */
+function headOf(asked: string): string | null {
+    const l = plain(asked.split(/\s(?:with|for|to|that)\s|[,(|–-]/i)[0]).split(" ").map(w => [...wordsOf(w)][0]).filter(Boolean);
+    return (/[a-z]{3}/i.test(asked) ? l.at(-1) : l[0]) || null;
+}
 /**
- * Of a thing, from TikTok and Instagram: those whose title says it first, long lessons last. The open search knows little of
- * Instagram; `deep` asks Instagram itself when it brought few (for videos somebody asked for). Null: nothing answered.
+ * How surely a title speaks of the thing asked for (0 to 1). The open search answers with whatever shares one word: «divided box»
+ * brings lunch boxes, films and stock prices. The title has to say what the thing is («strainer», not only «yogurt»), and one
+ * of the words that name this one; those count twice the words that fit anything.
+ */
+export function sureOf(asked: string): (title: string) => number {
+    const w = [...wordsOf(asked)], head = headOf(asked), own = w.filter(x => !LOOSE.has(x)), weigh = (l: string[]) => l.reduce((s, x) => s + (LOOSE.has(x) ? 1 : 2), 0), all = weigh(w);
+    return title => {
+        const t = wordsOf(title), p = ` ${plain(title)} `, has = (x: string) => t.has(x) || x.length > 3 && !x.startsWith("#") && p.includes(x), hit = w.filter(has);
+        if (!w.length || head && !has(head) && !(KEEPS.has(head) && [...t].some(x => KEEPS.has(x)))) return 0;
+        return (own.length ? hit.some(x => !LOOSE.has(x)) : hit.length === w.length) ? Math.min(1, (weigh(hit) + (head && !hit.includes(head) ? 1 : 0)) / all) : 0;
+    };
+}
+export const SURE = 0.6;
+
+/**
+ * Of a thing, from TikTok and Instagram: only those whose title says it, long lessons last. Few or none is an answer too: what
+ * is about something else is never shown in its place. The open search knows little of Instagram; `deep` asks Instagram itself
+ * when it brought few (for videos somebody asked for). Null: nothing answered.
  */
 export async function videosOf(name: string, en?: string | null, o: { most?: number; deep?: string } = {}): Promise<Video[] | null> {
-    const most = o.most ?? 16, asks = [en && `${en} tiktok`, `${name} تيك توك`, `${en || name} instagram`, `${en || name} on Instagram`, o.deep && en && `${en} tiktok shop`].filter((q): q is string => !!q), got = await Promise.all(asks.map(videoPage));
-    const all = new Map(got.flatMap(g => g.list).map(v => [v.url, v])), nearAr = nearTo(name), nearEn = nearTo(en || name), near = (v: Video) => Math.max(nearAr(v.title), nearEn(v.title));
-    const few = [...all.values()].filter(v => v.site === "instagram" && near(v) >= 0.34).length < 6, reels = o.deep && few ? await reelsOf(en || name, o.deep) : [], asked = new Set(reels.map(v => v.url.split("/")[4]));
+    const most = o.most ?? 16, thing = en || name, brief = en && en.trim().split(/\s+/).length > 3 ? en.trim().split(/\s+/).slice(-3).join(" ") : null;
+    const asks = [`"${thing}" tiktok`, `${thing} tiktok`, brief && `"${brief}" tiktok`, en && `${name} تيك توك`, `${thing} instagram`, `"${thing}" on Instagram`].filter((q): q is string => !!q), got = await Promise.all(asks.map(videoPage));
+    const all = new Map(got.flatMap(g => g.list).map(v => [v.url, v])), byAr = sureOf(name), byEn = en ? sureOf(en) : byAr, near = (v: Video) => Math.max(byAr(v.title), byEn(v.title));
+    const good = [...all.values()].filter(v => near(v) >= SURE), few = good.filter(v => v.site === "instagram").length < 6;
+    const reels = o.deep && few ? await reelsOf(thing, o.deep) : [], asked = new Set(reels.map(v => v.url.split("/")[4]));
     if (!all.size && !reels.length) return got.every(g => !g.ok) ? null : [];
-    for (const v of all.values()) if (v.site === "instagram" && asked.has(v.url.split("/")[4])) all.delete(v.url);
-    const score = (v: Video) => Math.min(near(v), 0.75) * 2 + ((v.secs || 60) <= 90 ? 0.4 : (v.secs || 0) > 360 ? -1 : 0) + Math.min(1, Math.log10((v.views || 0) + 1) / 7) * 1.5;
-    const good = [...all.values()].sort((a, b) => score(b) - score(a)), sure = good.filter(v => near(v) >= 0.34);
-    return mixed([...(sure.length >= 4 ? sure : good), ...reels], most);
+    const score = (v: Video) => near(v) * 2 + ((v.secs || 60) <= 90 ? 0.4 : (v.secs || 0) > 360 ? -1 : 0) + Math.min(1, Math.log10((v.views || 0) + 1) / 7) * 1.5;
+    const best = good.filter(v => !(v.site === "instagram" && asked.has(v.url.split("/")[4]))).sort((a, b) => score(b) - score(a));
+    return mixed([...best, ...reels], most);
 }
-/** What people watch about a subject, the most watched first. */
+/** What people watch about a subject, the most watched first: its title has to speak of the subject. */
 export async function trendingVideos(q: string, most = 14): Promise<Video[] | null> {
-    const got = await Promise.all([`${q} tiktok`, `${q} tiktok made me buy it ${new Date().getFullYear()}`, `${q} instagram reel`].map(videoPage));
+    const got = await Promise.all([`"${q}" tiktok`, `${q} tiktok`, `${q} tiktok made me buy it ${new Date().getFullYear()}`, `${q} instagram reel`].map(videoPage));
     if (got.every(g => !g.ok)) return null;
-    return [...new Map(got.flatMap(g => g.list).map(v => [v.url, v])).values()].filter(v => v.title && (v.secs || 0) < 600).sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, most);
+    const words = [...wordsOf(q.replace(/\b(?:gadgets?|ideas?|products?|hacks?|finds?|trend(?:ing|s)?|must haves?|viral|best|tiktok|instagram|videos?|items?|useful|cool)\b/gi, " "))], on = (v: Video) => { const t = wordsOf(v.title), p = plain(v.title); return !words.length || words.filter(w => t.has(w) || w.length > 3 && !w.startsWith("#") && p.includes(w)).length >= Math.max(1, Math.ceil(words.length / 2)); };
+    return [...new Map(got.flatMap(g => g.list).map(v => [v.url, v])).values()].filter(v => v.title && (v.secs || 0) < 600 && on(v)).sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, most);
 }
 
 // --------------------------------------------------------------------------- pictures, and who sells it for how much

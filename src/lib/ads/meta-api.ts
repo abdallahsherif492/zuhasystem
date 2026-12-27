@@ -29,7 +29,8 @@ export async function graphGet(path: string, token: string, params: Record<strin
     let url: string | null = `${GRAPH}/${path}?${qs}`;
     const out: Json[] = [];
     while (url) {
-        const res: Response = await fetch(url, { signal: AbortSignal.timeout(25000) });
+        const res: Response | null = await fetch(url, { signal: AbortSignal.timeout(25000) }).catch(() => null);
+        if (!res) return { ok: false, data: out, error: "ميتا مردتش." };
         const body = await res.json().catch(() => ({})) as { data?: Json[]; paging?: { next?: string }; error?: { message?: string; code?: number } } & Json;
         if (!res.ok || body.error) return { ok: false, data: out, error: explain(body.error) };
         if (Array.isArray(body.data)) out.push(...body.data); else out.push(body);
@@ -39,11 +40,11 @@ export async function graphGet(path: string, token: string, params: Record<strin
 }
 
 /** A POST on the Graph API (changing a budget or a status). */
-export async function graphPost(path: string, token: string, params: Record<string, string>): Promise<{ ok: boolean; body: Json; error?: string; code?: number }> {
+export async function graphPost(path: string, token: string, params: Record<string, string>): Promise<{ ok: boolean; body: Json; error?: string; code?: number; sub?: number }> {
     const res = await fetch(`${GRAPH}/${path}`, { method: "POST", body: new URLSearchParams({ ...params, access_token: token }), signal: AbortSignal.timeout(25000) }).catch(() => null);
     if (!res) return { ok: false, body: {}, error: "ميتا مردتش." };
     const body = await res.json().catch(() => ({})) as Json & { error?: { message?: string; code?: number; error_subcode?: number } };
-    if (!res.ok || body.error) return { ok: false, body, code: body.error?.code, error: writeError(body.error) };
+    if (!res.ok || body.error) return { ok: false, body, code: body.error?.code, sub: body.error?.error_subcode, error: writeError(body.error) };
     return { ok: true, body };
 }
 

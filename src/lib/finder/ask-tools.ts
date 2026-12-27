@@ -1,10 +1,11 @@
 import dns from "dns/promises";
 import { isIP } from "net";
 import type { ToolDef } from "@/lib/ai/openrouter";
+import { decided, launchIn, obey, startLaunch, sumsOf } from "@/lib/launch/orders";
 import { admin } from "@/lib/whatsapp/server";
 import { adLink, adsReady, adsToday, collectAds, groupAds, startAds, type ChatAd } from "./adlib";
 import { lensTitles } from "./allowance";
-import { EYES, sideBySide, type Spend } from "./ask";
+import { EYES, JUDGE, sideBySide, type Spend } from "./ask";
 import type { AskSettings } from "./ask-settings";
 import { SEEN_PROMPT, SEEN_SCHEMA } from "./look";
 import { onJumia, picturesOf, trendingVideos, videosOf } from "./media";
@@ -15,7 +16,7 @@ import { egp, rate, WON, type Like, type Offer, type Own, type Section } from ".
 import { Closed, hostOf, landingKey, pageOf, priceAt, readStore, searchWoo, type Item, type Shop } from "./stores";
 import type { Found, Kind, Photo } from "./talk";
 import { parsePage, toPosts, type Channel, type Post } from "./telegram";
-import { alike, plain, rarity, wordsOf } from "./words";
+import { alike, plain, rarity, wordsOf, namesOf } from "./words";
 import { detailOf, knowledge, outBy, type Know } from "./work";
 
 /**
@@ -28,7 +29,8 @@ import { detailOf, knowledge, outBy, type Know } from "./work";
  */
 
 export interface AdsWait { run: string; call: string; words: string[]; page?: boolean; at: number; most: number }
-export interface Bench { business: string; spend: Spend; found: Record<string, Found>; until: number; ads: AdsWait | null; /** As this business set it. */ set: AskSettings; /** A competitor's list, read whole: it is shown even where the model names two of it. */ list: string[]; /** All that was found for this question. */ met: string[] }
+export interface Bench { business: string; spend: Spend; found: Record<string, Found>; until: number; ads: AdsWait | null; /** As this business set it. */ set: AskSettings; /** A competitor's list, read whole: it is shown even where the model names two of it. */ list: string[]; /** All that was found for this question. */ met: string[];
+    /** The owner's own words now, and their chat: what the launch tools need. */ asked?: string; /** All they wrote in this chat. */ told?: string; chat?: string; /** The launch that was spoken of. */ launch?: string }
 
 const s = (description: string) => ({ type: "string", description }), n = (description: string) => ({ type: "number", description });
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDef => ({ type: "function", function: { name, description, parameters: { type: "object", additionalProperties: false, properties, required } } });
@@ -36,15 +38,15 @@ const words = { type: "array", items: { type: "string" }, minItems: 1, maxItems:
 
 export const toolsFor = ({ sources: on, pages }: AskSettings): ToolDef[] => [
     ...(on.suppliers ? [tool("new_from_suppliers", "What the suppliers posted lately, read from their Telegram channels this minute and rated, WITHOUT what is already on the owner's page. The first tool for «what is new», «what did X post today», «everything X has», «find me products» with no kind named. Called again it brings the next ones.", {
-        supplier: s("One supplier's name, as in the list. Leave out for all of them."), hours: n("How far back, in hours: today 24 (default), this week 168, at most 336"), max_cost: n("Highest supplier price, EGP"), niche: { type: "string", enum: Object.keys(NICHES) },
+        supplier: s("One supplier's name, as in the list. Leave out for all of them."), hours: n("How far back, in hours: today 24 (default), this week 168, at most 336"), max_cost: n("Highest supplier price, EGP. ONLY when the owner gave a limit; never your own guess"), niche: { type: "string", enum: Object.keys(NICHES) },
         with_known: { type: "boolean", description: "Also what is already on the owner's page. Only when they ask for absolutely everything." },
     })] : []),
     tool("rated_products", "The products that are ALREADY on the owner's own page, collected and rated in the last weeks. They have seen these. Never for «what is new» or «find me»: only when they ask about their page, their lists, or a decision on one of them.", {
         words: { ...words, description: "Leave out to list all. Otherwise different names of ONE thing, Arabic, as a supplier writes it." }, niche: { type: "string", enum: Object.keys(NICHES), description: Object.entries(NICHES).map(([k, v]) => `${k}=${v}`).join(", ") },
-        max_cost: n("Highest supplier price, EGP"), min_rating: n("Lowest rating"), carries_ad: { type: "boolean", description: "Only products whose profit pays for their own ad" }, status: { type: "string", enum: ["waiting", "trying", "later", "refused"], description: "Default waiting: not decided yet" }, ramadan: { type: "boolean" }, supplier: s("Only this supplier's"),
+        max_cost: n("Highest supplier price, EGP. ONLY when the owner gave a limit; never your own guess"), min_rating: n("Lowest rating"), carries_ad: { type: "boolean", description: "Only products whose profit pays for their own ad" }, status: { type: "string", enum: ["waiting", "trying", "later", "refused"], description: "Default waiting: not decided yet" }, ramadan: { type: "boolean" }, supplier: s("Only this supplier's"),
     }),
     ...(on.suppliers ? [tool("search_suppliers", "Searches the full history of all the suppliers' Telegram channels for words, looks at the pictures and rates what it finds. Use it for a specific kind of product.", {
-        words: { ...words, description: "1 to 3 different names of the SAME thing, one or two Arabic words each, as an Egyptian supplier would write it, e.g. [\"جزامة\", \"منظم احذية\"]" }, max_cost: n("Highest supplier price, EGP"), days: n("How far back, default 60"), supplier: s("Only in this supplier's channel"),
+        words: { ...words, description: "1 to 3 names of the SAME thing, one or two Arabic words each. The FIRST is what the owner themselves called it, in their own words; the others are what an Egyptian supplier may call that very thing, e.g. [\"جزامة\", \"منظم احذية\"]. Never a different product, never a word you made up" }, max_cost: n("Highest supplier price, EGP. ONLY when the owner gave a limit; never your own guess"), days: n("How far back, default 60"), supplier: s("Only in this supplier's channel"),
     }, ["words"])] : []),
     tool("our_products", "What our own shop sells: name, code, price, and whether it sells well.", { words: { ...words, description: "Leave out to list all" }, sort: { type: "string", enum: ["best", "price"] }, include_stopped: { type: "boolean" } }),
     ...(on.stores ? [tool("competitor_store", "Reads a competitor's online store: its best sellers in order, its newest, its prices. The user's named competitors are in the system message; any other Egyptian store works too.", {
@@ -61,6 +63,15 @@ export const toolsFor = ({ sources: on, pages }: AskSettings): ToolDef[] => [
     })] : []),
     tool("open_page", "Opens one product page of any store: its name, price and picture.", { url: s("The full link") }, ["url"]),
     tool("decide", "Moves one of the rated products (kind rated) to the user's lists. ONLY when the user's own last message asks for it.", { id: s("The product's short name, e.g. S3"), to: { type: "string", enum: ["try", "later", "no"] } }, ["id", "to"]),
+    tool("launch_start", "Begins the launch of ONE product the owner decided to work on: its price, pictures and videos, sales page, store and test campaign, step by step in a panel. ONLY when the user's own last message decides it.", {
+        id: s("The product's short name, e.g. S3. Leave out for a thing they describe themselves."), name: s("Its plain Arabic name, when it has no short name"), en: s("The same in English, 2 to 5 words. Always give it."), cost: n("The supplier's price, only if they said it"), price: n("The selling price, only if they said it"),
+    }),
+    tool("launch_change", "Changes something of the product being launched in this chat. ONLY what the user's own last message says.", {
+        price: n("Selling price"), cost: n("Supplier's price"), name: s("Arabic name"), en: s("English name"), code: s("Its code, e.g. CS37"), more_facts: s("What they told you of the product (sizes, material, what comes with it), in their words"), daily: n("The test campaign's budget a day, EGP"), audience: { type: "string", enum: ["class", "broad"], description: "class = middle and upper class, broad = everybody" }, start: { type: "string", enum: ["now", "morning"] },
+    }),
+    tool("launch_step", "Does one step for the product being launched in this chat. ONLY when the user's own last message asks for it.", {
+        step: { type: "string", enum: ["look", "page", "ads", "store", "camp"], description: "look = find its videos and pictures; page = write or rewrite the sales page; ads = write or rewrite the ad texts; store = put it in the system and the store; camp = prepare the test campaign (it stays stopped)" }, wish: s("For page and ads: what they want changed or how, in their own words"),
+    }, ["step"]),
     tool("follow_store", "Adds a store to the user's named competitors, or takes it off. ONLY when the user's own last message asks for it.", { site: s("Its domain"), on: { type: "boolean" } }, ["site", "on"]),
 ];
 /** The way it ends. */
@@ -112,6 +123,26 @@ const lineOf = (f: Found) => [f.id, f.name, f.from, f.cost ? `supplier price ${f
     f.rating !== undefined ? `rating ${f.rating}` : null, f.keep !== undefined && f.keep !== null ? f.keep > 0 ? "its profit pays for an ad" : "its profit is too small to pay for an ad" : null, f.ours ? `we have: ${f.ours}` : null, f.rival ? `something like it at ${f.rival.site}${f.rival.price ? ` for ${f.rival.price}` : ""}` : null, f.at ? `posted ${since(f.at)}` : null, f.known ? "ALREADY ON THE OWNER'S PAGE" : null, ...told(f)].filter(Boolean).join(" | ");
 const said = (found: Found[], more = "") => found.length ? `${found.map(lineOf).join("\n")}${more ? `\n${more}` : ""}` : `Nothing found. ${more}`;
 
+/** The launch tools: the same orders the owner gives in plain words, and only when they gave them. */
+async function launching(x: Bench, name: string, a: Args, by: string): Promise<string> {
+    if (!decided(x.asked || "")) return "The owner did not ask for that. Do not do it; tell them what you would do and let them say so.";
+    const str = (v: unknown, most: number) => String(v || "").trim().slice(0, most) || undefined;
+    if (name === "launch_start") {
+        const f = x.found[String(a.id || "").trim().toUpperCase()], said = str(a.name, 90);
+        if (!f && !said) return "Say which product: its short name, or its name.";
+        const l = await startLaunch(x.business, by, { item: f || null, name: f ? undefined : said, en: str(a.en, 70), cost: numOf(a.cost), price: numOf(a.price), chatId: x.chat });
+        if ("error" in l) return `It did not start: ${l.error}`;
+        x.launch = l.id;
+        return `Started: ${l.name}, code ${l.code || "not set"}, supplier price ${l.cost ?? "unknown: ask them for it"}, selling price ${l.price ?? "not set"}. ${await sumsOf(x.business, l.price, l.cost)} Its pictures and videos are being looked for now. Tell them what stays of an order when it is a loss, and that the panel is open: look at the price, then choose the pictures and videos.`;
+    }
+    const at = x.chat ? await launchIn(x.business, x.chat) : null;
+    if (!at) return "Nothing is being launched in this chat. launch_start first.";
+    x.launch = at.id;
+    if (name === "launch_step") return obey(x.business, at.id, { what: (["look", "page", "ads", "store", "camp"] as const).find(s => s === a.step) || "look", wish: str(a.wish, 600) });
+    const more = str(a.more_facts, 1500), daily = numOf(a.daily), plan = { ...(daily ? { daily } : {}), ...(a.audience === "class" || a.audience === "broad" ? { audience: a.audience as "class" | "broad" } : {}), ...(a.start === "now" || a.start === "morning" ? { start: a.start as "now" | "morning" } : {}) };
+    return obey(x.business, at.id, { patch: { ...(numOf(a.price) ? { price: numOf(a.price) } : {}), ...(numOf(a.cost) ? { cost: numOf(a.cost) } : {}), name: str(a.name, 90), en: str(a.en, 70), code: str(a.code, 7), ...(more ? { facts: [at.data.facts, more].filter(Boolean).join("\n") } : {}), ...(Object.keys(plan).length ? { plan } : {}) } });
+}
+
 /** A store's address that is really on the internet: never this server, or something beside it. */
 export async function publicHost(site: string): Promise<string> {
     const host = hostOf(site.trim()).replace(/:\d+$/, "");
@@ -135,7 +166,7 @@ async function ratedProducts(x: Bench, a: Args): Promise<string> {
     const w = list(a.words), status = { waiting: ["new", "later"], trying: ["try", "made"], later: ["later"], refused: ["no"] }[String(a.status || "waiting")] || ["new"];
     let q = admin.from("finder_products").select(ROW).eq("business_id", x.business).in("status", status).gte("last_at", new Date(Date.now() - 45 * 86_400_000).toISOString()).order("rating", { ascending: false }).limit(w.length || a.supplier ? 400 : 60);
     if (a.niche && String(a.niche) in NICHES) q = q.eq("niche", String(a.niche));
-    const max = numOf(a.max_cost), min = numOf(a.min_rating);
+    const max = limitOf(x, a.max_cost), min = limitOf(x, a.min_rating);
     if (max) q = q.lte("cost", max);
     if (min) q = q.gte("rating", min);
     const { data, error } = await q;
@@ -152,7 +183,7 @@ async function ratedProducts(x: Bench, a: Args): Promise<string> {
     return said(rows.map(r => put(x, fromRow(r))), "The owner sees all of these on their page. For what they have not seen: new_from_suppliers, or search_suppliers.");
 }
 
-const LOOK = 30, UA = "Mozilla/5.0 (compatible; product-reader/1.0)";
+const LOOK = 20, UA = "Mozilla/5.0 (compatible; product-reader/1.0)";
 const channelPage = (path: string) => fetch(`https://t.me/s/${path}`, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(12_000) }).then(r => r.ok ? r.text() : "").catch(() => "");
 /** Several at once, in order. */
 async function many<A, B>(of: A[], at: number, work: (a: A) => Promise<B>): Promise<B[]> {
@@ -174,7 +205,7 @@ async function suppliers(x: Bench, named?: unknown): Promise<Channel[] | string>
 }
 
 type Looked = { p: Post; seen: Seen; picture: Buffer | null; prints: string[]; row: Row | null; /** Ours, as a run of the finder already settled. */ mine: Own | null };
-interface Judged { found: Found[]; priceless: number; out: number; dear: number; known: number; none: number }
+interface Judged { found: Found[]; priceless: number; out: number; /** Dearer than the limit, by name. */ dear: string[]; known: number; none: number }
 /** Looks at posts and rates them; one product from two suppliers is one card with both. What a run of the finder saw already is not looked at again. */
 async function judge(x: Bench, know: Know, line: Post[], o: { max: number | null; niche?: string; /** Those on the owner's page are only counted. */ fresh?: boolean; /** What the owner's rules leave out is shown as well, with the reason. */ all?: boolean }): Promise<Judged> {
     const [{ data: old }, { data: shown }, rivals] = await Promise.all([
@@ -185,7 +216,8 @@ async function judge(x: Bench, know: Know, line: Post[], o: { max: number | null
     const before = new Map((old || []).map(p => [p.key as string, p as { seen: Seen | null; prints: string[] | null; product_id: string | null; own_ref: string | null }]));
     const page = (shown || []) as unknown as (Row & { prints: string[] | null })[], rated = new Map(page.map(r => [r.id, r])), ours = new Map(know.own.map(w => [w.ref, w]));
     const onPage = (prints: string[]) => page.find(r => (r.prints || []).some(q => prints.some(p => apart(p, q) <= 5))) ?? null;
-    let priceless = 0, out = 0, dear = 0, known = 0, none = 0;
+    let priceless = 0, out = 0, known = 0, none = 0;
+    const dear: string[] = [];
     const looked = (await many(line, 12, async (p): Promise<Looked | null> => {
         const was = before.get(p.key), mine = was?.own_ref ? ours.get(was.own_ref) ?? null : null;
         let row: Row | null = was?.product_id ? rated.get(was.product_id) ?? null : null;
@@ -218,7 +250,7 @@ async function judge(x: Bench, know: Know, line: Post[], o: { max: number | null
         const like = (w: Own | null): Like | null => w ? { ref: w.ref, name: shortName(w), sku: w.skus[0] || null, image: w.image, price: w.price, best: w.sold?.best || 0, net: w.sold?.net ?? null } : null;
         const r = rate({ seen, offers, times: 1, coverOnly: p.coverOnly, like: like(same ?? kind) }, know), cost = r.money?.cost ?? null;
         if (!cost) priceless++;
-        if (o.max && cost && cost > o.max) { dear++; return null; }
+        if (o.max && cost && cost > o.max) { dear.push(`${seen.ar} (${offers[0].vendor}, ${cost})`); return null; }
         return put(x, {
             kind: "post", name: seen.ar, en: seen.en, at: p.at, picture: p.photos[0] || null, link: p.url, from: [...new Set(offers.map(q => q.vendor))].join("، "), cost, price: r.money?.price ?? null, keep: r.money?.keep ?? null, rating: gone?.sure ? Math.min(r.rating, 20) : r.rating, section: gone?.sure ? "rest" : r.section,
             rival: rivals(seen.ar, cost, r.money?.price ?? null),
@@ -253,8 +285,11 @@ function inTurn(posts: Post[], most: number): Post[] {
     return line;
 }
 
+const LIMIT = /اقل من|تحت|ميزيدش|مايزيدش|ميعديش|مايعديش|حد اقصي|بحد|لحد|لغايه|مش اكتر|بالكتير|اخره|اخري|في حدود|ميزاني|under|less than|below|max/;
+/** The owner's own limit: a number a model made up («at most 300») once hid the very thing they asked for. */
+const limitOf = (x: Bench, v: unknown): number | null => { const n = numOf(v), told = plain(x.told ?? x.asked ?? ""); return n && x.told !== undefined && !told.split(" ").includes(String(n)) && !LIMIT.test(told) ? null : n; };
 /** The question's own limit, else the one in the settings. */
-const costOf = (x: Bench, a: Args) => numOf(a.max_cost) ?? x.set.max_cost;
+const costOf = (x: Bench, a: Args) => limitOf(x, a.max_cost) ?? x.set.max_cost;
 /** How many of the newest are looked at in one go; asked again, it brings the next. */
 const AT_ONCE = 40;
 async function newFromSuppliers(x: Bench, a: Args): Promise<string> {
@@ -282,22 +317,29 @@ async function newFromSuppliers(x: Bench, a: Args): Promise<string> {
     const known = r.known + (a.with_known ? 0 : wait.length - left.length), dead = read.filter(q => !q.any).map(q => q.c.vendor), part = read.filter(q => q.any && !q.whole).map(q => q.c.vendor), days = hours >= 48 ? `${Math.round(hours / 24)} days` : `${hours} hours`;
     return said(r.found, [
         `Read just now from ${from.length === 1 ? from[0].vendor : `${from.length} channels`}: ${posts.length} posts in the last ${days} (${read.filter(q => q.posts.length).map(q => `${q.c.vendor} ${q.posts.length}`).join(", ") || "none"}).`,
-        known ? `${known} of them are on the owner's page already and were left out.` : "", had.size && pictured.length > wait.length ? `${pictured.length - wait.length} were shown before in this chat.` : "", r.none ? `${r.none} are not one clear product.` : "", r.dear ? `${r.dear} cost more than asked.` : "",
+        known ? `${known} of them are on the owner's page already and were left out.` : "", had.size && pictured.length > wait.length ? `${pictured.length - wait.length} were shown before in this chat.` : "", r.none ? `${r.none} are not one clear product.` : "", r.dear.length ? `${r.dear.length} cost more than the limit: ${r.dear.slice(0, 5).join("; ")}.` : "",
         r.priceless ? `${r.priceless} without a written price.` : "", left.length > line.length ? `${left.length - line.length} MORE were not looked at yet: call it again for the next ones, or tell the user there are more.` : "",
         dead.length ? `Could not be read now: ${dead.join(", ")}.` : "", part.length ? `Read only in part (too many posts): ${part.join(", ")}.` : "", r.found.length || hours > 72 ? "" : "Nothing new in that time: try further back (168 hours) before saying so.",
     ].filter(Boolean).join(" "));
 }
 
+// Words that say little by themselves: «حامل», «منظم»…
+const WIDE = new Set("مسند منظم حامل ستاند استاند طقم جهاز ماكينه مكنه اداه ادوات شنطه علبه بوكس غطا غطاء مفرش قاعده وحده لعبه صغير كبير خشب خشبي بلاستيك استانلس معدن زجاج كهربائي كهربايي يدوي ذكي متعدد قابل".split(" ").map(w => plain(w)));
 async function searchSuppliers(x: Bench, a: Args): Promise<string> {
     const w = list(a.words).slice(0, 3), from = await suppliers(x, a.supplier), start = Date.now() - Math.min(365, numOf(a.days) ?? 60) * 86_400_000;
     if (!w.length) return "Give words to search for.";
     if (typeof from === "string") return from;
-    const [know, pages] = await Promise.all([knowing(x.business), many(from.flatMap(c => w.map(q => ({ c, q }))), 10, async ({ c, q }) => toPosts(parsePage(await channelPage(`${c.username}?q=${encodeURIComponent(q)}`)), c).posts)]);
-    const all = new Map<string, Post>();
-    for (const p of pages.flat()) if (Date.parse(p.at) >= start) all.set(p.key, p);
-    const fit = fits(w), head = (p: Post) => fit(p.text.split("\n").slice(0, 2).join(" ")), once = newestOf([...all.values()]), line = inTurn(once.sort((m, q) => head(q) - head(m) || q.at.localeCompare(m.at)), LOOK);
+    const look = async (words: string[]) => (await many(from.flatMap(c => words.map(q => ({ c, q }))), 14, async ({ c, q }) => toPosts(parsePage(await channelPage(`${c.username}?q=${encodeURIComponent(q)}`)), c).posts)).flat().filter(p => Date.parse(p.at) >= start);
+    const [know, first] = await Promise.all([knowing(x.business), look(namesOf(w))]), fit = fits(w), all = new Map(first.map(p => [p.key, p]));
+    // Nobody wrote it by that name: those that share its telling word, «كنبة» of «مسند كنبة».
+    let near = "";
+    if (!all.size) {
+        const word = w.flatMap(q => q.trim().split(/\s+/)).map(t => t.replace(/^ال(?=.{3})/, "")).find(t => t.length > 2 && !WIDE.has(plain(t)));
+        if (word) { for (const p of await look([word, `ال${word}`])) if (fit(p.text) > 0) all.set(p.key, p); if (all.size) near = ` No supplier wrote the whole name; these only share the word «${word}»: take one only if it really is the thing asked for.`; }
+    }
+    const head = (p: Post) => fit(p.text.split("\n").slice(0, 2).join(" ")), once = newestOf([...all.values()]), line = inTurn(once.sort((m, q) => head(q) - head(m) || q.at.localeCompare(m.at)), LOOK);
     const r = await judge(x, know, line, { max: costOf(x, a) });
-    return said(r.found, `${once.length} posts matched in ${from.length} channels; the ${line.length} nearest were looked at.${r.out ? ` ${r.out} were left out (breakable, a copied brand…).` : ""}${r.dear ? ` ${r.dear} cost more than ${a.max_cost}.` : ""}${once.length > line.length ? " Another name for the thing, or a narrower one, would bring others." : ""}${r.priceless ? ` ${r.priceless} without a written price.` : ""}`);
+    return said(r.found, `${once.length} posts matched in ${from.length} channels; the ${line.length} nearest were looked at.${near}${r.out ? ` ${r.out} were left out (breakable, a copied brand…).` : ""}${r.dear.length ? ` ${r.dear.length} cost more than the limit of ${costOf(x, a)}: ${r.dear.slice(0, 5).join("; ")}. If one of them is what was asked for, say so with its price.` : ""}${once.length > line.length ? " Another name for the thing, or a narrower one, would bring others." : ""}${r.priceless ? ` ${r.priceless} without a written price.` : ""}`);
 }
 
 // --------------------------------------------------------------------------- ours
@@ -419,10 +461,27 @@ async function byCode(x: Bench, code: string): Promise<{ f: Found; own: Photo[] 
     const f = put(x, { kind: "ours", name: o ? shortName(o) : row.products.name.split("|")[0].trim(), en: o?.seen?.en || null, picture: pics[0] || null, link: id ? `/products/${id}` : null, from: "متجرك", price: o?.price ?? (Number(row?.sale_price) || null), facts: [c.toUpperCase()], ours: null });
     return { f, own: pics.map(url => ({ url, page: f.link || url, site: "عندك", title: f.name })) };
 }
+const DROP_SCHEMA = { type: "object", additionalProperties: false, required: ["wrong"], properties: { wrong: { type: "array", items: { type: "integer" } } } };
+/**
+ * The same words can still name another thing («my first jar of pickles» is a joke, not a pickle jar with a strainer). One question
+ * reads the titles of all these products together and drops what does not show the product. Nobody free to read: they stay.
+ */
+export async function sieve(spend: Spend, l: Found[]): Promise<void> {
+    const rows = l.flatMap(f => (f.videos || []).map(v => ({ f, v }))).slice(0, 80);
+    if (!rows.length) return;
+    let n = 0;
+    const text = l.filter(f => f.videos?.length).map(f => `PRODUCT: ${f.name}${f.en ? ` (${f.en})` : ""}\n${rows.filter(r => r.f === f).map(r => `${++n}. ${r.v.title.replace(/\s+/g, " ").slice(0, 100)}`).join("\n")}`).join("\n\n");
+    const order = l.filter(f => f.videos?.length).flatMap(f => rows.filter(r => r.f === f));
+    const ask = () => spend.ask<{ wrong: number[] }>(JUDGE, `Titles of short videos found for products of a home goods shop, in any language. For each product, which titles are NOT about that kind of product: another thing, food or a recipe with nothing about the tool, a joke, a song, a shop's general talk? A review, an advert, an unboxing or a use of this product or one very like it is right. When a title says too little to know, leave it. wrong: the numbers of the titles that are not about it, and only those.`, text, [], DROP_SCHEMA, { maxTokens: 500 }).catch(() => null);
+    const j = await ask() ?? (spend.over ? null : await new Promise(ok => setTimeout(ok, 2500)).then(ask));
+    if (!j || !Array.isArray(j.wrong)) return;
+    const out = new Set(j.wrong.map(i => order[i - 1]?.v));
+    for (const f of l) if (f.videos) f.videos = f.videos.filter(v => !out.has(v));
+}
 /** Its videos and pictures, each looked for once and kept with it. */
 export async function mediaOf(x: Pick<Bench, "business" | "set">, f: Found, want: { videos: boolean; pictures: boolean; /** Somebody asked for them: Instagram itself is asked too. */ deep?: boolean }, own: Photo[] = []): Promise<boolean> {
     const [v, p] = await Promise.all([
-        want.videos && (!f.videos || want.deep && !f.reels) && x.set.sources.videos ? videosOf(f.name, f.en, want.deep ? { deep: x.business, most: 20 } : { most: 10 }) : f.videos,
+        want.videos && (!f.videos || want.deep && !f.reels) && x.set.sources.videos ? videosOf(f.name, f.en, want.deep ? { deep: x.business, most: 24 } : { most: 10 }) : f.videos,
         want.pictures && !f.photos && x.set.sources.pictures ? Promise.all([picturesOf(f.name, f.en), x.set.sources.suppliers ? supplierPictures(x.business, f.name) : []]).then(([web, near]) => [...own, ...near, ...web].filter((q, i, all) => all.findIndex(o => o.url === q.url) === i).slice(0, 24)) : f.photos,
     ]);
     if (v) { f.videos = v; if (want.deep) f.reels = true; }
@@ -445,9 +504,10 @@ async function findMedia(x: Bench, a: Args): Promise<string> {
     if (!all.length && w) all.push({ f: put(x, { kind: "idea", name: w, en, picture: null, link: null, from: "", price: null, facts: [], ours: null }), own: [] });
     if (!all.length) return missing.length ? `We have no product with the code ${missing.join(", ")}. Say so and ask them to check it.` : "Give the products' short names, a code, or words.";
     const want = { videos: a.want !== "pictures", pictures: a.want !== "videos", deep: true };
-    const got = await Promise.all(all.map(async ({ f, own }) => {
-        if (en && !f.en && all.length === 1) f.en = en;
-        const ok = await mediaOf(x, f, want, own);
+    const seen = await Promise.all(all.map(async ({ f, own }) => { if (en && !f.en && all.length === 1) f.en = en; return mediaOf(x, f, want, own); }));
+    await sieve(x.spend, all.map(a => a.f));
+    const got = await Promise.all(all.map(async ({ f }, i) => {
+        const ok = seen[i];
         f.open = true; f.picture ??= f.photos?.[0]?.url || f.videos?.[0]?.thumb || null; x.met.push(f.id);
         return `${lineOf(f)}${f.en ? "" : " | its English name is not known: call again with en for more"} | ${want.videos ? `${f.videos?.length || 0} videos (${[...new Set((f.videos || []).map(v => v.site))].join(", ") || "none"}), the most watched ${views(Math.max(0, ...(f.videos || []).map(v => v.views || 0))) || "unknown"}` : ""}${want.pictures ? ` | ${f.photos?.length || 0} pictures (${[...new Set((f.photos || []).map(p => p.site))].join(", ") || "none"})` : ""}${ok ? "" : " | part of it did not answer"}`;
     }));
@@ -458,7 +518,7 @@ async function findMedia(x: Bench, a: Args): Promise<string> {
 export async function recognise(x: Bench, url: string): Promise<Found | null> {
     const picture = await openPicture(url), print = picture && await fingerprint(picture), sheet = picture && await sheetOf([picture], 480), { own } = await knowing(x.business);
     if (!picture) return null;
-    const twin = print && own.filter(o => o.active).find(o => apart(print, o.print) <= 5), seen = twin ? null : await x.spend.ask<Seen>(EYES, `${SEEN_PROMPT}\n\nThis one is a picture the shop's owner sent, with no supplier's text: name the thing itself.`, "What is in the picture?", sheet ? [sheet] : [], NAMED_SCHEMA, { maxTokens: 300 });
+    const twin = print && own.filter(o => o.active).find(o => apart(print, o.print) <= 5), seen = twin || !sheet ? null : await x.spend.ask<Seen>(EYES, `${SEEN_PROMPT}\n\nThis one is a picture the shop's owner sent, with no supplier's text: name the thing itself.`, "What is in the picture?", sheet ? [sheet] : [], NAMED_SCHEMA, { maxTokens: 300, eyes: true });
     let o: Own | null = twin || null, ar = seen?.ar || "", en = seen?.en || "";
     if (!twin && ar) {
         const others = nearestOf(own.filter(w => w.active))({ seen: { ...seen, niche: "" } as unknown as Seen, prints: print ? [print] : [], text: "" }, { most: 3 });
@@ -569,6 +629,7 @@ export function sayOf(name: string, a: Args, found: Record<string, Found>): stri
     if (name === "competitor_store") return `بيقرا متجر ${hostOf(String(a.site || "")) || "المنافس"}${w.length ? `، وبيدوّر على ${quoted(w)}` : ""}`;
     if (name === "ad_library") return `بيقرا مكتبة إعلانات فيسبوك${w.length ? ` عن ${quoted(w)}` : ""} (من دقيقة لأربعة)`;
     if (name === "open_page") return `بيفتح صفحة من ${hostOf(String(a.url || "")) || "النت"}`;
+    if (name.startsWith("launch_")) return name === "launch_start" ? "بيبدأ إطلاق المنتج" : "بينفّذ في لوحة الإطلاق";
     if (name === "decide") return `بينقل «${found[String(a.id || "").toUpperCase()]?.name || "المنتج"}»`;
     if (name === "follow_store") return `${a.on === false ? "بيشيل" : "بيضيف"} ${hostOf(String(a.site || ""))} ${a.on === false ? "من" : "لـ"} المنافسين`;
     return "بيشتغل";
@@ -580,7 +641,7 @@ export async function doTool(x: Bench, name: string, a: Args, call: string, by: 
     try {
         if (name === "ad_library") { const r = await adLibrary(x, a, call); return typeof r === "string" ? { text: r, n: 0 } : { text: "", n: null, wait: r }; }
         const text = name === "new_from_suppliers" ? await newFromSuppliers(x, a) : name === "find_media" ? await findMedia(x, a) : name === "trending_videos" ? await trending(x, a) : name === "market_prices" ? await marketPrices(x, a) : name === "rated_products" ? await ratedProducts(x, a) : name === "search_suppliers" ? await searchSuppliers(x, a) : name === "our_products" ? await ourProducts(x, a) : name === "competitor_store" ? await competitorStore(x, a)
-            : name === "open_page" ? await openPage(x, a) : name === "decide" ? await decide(x, a, by) : name === "follow_store" ? await followStore(x, a) : "There is no such tool.";
+            : name === "open_page" ? await openPage(x, a) : name === "decide" ? await decide(x, a, by) : name === "follow_store" ? await followStore(x, a) : name.startsWith("launch_") ? await launching(x, name, a, by) : "There is no such tool.";
         const got = text.split("\n").filter(l => /^[SCAOV]\d+ \|/.test(l)).length;
         return { text, n: SEARCHES.has(name) ? got : null };
     } catch (e) {

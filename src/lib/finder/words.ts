@@ -59,3 +59,19 @@ export function alike(a: Set<string>, b: Set<string>, rare: (w: string) => numbe
     for (const w of new Set([...a, ...b])) { const r = rare(w); total += r; if (a.has(w) && b.has(w)) shared += r; }
     return total ? shared / total : 0;
 }
+
+/**
+ * A thing's name as suppliers may have written it, for Telegram's own search: that one takes «الكنبه» and «كنبه» for two different
+ * words, «درج» and «ادراج» too, and wants every word of three. At most `most` in all, a turn for each name.
+ */
+export function namesOf(names: string[], most = 9): string[] {
+    const per = names.map(q => {
+        if (!/[ء-ي]/.test(q)) return [q.trim()];
+        const two = q.trim().split(/\s+/).map(t => t.replace(/^ال(?=.{3})/, "")).slice(0, 2), end = two.length - 1, the = (w: string[]) => [...w.slice(0, -1), `ال${w[w.length - 1]}`].join(" ");
+        const kin = (t: string) => { const g = GROUP.get(stem(plain(t))), i = g ? Number(g.slice(1)) : -1; return i < 0 ? [] : SAME[i].split(" ").filter(k => /[ء-ي]/.test(k) && k !== plain(t)).slice(0, 2); };
+        const last = kin(two[end]).map(k => [...two.slice(0, -1), k]);
+        return [two.join(" "), the(two), ...last.flatMap(k => [k.join(" "), the(k)]), ...(end ? kin(two[0]).map(k => [k, ...two.slice(1)].join(" ")) : [])];
+    }), out = new Set<string>();
+    for (let i = 0; out.size < most && per.some(l => l[i]); i++) for (const l of per) if (l[i] && out.size < most) out.add(l[i]);
+    return [...out];
+}

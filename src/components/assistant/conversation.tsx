@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpLeft, Check, ChevronDown, Clapperboard, Loader2, Pencil, RotateCcw, TriangleAlert } from "lucide-react";
+import { ArrowUpLeft, Check, ChevronDown, Clapperboard, Loader2, Pencil, Rocket, RotateCcw, TriangleAlert } from "lucide-react";
 import { counted, Num } from "@/components/ads/ads-parts";
 import { ago, CopyButton, Picture, Rating } from "@/components/new-products/parts";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,7 @@ import type { AssistantState } from "./use-assistant";
 
 /** A chat as it is read: the question in its bubble, how it was looked for, the answer in plain text, then what was found. */
 
-export interface Acts extends Pick<AssistantState, "send" | "retry" | "media"> { see: (id: string) => Promise<void>; take: (item: string) => Promise<void> }
+export interface Acts extends Pick<AssistantState, "send" | "retry" | "media"> { see: (id: string) => Promise<void>; take: (item: string) => Promise<void>; /** Its launch, open beside the chat. */ launch: (id: string) => void; /** «ابدأ إطلاقه» on a card. */ begin: (item: string) => Promise<void> }
 type Item = Turn["items"][number];
 const COLUMN = "mx-auto w-full max-w-3xl", WIDE = "mx-auto w-full max-w-5xl";
 
@@ -92,6 +92,7 @@ export function TurnView({ t, last, busy, acts }: { t: Turn; last: boolean; busy
                 {t.text && (t.state === "failed" ? <p className="flex items-start gap-2.5 rounded-xl bg-amber-50 px-4 py-3 leading-7 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"><TriangleAlert className="mt-1.5 h-4 w-4 shrink-0" />{t.text}</p> : <Rich text={t.text} />)}
                 {t.state === "stopped" && <p className="text-muted-foreground">وقّفته قبل ما يخلص.</p>}
             </div>
+            {t.launch && t.state !== "working" && <div className={COLUMN}><button type="button" onClick={() => acts.launch(t.launch!)} className="flex min-h-14 w-full items-center gap-3 rounded-xl border px-4 py-3 text-start outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><Rocket className="h-5 w-5 shrink-0 text-primary" /><span className="flex-1 font-semibold">لوحة الإطلاق</span><ArrowUpLeft className="h-4 w-4 text-muted-foreground" /></button></div>}
             {open.map(i => (
                 <section key={i.id} className={cn(WIDE, "space-y-4")} aria-label={i.name}>
                     {(open.length > 1 || i.kind !== "idea") && <h3 className="flex items-center gap-3 text-lg font-bold"><Picture src={i.picture} alt="" className="h-12 w-12 rounded-lg border bg-white" />{i.name}</h3>}
@@ -126,7 +127,7 @@ function Cards({ items, acts }: { items: Item[]; acts: Acts }) {
     const show = async (x: Item) => { setMedia(x.id); if (x.reels && x.photos) return; setBusy(true); await acts.media(x.id); setBusy(false); };
     return (
         <>
-            <ul className={cn(WIDE, "grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 lg:grid-cols-4")}>{items.map(x => <Card key={x.id} i={x} acts={acts} show={() => void show(x)} />)}</ul>
+            <ul className={cn(items.length > 3 ? cn(WIDE, "lg:grid-cols-4") : COLUMN, "grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3")}>{items.map(x => <Card key={x.id} i={x} acts={acts} show={() => void show(x)} />)}</ul>
             <Sheet open={!!i} onOpenChange={o => { if (!o) setMedia(null); }}>
                 <SheetContent side="left" dir="rtl" className="w-full gap-0 overflow-y-auto sm:max-w-2xl [&>button]:left-4 [&>button]:right-auto">
                     <SheetHeader className="px-5 pb-2 pt-6 text-start"><SheetTitle className="pe-0 ps-0 text-xl leading-8">{i?.name}</SheetTitle><SheetDescription className="sr-only">فيديوهات وصور المنتج</SheetDescription></SheetHeader>
@@ -165,6 +166,7 @@ function Card({ i, acts, show }: { i: Item; acts: Acts; show: () => void }) {
             {i.ours && i.kind !== "ours" && <p className="mt-1 truncate text-xs leading-5 text-muted-foreground">{i.facts.includes("عندك هو نفسه") ? "كوده عندك" : "عندك شبهه"}: <bdi>{i.ours}</bdi></p>}
             <div className="mt-auto flex flex-wrap items-center gap-x-3 pt-2 text-sm">
                 {i.kind === "post" && <Button size="sm" disabled={busy} onClick={() => void during(acts.take(i.id))}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}نجرّبه</Button>}
+                {supplier && !i.facts.includes("عندك هو نفسه") && <Button size="sm" variant={i.kind === "post" ? "outline" : "default"} disabled={busy} onClick={() => void during(acts.begin(i.id))}><Rocket className="h-4 w-4" />ابدأ إطلاقه</Button>}
                 {i.productId && <Button size="sm" variant="outline" disabled={busy} onClick={() => void during(acts.see(i.productId!))}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}التفاصيل</Button>}
                 {i.kind !== "idea" && <button type="button" onClick={show} className={LINK}><Clapperboard className="h-4 w-4" />{clips ? counted(clips, "فيديو", "فيديوهين", "فيديوهات") : "فيديوهات وصور"}</button>}
                 {i.link && <a href={i.link} target="_blank" rel="noreferrer" className={LINK}>{WHERE[i.kind]}<ArrowUpLeft className="h-3.5 w-3.5" /></a>}

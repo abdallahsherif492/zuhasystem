@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
-import { ArrowUpLeft, Check, ChevronDown, Loader2, PackagePlus, PenLine, Undo2 } from "lucide-react";
+import { ArrowUpLeft, Check, ChevronDown, Loader2, PackagePlus, Rocket, PenLine, Undo2 } from "lucide-react";
 import { Num } from "@/components/ads/ads-parts";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -52,7 +52,7 @@ function Trial({ p, board, acts, open, toggle, busy }: { p: BoardProduct; board:
                             </ol>
                             <div className="mt-3 flex flex-wrap gap-2">
                                 {made ? <Button variant="outline" asChild><Link href={`/products/${p.madeProductId}`}>افتحه في المنتجات</Link></Button>
-                                    : <Button asChild><Link href={`/products/new?from=${p.id}`}><PackagePlus className="h-4 w-4" />ضيفه للمنتجات</Link></Button>}
+                                    : <><Button asChild><Link href={`/assistant?p=${p.id}`}><Rocket className="h-4 w-4" />ابدأ إطلاقه</Link></Button><Button variant="outline" asChild><Link href={`/products/new?from=${p.id}`}><PackagePlus className="h-4 w-4" />ضيفه للمنتجات بس</Link></Button></>}
                                 {p.offers[0] && <Button variant="outline" asChild><a href={p.offers[0].url} target="_blank" rel="noreferrer">بوست {p.offers[0].vendor}<ArrowUpLeft className="h-3.5 w-3.5" /></a></Button>}
                                 {!made && <Button variant="ghost" onClick={() => void acts.decide(p, { status: "new" })}><Undo2 className="h-4 w-4" />مش هجرّبه</Button>}
                             </div>

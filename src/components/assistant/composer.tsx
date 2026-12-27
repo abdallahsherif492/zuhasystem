@@ -4,7 +4,7 @@ import { useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { ArrowUp, Check, ChevronDown, ImagePlus, Loader2, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { FREE_MODELS } from "@/lib/ai/models";
+import { FREE_MODELS, TALKERS } from "@/lib/ai/models";
 import type { AskSettings } from "@/lib/finder/ask-settings";
 import { cn } from "@/lib/utils";
 
@@ -31,7 +31,7 @@ export function ModelPick({ settings, save, className }: { settings: AskSettings
             </PopoverTrigger>
             <PopoverContent dir="rtl" align="end" className="w-72 p-2">
                 <p className="px-2.5 pb-1 pt-1.5 text-xs text-muted-foreground">بيبدأ بمين. لو زحمة أو واقع، اللي بعده بيرد.</p>
-                {FREE_MODELS.map(m => <button key={m.id} type="button" className={row} aria-pressed={m.id === settings.model} onClick={() => void save({ ...settings, model: m.id })}><bdi className="flex-1">{m.label}</bdi>{m.id === settings.model && <Check className="h-4 w-4 text-primary" />}</button>)}
+                {TALKERS.map(m => <button key={m.id} type="button" className={row} aria-pressed={m.id === settings.model} onClick={() => void save({ ...settings, model: m.id })}><bdi className="flex-1">{m.label}</bdi>{m.id === settings.model && <Check className="h-4 w-4 text-primary" />}</button>)}
                 <p className="mt-1 border-t px-2.5 pb-1 pt-2.5 text-xs text-muted-foreground">التفكير</p>
                 {DEPTH.map(d => <button key={d.key} type="button" className={row} aria-pressed={d.key === settings.effort} onClick={() => void save({ ...settings, effort: d.key })}><span className="flex-1">{d.name}{d.note && <span className="text-muted-foreground"> {d.note}</span>}</span>{d.key === settings.effort && <Check className="h-4 w-4 text-primary" />}</button>)}
             </PopoverContent>

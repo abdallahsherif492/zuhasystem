@@ -7,7 +7,7 @@ import { openPicture, sheetOf } from "./photos";
 /** The models (free ones only: lib/ai/models.ts), and the questions asked of them in more than one place. */
 
 /** Names of the first in line, for whoever asks and for the log. */
-export const JUDGE = FREE_MODELS[0].id, EYES = FREE_MODELS.find(m => m.sees)!.id;
+export const JUDGE = FREE_MODELS[0].id, /** Not the one that writes and answers: each has its own turns to give. */ EYES = "nvidia/nemotron-3.5-super-vl:free";
 export const NO_CREDIT = "الموديلات المجانية وصلت لحد النهارده (1,000 طلب)، وبترجع لوحدها بكرة";
 export const BUSY = "الموديلات المجانية كلها زحمة دلوقتي";
 
@@ -37,12 +37,12 @@ export class Spend {
     private within(ms: number) { return Math.min(ms, this.end - Date.now()); }
     get over() { return this.last === NO_CREDIT; }
 
-    async ask<T>(model: string, system: string, text: string, images: string[], schema: Record<string, unknown>, o: { maxTokens?: number; temperature?: number } = {}): Promise<T | null> {
+    async ask<T>(model: string, system: string, text: string, images: string[], schema: Record<string, unknown>, o: { maxTokens?: number; temperature?: number; /** Only the pictures can answer it: with none that sees free, no answer, never a guess from the words. */ eyes?: boolean } = {}): Promise<T | null> {
         if (this.over) return null;
         if (schema === SEEN_SCHEMA && system === SEEN_PROMPT) return await new Promise<Seen | null>(done => { this.line.push({ text, image: images[0] || null, done }); if (this.line.length >= TOGETHER) this.look(); else this.timer ??= setTimeout(() => this.look(), this.calm ? CALM_WAIT : WAIT); }) as T | null;
         // What is seen only side by side cannot be told from the words.
         const r = await this.one<T>(system, text, images, schema, o.maxTokens ?? 700, o.temperature ?? 0, 22_000, model);
-        return r || schema === COMPARE_SCHEMA || !images.length || this.calm ? r : this.one<T>(system, text, [], schema, o.maxTokens ?? 700, o.temperature ?? 0, 16_000, model);
+        return r || o.eyes || schema === COMPARE_SCHEMA || !images.length || this.calm ? r : this.one<T>(system, text, [], schema, o.maxTokens ?? 700, o.temperature ?? 0, 16_000, model);
     }
     /** One question to the first model that answers it in the right shape. */
     private async one<T>(system: string, text: string, images: string[], schema: Record<string, unknown>, maxTokens: number, temperature: number, most: number, first?: string): Promise<T | null> {
