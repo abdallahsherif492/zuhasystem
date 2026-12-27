@@ -158,7 +158,7 @@ function Card({ i, see, take }: { i: Item; see: ViewProps["see"]; take: ViewProp
             {supplier && i.keep !== null && i.keep !== undefined && <p className={cn("text-xs font-semibold leading-6", i.keep >= 0 ? "text-gain" : "text-loss")}>{i.keep >= 0 ? "يفضلك" : "بتخسر"} <Num v={Math.abs(i.keep)} /> ج بعد الشحن والإعلان</p>}
             {i.why && <p className="mt-1.5 text-sm leading-6">{i.why}</p>}
             {i.facts.length > 0 && <ul className="mt-1 space-y-0.5 text-xs leading-5 text-muted-foreground">{i.facts.slice(0, 3).map(f => <li key={f}>{f}</li>)}</ul>}
-            {i.ours && i.kind !== "ours" && <p className="mt-1 truncate text-xs leading-5 text-muted-foreground">عندك شبهه: <bdi>{i.ours}</bdi></p>}
+            {i.ours && i.kind !== "ours" && <p className="mt-1 truncate text-xs leading-5 text-muted-foreground">{i.facts.includes("عندك هو نفسه") ? "كوده عندك" : "عندك شبهه"}: <bdi>{i.ours}</bdi></p>}
             <div className="mt-auto flex flex-wrap items-center gap-x-3 pt-2 text-sm">
                 {i.kind === "post" && <Button size="sm" disabled={busy} onClick={() => void during(take(i.id))}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}نجرّبه</Button>}
                 {i.productId && <Button size="sm" variant="outline" disabled={busy} onClick={() => void during(see(i.productId!))}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}التفاصيل</Button>}
