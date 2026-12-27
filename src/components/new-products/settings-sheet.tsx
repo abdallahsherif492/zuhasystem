@@ -34,9 +34,6 @@ function General({ value, acts }: { value: FinderSettings; acts: BoardActs }) {
             <Part title="البحث">
                 <div className="space-y-6">
                     <Row name="ابحث لوحدك مرتين في اليوم" note="الساعة 10 الصبح و6 بالليل. كل مرة بتاخد دقيقة أو اتنين."><Switch checked={v.enabled} onCheckedChange={enabled => setV(s => ({ ...s, enabled }))} /></Row>
-                    <Row name="أقصى صرف في اليوم على الذكاء الاصطناعي" note="من رصيد OpenRouter. المرة الواحدة حوالي 4 سنت، ولو وصل للحد البحث بيقف باللي عنده.">
-                        <span className="flex items-center gap-1.5" dir="ltr"><span className="text-muted-foreground">$</span><Input type="number" inputMode="decimal" min={0.02} max={1} step={0.05} value={v.daily_cap} onChange={e => setV(s => ({ ...s, daily_cap: Number(e.target.value) }))} className="h-10 w-20" /></span>
-                    </Row>
                 </div>
             </Part>
             <Part title="رسالة الواتساب">

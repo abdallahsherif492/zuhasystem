@@ -6,7 +6,6 @@ import { AnnouncementBanner } from "@/components/layout/announcement-banner";
 import { ExpirationBanner } from "@/components/layout/expiration-banner";
 import { PermissionGuard } from "@/components/layout/permission-guard";
 import { SubscriptionGuard } from "@/components/layout/subscription-guard";
-import { AutoSyncProvider } from "@/components/providers/AutoSyncProvider";
 import { FloatingChatWidget } from "@/components/support/floating-chat-widget";
 import { WalkthroughWrapper } from "@/components/walkthrough/walkthrough-wrapper";
 import { StartHereLink } from "@/components/onboarding/getting-started";
@@ -43,15 +42,13 @@ export default function DashboardLayout({
           </div>
         </header>
         <main className="flex flex-1 flex-col gap-4 p-4 lg:gap-6 lg:p-6 min-w-0">
-          <AutoSyncProvider>
-            <PermissionGuard>
-              <SubscriptionGuard>
-                <WalkthroughWrapper>
-                  {children}
-                </WalkthroughWrapper>
-              </SubscriptionGuard>
-            </PermissionGuard>
-          </AutoSyncProvider>
+          <PermissionGuard>
+            <SubscriptionGuard>
+              <WalkthroughWrapper>
+                {children}
+              </WalkthroughWrapper>
+            </SubscriptionGuard>
+          </PermissionGuard>
         </main>
       </div>
       <FloatingChatWidget />

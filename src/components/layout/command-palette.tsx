@@ -10,7 +10,7 @@ import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { canOpenPage } from "@/lib/navigation-access";
 import { formatCurrency } from "@/lib/utils";
-import { LayoutDashboard, ShoppingCart, Globe, Truck, Package, Box, Users, Banknote, LineChart, Settings, Ticket, Megaphone, FileText, ShoppingBag, Calendar, History, BookOpen, Wallet, AlertTriangle, Loader2, Search, Plus, LifeBuoy, Layers, PackageSearch, Workflow } from "lucide-react";
+import { LayoutDashboard, ShoppingCart, Globe, Truck, Package, Box, Users, Banknote, LineChart, Settings, Ticket, Megaphone, FileText, ShoppingBag, Calendar, History, BookOpen, Wallet, AlertTriangle, Loader2, Search, Plus, LifeBuoy, Layers, Bot, PackageSearch, Workflow } from "lucide-react";
 
 /**
  * Global search, opened with Ctrl/Cmd+K from anywhere.
@@ -43,6 +43,7 @@ const DESTINATIONS: Dest[] = [
     { label: "المنتجات", href: "/products", icon: Package, keywords: "products منتجات كتالوج" },
     { label: "منتج جديد", href: "/products/new", icon: Plus, keywords: "new product منتج جديد" },
     { label: "منتجات جديدة", hint: "من قنوات الموردين", href: "/new-products", icon: PackageSearch, keywords: "new products suppliers telegram winners منتجات جديدة موردين تيليجرام وينر بحث" },
+    { label: "مساعد البحث", hint: "منتجات ومنافسين وفيديوهات", href: "/assistant", icon: Bot, keywords: "assistant ai chat ask مساعد بحث اسأل شات فيديوهات صور تيك توك انستجرام منافسين" },
     { label: "الباندلز", hint: "منتجات بتتباع مع بعض", href: "/products/bundles", icon: Layers, keywords: "bundles bundle باندل باندلز عرض طقم مجموعة" },
     { label: "باندل جديد", href: "/products/bundles/new", icon: Plus, keywords: "new bundle باندل جديد عرض" },
     { label: "المخزون", href: "/inventory", icon: Box, keywords: "inventory stock مخزون جرد" },

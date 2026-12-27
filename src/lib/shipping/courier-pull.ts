@@ -82,14 +82,14 @@ export function kangarooWord(s: KangarooShipment): CourierWord {
 // Engez
 // ---------------------------------------------------------------------------
 
-const ENGEZ_SITE = "https://engiz-shipping.com/";
+const ENGEZ_SITE = "https://engiz-shipping.com/index.php";
 
 /** The statuses on the tracking page, newest first. Empty when the page has none for that waybill. */
 export function engezHistory(html: string, waybill: string): string[] {
     const text = (s: string) => s.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
     return [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)]
         .map(m => [...m[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(c => text(c[1])))
-        .filter(c => c.length >= 4 && c[1] === waybill).map(c => c[2]).filter(Boolean);
+        .flatMap(c => { const at = c.indexOf(waybill); return at >= 0 && c.length > at + 2 && c[at + 1] ? [c[at + 1]] : []; });
 }
 
 /** The newest step that says something: a warehouse after a failure is only where the parcel sleeps. */
@@ -105,10 +105,10 @@ export function engezWord(history: string[]): CourierWord | null {
     return { meaning: s.m, name: s.name, ...(why ? { reason: why.name } : {}), ...(fee ? { fee } : {}), attempts: steps.filter(x => x.m?.state === "DEX").length };
 }
 
-async function engezTrack(waybill: string): Promise<string[]> {
-    const res = await fetch(ENGEZ_SITE, {
-        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "eCommerx/1.0" },
-        body: new URLSearchParams({ waybill }), cache: "no-store", signal: AbortSignal.timeout(8_000),
+export async function engezTrack(waybill: string): Promise<string[]> {
+    // A form sent by GET since 27 December 2026, when their site changed; before it, a POST to the first page.
+    const res = await fetch(`${ENGEZ_SITE}?${new URLSearchParams({ landing_action: "track_local", lang: "ar", waybill })}`, {
+        headers: { "User-Agent": "eCommerx/1.0" }, cache: "no-store", signal: AbortSignal.timeout(8_000),
     });
     if (!res.ok) throw new Error(`Engez tracking answered ${res.status}`);
     return engezHistory(await res.text(), waybill);
@@ -218,7 +218,7 @@ export async function pullEngez(businessId: string, config: EngezConfig, turn: n
             } catch (e) { failed = e; }
         }
     };
-    await Promise.all([worker(), worker(), worker(), worker()]);
+    await Promise.all(Array.from({ length: 8 }, worker));
     // Nothing read at all: the site is down, or its page changed.
     if (!seen) throw failed instanceof Error ? failed : new Error("Engez's tracking page showed no status for any waybill");
     return { seen, changed };

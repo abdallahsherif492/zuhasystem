@@ -1,3 +1,5 @@
+import { FREE_MODELS } from "./models";
+
 /**
  * The AI's settings, kept in businesses.theme_config.ai and set from
  * Settings → «الذكاء الاصطناعي». It starts off: nothing calls the model until
@@ -28,19 +30,11 @@ export interface SalesSettings {
     can_create_orders: boolean;
 }
 
-export const AI_MODELS: { id: string; label: string; free?: boolean }[] = [
-    // Free: 1,000 requests a day on this account, slower, sometimes down, and
-    // its providers may train on what is sent. Tested 20 Dec 2026: GLM sold and
-    // read addresses as well as Haiku; Nemotron and Gemma failed or looped.
-    { id: "z-ai/glm-5.3:free", label: "GLM 5.3: مجاني (أبطأ، وساعات بيقع)", free: true },
-    { id: "anthropic/claude-haiku-5.5", label: "Claude Haiku 5.5: سريع ورخيص جداً" },
-    { id: "anthropic/claude-sonnet-5.5", label: "Claude Sonnet 5.5: أذكى في البيع والكلام (أغلى ~20 مرة)" },
-    { id: "google/gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite: رخيص" },
-    { id: "openai/gpt-5-mini", label: "GPT-5 mini: رخيص" },
-];
+/** Free ones only: 1,000 requests a day on this account, slower, sometimes down, and their providers may train on what is sent. */
+export const AI_MODELS: { id: string; label: string; free?: boolean }[] = FREE_MODELS.map(m => ({ id: m.id, label: m.label, free: true }));
 
 export const AI_DEFAULTS: AiSettings = {
-    fallback_model: "anthropic/claude-haiku-5.5",
+    fallback_model: "nvidia/nemotron-3.5-super-vl:free",
     sales: {
         enabled: false,
         model: "z-ai/glm-5.3:free",
@@ -53,7 +47,7 @@ export const AI_DEFAULTS: AiSettings = {
     },
 };
 
-/** Only the models offered in the settings: a typo or a costly model never runs. */
+/** Only the models offered in the settings: a typo, or a paid one saved before 27 Dec 2026, never runs. */
 const allowed = (m: unknown, fallback: string) => AI_MODELS.some(x => x.id === m) ? String(m) : fallback;
 
 export function aiSettingsOf(themeConfig: unknown): AiSettings {

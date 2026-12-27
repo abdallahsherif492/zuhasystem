@@ -91,18 +91,18 @@ export function AiSettingsCard() {
             <Card>
                 <CardHeader>
                     <CardTitle className="flex items-center gap-2"><Bot className="h-5 w-5" /> الذكاء الاصطناعي</CardTitle>
-                    <CardDescription>بيشتغل من خلال OpenRouter. كل حاجة هنا مقفولة لحد ما تفتحها، ولو الـ AI وقع أو مارَدّش الأوردر بيكمل عادي والمودريتور بياخده.</CardDescription>
+                    <CardDescription>بيشتغل بموديلات مجانية بس من خلال OpenRouter. كل حاجة هنا مقفولة لحد ما تفتحها، ولو الـ AI وقع أو مارَدّش الأوردر بيكمل عادي والمودريتور بياخده.</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
                     {status && !status.configured && (
                         <p className="rounded-md bg-red-50 p-3 text-sm text-red-700">مفتاح OpenRouter مش متسجل على السيرفر. ضيفه في Netlify باسم OPENROUTER_API_KEY واعمل deploy، وبعدها الـ AI يشتغل.</p>
                     )}
                     <div className="max-w-md space-y-1">
-                        <Label>لو الموديل المختار وقع أو اتأخر (المجاني بيحصله كده)</Label>
+                        <Label>لو الموديل المختار وقع أو اتأخر</Label>
                         <Select value={form.fallback_model || "none"} onValueChange={v => save({ ...form, fallback_model: v === "none" ? "" : v })}>
                             <SelectTrigger><SelectValue /></SelectTrigger>
                             <SelectContent>
-                                {AI_MODELS.filter(m => !m.free).map(m => <SelectItem key={m.id} value={m.id}>يرد بداله {m.label}</SelectItem>)}
+                                {AI_MODELS.filter(m => m.id !== sales.model).map(m => <SelectItem key={m.id} value={m.id}>يرد بداله {m.label}</SelectItem>)}
                                 <SelectItem value="none">ولا حاجة: يسيبه للمودريتور</SelectItem>
                             </SelectContent>
                         </Select>

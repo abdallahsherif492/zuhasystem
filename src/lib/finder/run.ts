@@ -1,13 +1,13 @@
 import { createHash } from "crypto";
 import { admin, businessOf } from "@/lib/whatsapp/server";
 import { logRun } from "@/lib/ai/openrouter";
-import { EYES, JUDGE, sideBySide, Spend, type Facing } from "./ask";
+import { blindNow, EYES, JUDGE, sideBySide, Spend, type Facing } from "./ask";
 import { SEEN_PROMPT, SEEN_SCHEMA } from "./look";
 import type { Seen } from "./niches";
 import { nearestOf, ownList, shortName, tagOf, withThumbs } from "./own";
 import { apart, fingerprint, openPicture, sheetOf, smallCopy } from "./photos";
-import { learnFit, rate, type Decided, type Facts, type Like, type Offer, type Own, type Rated } from "./rate";
-import { finderSettingsOf } from "./settings";
+import { learnFit, rate, THINK, type Decided, type Facts, type Like, type Offer, type Own, type Rated } from "./rate";
+import { sound } from "./talk";
 import { readChannels, type Channel } from "./telegram";
 import { tellOwners } from "./tell";
 import { alike, plain, rarity, wordsOf } from "./words";
@@ -36,6 +36,10 @@ async function each<T>(list: T[], many: number, until: number, work: (x: T) => P
     await Promise.all(Array.from({ length: Math.min(many, list.length) }, async () => { while (next < list.length && Date.now() < until) await work(list[next++]); }));
     return Math.max(0, list.length - next);
 }
+/** Free models are busy for a minute at a time: where nobody answered they get that long, at most to the end of the step. */
+const breathe = async (until: number) => { const ms = Math.min(Math.max(blindNow() + 500, 4000), until - Date.now()); if (ms > 0) await new Promise(ok => setTimeout(ok, ms)); };
+/** How many steps ask for pictures nobody could look at, before the words are enough. */
+const LOOKS = 2, JUDGES = 3;
 /** What the owner never sells, whoever offers it. Null: it goes on. */
 export function outBy(s: Seen, text: string): string | null {
     if (!s.product || !s.ar.trim()) return "مش منتج واحد واضح";
@@ -60,9 +64,8 @@ export async function runStep(runId: string): Promise<{ step: string; next: stri
     // Taken by one call at a time: whoever moved it last goes on.
     const { data: mine } = await admin.from("finder_runs").update({ hops: run.hops + 1, touched_at: new Date().toISOString() }).eq("id", run.id).eq("hops", run.hops).select("id");
     if (!mine?.length) return { step: run.step, next: "busy" };
-    const biz = await businessOf(run.business_id), settings = finderSettingsOf(biz?.theme_config);
-    const { data: today } = await admin.from("finder_runs").select("cost").eq("business_id", run.business_id).gte("started_at", new Date(Date.now() - DAY).toISOString());
-    const spend = new Spend(settings.daily_cap - (today || []).reduce((s, r) => s + Number(r.cost || 0), 0)), until = Date.now() + STEP_MS;
+    const biz = await businessOf(run.business_id);
+    const spend = new Spend(1, true), until = Date.now() + STEP_MS;
     const counts = { ...run.counts }, errors = [...run.errors], add = (k: string, n = 1) => { counts[k] = (counts[k] || 0) + n; };
     let next: Step = "done", failed: string | undefined;
     try {
@@ -73,7 +76,7 @@ export async function runStep(runId: string): Promise<{ step: string; next: stri
         // A step that keeps failing is passed over; the run still ends with what it has.
         next = run.hops >= 30 || errors.filter(x => x.startsWith(`${run.step}:`)).length >= 2 ? ORDER[ORDER.indexOf(run.step) + 1] : run.step;
     }
-    if (spend.last && !errors.includes(spend.last)) errors.push(spend.last);
+    if (spend.over && !errors.includes(spend.last)) errors.push(spend.last);
     if (run.hops >= 36) next = "done";
     await admin.from("finder_runs").update({ step: next, counts, errors: errors.slice(-12), cost: Number(run.cost || 0) + spend.cost, touched_at: new Date().toISOString(), done_at: next === "done" ? new Date().toISOString() : null }).eq("id", run.id);
     if (spend.calls) await logRun({ businessId: run.business_id, kind: "product_finder", model: run.step === "look" ? EYES : JUDGE, inputTokens: spend.tokensIn, outputTokens: spend.tokensOut, cost: spend.cost, ok: !spend.bad || spend.bad < spend.calls / 2, error: spend.last || null, summary: `${run.step}: ${spend.calls} calls` });
@@ -91,7 +94,7 @@ async function stepRead({ run, add, errors }: Work): Promise<Step> {
     const { posts, cursors, errors: bad } = await readChannels(rows, Object.fromEntries(rows.filter(r => r.last_post).map(r => [r.username, r.last_post!])), { firstHours: 30, budgetMs: 28_000 });
     errors.push(...bad);
     for (let i = 0; i < posts.length; i += 200) must(await admin.from("finder_posts").upsert(posts.slice(i, i + 200).map(p => ({
-        business_id: b, key: p.key, run_id: run.id, vendor: p.vendor, url: p.url, posted_at: p.at, text: p.text.slice(0, 900), photos: p.photos, cover_only: p.coverOnly, out: p.photos.length ? null : "من غير صورة",
+        business_id: b, key: p.key, run_id: run.id, vendor: p.vendor, url: p.url, posted_at: p.at, text: sound(p.text.slice(0, 900)), photos: p.photos, cover_only: p.coverOnly, out: p.photos.length ? null : "من غير صورة",
     })), { onConflict: "business_id,key", ignoreDuplicates: true }));
     for (const [username, last_post] of Object.entries(cursors)) await admin.from("finder_channels").update({ last_post, read_at: new Date().toISOString() }).eq("business_id", b).eq("username", username);
     add("posts", posts.length); add("no_photo", posts.filter(p => !p.photos.length).length);
@@ -166,10 +169,11 @@ async function stepOwn({ run, biz, spend, until, add, errors }: Work): Promise<S
 
 // ---------------------------------------------------------------------------
 const POST = "business_id, key, run_id, vendor, url, posted_at, text, photos, cover_only, seen, prints, product_id, out, mark, own_ref";
-async function stepLook({ run, spend, until, add }: Work): Promise<Step> {
+async function stepLook({ run, spend, until, add, errors }: Work): Promise<Step> {
     const posts = (must(await admin.from("finder_posts").select(POST).eq("run_id", run.id).is("seen", null).is("out", null).limit(400)) || []) as unknown as PostRow[];
-    const done: PostRow[] = [];
-    const left = await each(posts, 24, until, async p => {
+    const done: PostRow[] = [], tries = run.counts.tries || 0;
+    spend.words = tries >= LOOKS;
+    await each(posts, 24, until, async p => {
         const pictures = (await Promise.all(p.photos.slice(0, 4).map(openPicture))).filter((x): x is Buffer => !!x);
         if (!pictures.length) { done.push({ ...p, out: "الصورة مافتحتش" }); return; }
         const sheet = await sheetOf(pictures), prints = (await Promise.all(pictures.slice(0, 3).map(fingerprint))).filter((x): x is string => !!x && !/^(0+|f+)$/.test(x));
@@ -182,7 +186,13 @@ async function stepLook({ run, spend, until, add }: Work): Promise<Step> {
     });
     for (let i = 0; i < done.length; i += 150) must(await admin.from("finder_posts").upsert(done.slice(i, i + 150), { onConflict: "business_id,key" }));
     add("looked", done.length);
-    return left && done.length && !spend.over ? "look" : "sort";
+    if (done.length === posts.length || spend.over || (tries >= LOOKS && done.length) || tries > LOOKS + 3) {
+        if (done.length < posts.length) errors.push(`${posts.length - done.length} بوست ماحدش بص عليهم: الموديلات المجانية زحمة`);
+        return "sort";
+    }
+    // Those left are asked again.
+    add("tries"); await breathe(until);
+    return "look";
 }
 
 // ---------------------------------------------------------------------------
@@ -246,7 +256,7 @@ async function stepSort({ run, spend, until, add }: Work): Promise<Step> {
             ...groups.slice(0, i).filter(x => !x.product).map(x => ({ it: x as ProductRow | Group, seen: x.posts[0].seen!, cost: x.posts[0].seen!.cost, picture: x.posts[0].photos[0] })),
         ].filter(o => o.picture && near(s.cost, o.cost)).map(o => ({ ...o, s: alike(mine, wordsOf(o.seen.ar, o.seen.en), rare) }));
         const named = all.filter(o => o.s >= 0.3).sort((x, y) => y.s - x.s).slice(0, 4);
-        const kin = i >= JUDGED + 20 ? [] : all.filter(o => o.seen.niche === s.niche && !named.includes(o)).sort((x, y) => y.s - x.s || gap(x.cost) - gap(y.cost)).slice(0, 4);
+        const kin = i >= JUDGED || guess.get(g)! < THINK - 5 ? [] : all.filter(o => o.seen.niche === s.niche && !named.includes(o)).sort((x, y) => y.s - x.s || gap(x.cost) - gap(y.cost)).slice(0, 4);
         return [{ g, rounds: [named, kin].filter(r => r.length).map(r => r.map((o): Facing<ProductRow | Group> => ({ it: o.it, name: `${o.seen.ar} (${o.seen.en})`, picture: o.picture!, near: o.s }))) }];
     }).filter(x => x.rounds.length);
     const joins = new Map<Group, ProductRow | Group>();
@@ -283,7 +293,7 @@ async function stepSort({ run, spend, until, add }: Work): Promise<Step> {
         if (cheaper && ["new", "later"].includes(p.status)) r.reasons = [`السعر نزل من ${p.cost} لـ ${cost}`, ...r.reasons].slice(0, 4);
         // One that was below the bar, and now is above it, has no pictures yet: it is looked at again like a new one.
         const risen = p.status === "new" && !p.photos.length && r.section !== "rest";
-        const text = g.posts[0].text.slice(0, 700), photos = [...g.posts].sort((a, c) => c.photos.length - a.photos.length)[0].photos;
+        const text = sound(g.posts[0].text.slice(0, 700)), photos = [...g.posts].sort((a, c) => c.photos.length - a.photos.length)[0].photos;
         must(await admin.from("finder_products").update({
             offers, cost, price: r.money?.price ?? p.price, rating: r.rating, section: risen ? "rest" : r.section, times: p.times + (again ? 1 : 0), last_at: newest > p.last_at ? newest : p.last_at,
             detail: { ...p.detail, ...detailOf(r), ...(risen ? { waiting: true, text, photos } : {}) }, updated_at: new Date().toISOString(), ...(back ? { status: "new", status_note: "السعر نزل", told_at: null } : {}), ...(back || risen ? { run_id: run.id } : {}),
@@ -297,7 +307,7 @@ async function stepSort({ run, spend, until, add }: Work): Promise<Step> {
     if (take.length) {
         const rows = must(await admin.from("finder_products").insert(take.map(f => ({
             business_id: b, run_id: run.id, name: f.seen.ar, name_en: f.seen.en, niche: f.seen.niche, seen: f.seen, prints: [...new Set(f.posts.flatMap(p => p.prints))].slice(0, 8), offers: f.offers, cost: f.offers[0]?.cost ?? null,
-            rating: 0, section: "rest", detail: { waiting: true, cover: f.posts[0].cover_only, text: f.posts[0].text.slice(0, 700), photos: f.posts[0].photos }, last_at: f.posts.reduce((a, p) => p.posted_at > a ? p.posted_at : a, f.posts[0].posted_at),
+            rating: 0, section: "rest", detail: { waiting: true, cover: f.posts[0].cover_only, text: sound(f.posts[0].text.slice(0, 700)), photos: f.posts[0].photos }, last_at: f.posts.reduce((a, p) => p.posted_at > a ? p.posted_at : a, f.posts[0].posted_at),
         }))).select("id")) as { id: string }[];
         take.forEach((f, i) => { for (const p of f.posts) changed.push({ ...p, product_id: rows[i].id }); });
     }
@@ -309,20 +319,22 @@ const detailOf = (r: Rated) => ({ parts: r.parts, money: r.money, adds: r.adds, 
 // ---------------------------------------------------------------------------
 async function stepJudge({ run, spend, until, add }: Work): Promise<Step> {
     const b = run.business_id, know = await knowledge(b);
-    const { data } = await admin.from("finder_products").select(PRODUCT).eq("business_id", b).eq("run_id", run.id).eq("detail->>waiting", "true").limit(60);
-    const list = (data || []) as unknown as ProductRow[], nearest = nearestOf(know.own);
-    const near = new Map(list.map(p => [p.id, nearest({ seen: p.seen, prints: p.prints, text: (p.detail as { text: string }).text }, { among: o => o.active || (o.sold?.best || 0) >= 20 })]));
+    const { data } = await admin.from("finder_products").select(PRODUCT).eq("business_id", b).or(`run_id.eq.${run.id},last_at.gte.${new Date(Date.now() - 1.5 * DAY).toISOString()}`).eq("detail->>waiting", "true").limit(60);
+    const nearest = nearestOf(know.own), first = new Map(((data || []) as unknown as ProductRow[]).map(p => [p, rate({ seen: p.seen, offers: p.offers, times: p.times, coverOnly: !!(p.detail as { cover?: boolean }).cover, like: null }, know).rating]));
+    // The best first: the free models that see are few. What is far below the bar is held against ours only when it is called the same.
+    const list = [...first.keys()].sort((x, y) => first.get(y)! - first.get(x)!);
+    const near = new Map(list.map(p => [p.id, nearest({ seen: p.seen, prints: p.prints, text: (p.detail as { text: string }).text }, { among: o => o.active || (o.sold?.best || 0) >= 20, least: first.get(p)! < THINK - 12 ? 0.45 : undefined })]));
     await withThumbs(b, [...near.values()]);
+    const tries = run.counts.judge_tries || 0; let blind = 0, done = 0;
     const left = await each(list, 9, until, async p => {
         const d = p.detail as { cover: boolean; text: string; photos: string[] };
         const pictures = (await Promise.all(d.photos.slice(0, 4).map(openPicture))).filter((x): x is Buffer => !!x), sheet = await sheetOf(pictures);
         if (!sheet) { await admin.from("finder_products").update({ detail: { ...d, waiting: false }, section: "rest" }).eq("id", p.id); return; }
-        const [again, { same: hit, kind: close }] = await Promise.all([
-            spend.ask<Seen>(JUDGE, SEEN_PROMPT, `Text:\n${d.text}`, [sheet], SEEN_SCHEMA),
-            sideBySide(spend, { name: `${p.seen.ar} (${p.seen.en})`, picture: pictures[0] }, near.get(p.id)!),
-        ]);
-        // The first look names things better; the second reads them better (its traits are what the rating was tried on).
-        const seen: Seen = again ? { ...again, ar: p.seen.ar, en: p.seen.en, cost: p.seen.cost ?? again.cost, was: p.seen.was } : p.seen, out = hit ? `عندنا: ${tagOf(hit)}` : outBy(seen, d.text);
+        const { same: hit, kind: close, unseen } = await sideBySide(spend, { name: `${p.seen.ar} (${p.seen.en})`, picture: pictures[0] }, near.get(p.id)!);
+        // Nobody could compare the pictures now: it waits for the next step. In the end its name decides, and the card says so.
+        if (unseen && tries < JUDGES) { blind++; return; }
+        done++;
+        const seen = p.seen, out = hit ? `عندنا: ${tagOf(hit)}` : outBy(seen, d.text);
         if (out) {
             await admin.from("finder_posts").update({ out, product_id: null, own_ref: hit?.ref ?? null }).eq("business_id", b).eq("product_id", p.id);
             await admin.from("finder_products").delete().eq("id", p.id);
@@ -331,15 +343,18 @@ async function stepJudge({ run, spend, until, add }: Work): Promise<Step> {
         }
         const like: Like | null = close ? { ref: close.ref, name: shortName(close), sku: close.skus[0] || null, image: close.image, price: close.price, best: close.sold?.best || 0, net: close.sold?.net ?? null } : null;
         const offers = p.offers.map((o, i) => i === 0 && !o.cost && seen.cost ? { ...o, cost: seen.cost } : o), r = rate({ seen, offers, times: p.times, coverOnly: d.cover, like }, know);
+        if (unseen) r.doubts.unshift(like ? `ممكن يكون عندك: ${tagOf(close!)}` : "ماتقارنش بصور منتجاتك، بص عليه");
         const photos: string[] = [];
         if (r.section !== "rest") for (const [i, pic] of pictures.slice(0, 4).entries()) {
             const small = await smallCopy(pic), path = `${b}/${p.id}/${i + 1}.webp`;
             if (small && !(await admin.storage.from("new-products").upload(path, small, { contentType: "image/webp", cacheControl: "31536000", upsert: true })).error) photos.push(admin.storage.from("new-products").getPublicUrl(path).data.publicUrl);
         }
-        must(await admin.from("finder_products").update({ name: seen.ar, name_en: seen.en, niche: seen.niche, seen, offers, cost: offers.find(o => o.cost)?.cost ?? null, price: r.money?.price ?? null, rating: r.rating, section: r.section, photos, detail: { cover: d.cover, text: d.text, like, ...detailOf(r) }, updated_at: new Date().toISOString() }).eq("id", p.id));
+        must(await admin.from("finder_products").update({ run_id: run.id, name: seen.ar, name_en: seen.en, niche: seen.niche, seen, offers, cost: offers.find(o => o.cost)?.cost ?? null, price: r.money?.price ?? null, rating: r.rating, section: r.section, photos, detail: { cover: d.cover, text: d.text, like, ...detailOf(r) }, updated_at: new Date().toISOString() }).eq("id", p.id));
         add(r.section === "rest" ? "weak" : "kept");
     });
-    return left && !spend.over ? "judge" : "cheap";
+    if (spend.over || run.hops > 26 || !left && !blind) return "cheap";
+    if (blind) { if (done < 3) add("judge_tries"); await breathe(until); }
+    return "judge";
 }
 
 // ---------------------------------------------------------------------------
@@ -351,10 +366,17 @@ async function stepCheap({ run, spend, until, add }: Work): Promise<Step> {
         .map(p => ({ p, others: nearest({ seen: p.seen!, prints: p.prints, text: p.text }, { among: o => p.seen!.cost! < o.cost! * 0.95 && p.seen!.cost! > o.cost! * 0.4, least: 0.24, most: 3 }) })).filter(x => x.others.length);
     await withThumbs(b, list.map(x => x.others));
     const found: PostRow[] = [];
-    await each(list, 14, until, async ({ p, others }) => {
-        const { same } = await sideBySide(spend, { name: `${p.seen!.ar} (${p.seen!.en})`, picture: p.photos[0] }, others);
+    let open = list;
+    for (let k = 0; k < 2 && open.length && Date.now() < until - 8000; k++) {
+        const blind: typeof list = [];
+        await each(open, 14, until, async x => {
+        const { p, others } = x, { same, unseen } = await sideBySide(spend, { name: `${p.seen!.ar} (${p.seen!.en})`, picture: p.photos[0] }, others);
+        if (unseen) blind.push(x);
         if (same) found.push({ ...p, own_ref: same.ref, out: `عندنا: ${tagOf(same)}` });
-    });
+        });
+        open = blind;
+        if (open.length && !k) await breathe(until - 8000);
+    }
     if (found.length) must(await admin.from("finder_posts").upsert(found, { onConflict: "business_id,key" }));
     add("cheap_checked", list.length); add("out:عندنا", found.length);
     return "tell";

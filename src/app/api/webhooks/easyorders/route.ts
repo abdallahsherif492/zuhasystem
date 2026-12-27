@@ -134,17 +134,22 @@ export async function POST(request: Request) {
         // Written the moment a request arrives, before anything that could
         // fail or run out of time: if a request reaches us and then dies, this
         // line is the proof it arrived. (If the business id is wrong the
-        // insert is refused, and the rejection below says so in the logs.)
-        await logIntegrationActivity(businessId, "EasyOrders", "info",
+        // insert is refused, and the rejection below says so in the logs.) On its
+        // way at the same time as the read below: every trip to the database is
+        // a tenth of a second, and they were thirty in a row for one order.
+        const arrived = logIntegrationActivity(businessId, "EasyOrders", "info",
             `Webhook: request arrived${received.easyorders_id ? ` for order ${received.easyorders_id}` : ""}${received.event_type ? ` (${received.event_type})` : ""}`,
             { ...received, host: requestHeaders['host'] ?? null });
 
         // 2. Verify token
-        const { data: business, error: businessError } = await supabase
-            .from('businesses')
-            .select('token:theme_config->>easyorders_token')
-            .eq('id', businessId)
-            .single();
+        const [{ data: business, error: businessError }] = await Promise.all([
+            supabase
+                .from('businesses')
+                .select('token:theme_config->>easyorders_token')
+                .eq('id', businessId)
+                .single(),
+            arrived,
+        ]);
 
         if (dbDown(businessError)) return sendAgain("the store's settings", businessError);
         if (businessError || !business) {
@@ -181,19 +186,49 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Missing order ID' }, { status: 400 });
         }
 
+        const rawItems = payload.cart_items || payload.items || payload.line_items || [];
+        const phone1 = payload.phone || payload.customer?.phone || "";
+        // Helper to normalize strings for better matching
+        const normalizeStr = (str: any) => (str || "").toString().replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+
+        // The variants the order's codes name. They are asked for as written;
+        // only when a code is not found that way (written differently here,
+        // archived, or a bundle's) are all of them read and compared by their
+        // letters and digits. All 665 used to be read for every order.
+        const codes = [...new Set<string>(rawItems.map((item: { variant?: { taager_code?: unknown }; product?: { sku?: unknown }; sku?: unknown }) => String(item.variant?.taager_code || item.product?.sku || item.sku || "").trim()))].filter(c => normalizeStr(c));
+        const variantsOf = () => supabase
+            .from('variants')
+            .select('id, sku, sale_price, cost_price, title, product_id, archived, products(archived, image_url)')
+            .eq('business_id', businessId);
+        // Everything the order needs to know, asked for at once.
         // limit(1): with two copies saved, maybeSingle finds "nothing" and a third is added.
-        const { data: existingOrders, error: existingError } = await supabase
-            .from('orders')
-            .select('id, customer_info, status, created_at, order_items(id)')
-            .eq('easyorders_id', easyOrderId)
-            .eq('business_id', businessId)
-            .order('created_at')
-            .limit(1);
+        const [
+            { data: existingOrders, error: existingError },
+            { data: existingCustomers, error: customerError },
+            { data: defaultCourier, error: courierError },
+            variantsAnswer,
+        ] = await Promise.all([
+            supabase
+                .from('orders')
+                .select('id, customer_info, status, created_at, order_items(id)')
+                .eq('easyorders_id', easyOrderId)
+                .eq('business_id', businessId)
+                .order('created_at')
+                .limit(1),
+            phone1
+                ? supabase.from('customers').select('id').eq('phone', phone1).eq('business_id', businessId).limit(1)
+                : { data: null, error: null },
+            supabase
+                .from('shipping_companies')
+                .select('rates')
+                .eq('business_id', businessId)
+                .eq('is_default', true)
+                .maybeSingle(),
+            variantsOf().in('sku', codes),
+        ]);
         if (dbDown(existingError)) return sendAgain("whether it is already here", existingError);
         const existingOrder = existingOrders?.[0];
 
-        // Extract items
-        const rawItems = payload.cart_items || payload.items || payload.line_items || [];
         // Saved before, but the database went away before its lines were: they are added this time.
         const unfinished = existingOrder && rawItems.length > 0 && !(existingOrder.order_items || []).length
             && String(existingOrder.status).toLowerCase() === 'waiting' && Date.now() - Date.parse(existingOrder.created_at) < 3 * 86_400_000
@@ -216,7 +251,6 @@ export async function POST(request: Request) {
 
         // 3. Customer Info Mapping
         const customerName = payload.full_name || payload.customer_name || payload.customer?.name || "Unknown Customer";
-        const phone1 = payload.phone || payload.customer?.phone || "";
         const phone2 = payload.phone2 || payload.customer?.phone2 || "";
         const address = payload.address || payload.shipping?.address || "";
         const rawGov = payload.government || payload.governorate || payload.shipping?.city || payload.city || "";
@@ -245,12 +279,6 @@ export async function POST(request: Request) {
         // Let's create or find the customer based on phone number and business ID
         let customerId = null;
         if (phone1) {
-            const { data: existingCustomers, error: customerError } = await supabase
-                .from('customers')
-                .select('id')
-                .eq('phone', phone1)
-                .eq('business_id', businessId)
-                .limit(1);
             if (dbDown(customerError)) return sendAgain("the customer", customerError);
 
             if (existingCustomers && existingCustomers.length > 0) {
@@ -295,12 +323,6 @@ export async function POST(request: Request) {
         // that never appeared, which flatters profit on every report that uses it.
         let actualShippingCost = 0;
         try {
-            const { data: defaultCourier, error: courierError } = await supabase
-.from('shipping_companies')
-                .select('rates')
-                .eq('business_id', businessId)
-                .eq('is_default', true)
-                .maybeSingle();
             // Not «no rate»: the courier's fee would be missing from the books again.
             if (dbDown(courierError)) return sendAgain("the courier's rates", courierError);
 
@@ -326,21 +348,9 @@ export async function POST(request: Request) {
         let roundedBy = 0;
         let calculatedTotalCost = 0;
 
-        // Helper to normalize strings for better matching
-        const normalizeStr = (str: any) => (str || "").toString().replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-
-        // The variants the order's codes name. They are asked for as written;
-        // only when a code is not found that way (written differently here,
-        // archived, or a bundle's) are all of them read and compared by their
-        // letters and digits. All 665 used to be read for every order.
-        const codes = [...new Set<string>(rawItems.map((item: { variant?: { taager_code?: unknown }; product?: { sku?: unknown }; sku?: unknown }) => String(item.variant?.taager_code || item.product?.sku || item.sku || "").trim()))].filter(c => normalizeStr(c));
-        const variantsOf = () => supabase
-            .from('variants')
-            .select('id, sku, sale_price, cost_price, title, product_id, archived, products(archived)')
-            .eq('business_id', businessId);
         const isOff = (v: { archived: boolean | null; products: unknown }) =>
             v.archived === true || (Array.isArray(v.products) ? v.products[0] : v.products as { archived?: boolean | null } | null)?.archived === true;
-        let { data: allVariants, error: variantsError } = await variantsOf().in('sku', codes);
+        let { data: allVariants, error: variantsError } = variantsAnswer;
         const found = new Set((allVariants || []).filter(v => !isOff(v)).map(v => normalizeStr(v.sku)));
         if (variantsError || codes.some(c => !found.has(normalizeStr(c)))) ({ data: allVariants, error: variantsError } = await variantsOf());
         // Without them every line would be saved as «unknown product».
@@ -572,30 +582,28 @@ const bundlesBySku = bundleSkuIndex(bundles);
         // The product's main picture (thumb) first, then its others; the first
         // that opens is kept. Products that have one are skipped.
         try {
+            const pictureOf = (v: { products: unknown }) => (Array.isArray(v.products) ? v.products[0] : v.products as { image_url?: string | null } | null)?.image_url;
             const wanted = new Map<string, unknown[]>();
             for (const item of rawItems) {
                 const sku = normalizeStr(item.variant?.taager_code || item.product?.sku || item.sku || "");
                 const v = sku ? variantsMap.get(sku) : null;
-                if (v?.product_id && !wanted.has(v.product_id)) wanted.set(v.product_id, [item.thumb, ...productPhotoCandidates(item.product)]);
+                if (v?.product_id && !pictureOf(v) && !wanted.has(v.product_id)) wanted.set(v.product_id, [item.thumb, ...productPhotoCandidates(item.product)]);
             }
-            if (wanted.size) {
-                const { data: bare } = await supabase.from("products").select("id").in("id", [...wanted.keys()]).is("image_url", null);
-                for (const { id } of bare || []) {
-                    const url = await firstWorkingImage(wanted.get(id) as string[]);
-                    if (url) await supabase.from("products").update({ image_url: url }).eq("id", id).eq("business_id", businessId).is("image_url", null);
-                }
+            for (const [id, pictures] of wanted) {
+                const url = await firstWorkingImage(pictures as string[]);
+                if (url) await supabase.from("products").update({ image_url: url }).eq("id", id).eq("business_id", businessId).is("image_url", null);
             }
         } catch { /* before 20261125: no column yet */ }
 
-        // The WhatsApp confirmation, now that the items are in (20261125).
-        try { await processOutbox({ orderId: newOrder.id }); } catch (e) { console.error("WhatsApp confirmation:", e); }
-
-        // Whoever was a "missed order" with this phone has now ordered
-        // (20261025_missed_leads.sql; harmless before it is run).
-        if (phone1) {
-            const { error: leadErr } = await supabase.rpc("missed_leads_mark_converted", { p_business_id: businessId, p_phone: phone1, p_order_id: newOrder.id });
-            if (leadErr && !/missed_leads_mark_converted|schema cache/i.test(leadErr.message)) console.error("[EasyOrders] missed lead link failed:", leadErr.message);
-        }
+        await Promise.all([
+            // The WhatsApp confirmation, now that the items are in (20261125).
+            processOutbox({ orderId: newOrder.id }).catch(e => console.error("WhatsApp confirmation:", e)),
+            // Whoever was a "missed order" with this phone has now ordered
+            // (20261025_missed_leads.sql; harmless before it is run).
+            phone1 && supabase.rpc("missed_leads_mark_converted", { p_business_id: businessId, p_phone: phone1, p_order_id: newOrder.id }).then(({ error: leadErr }) => {
+                if (leadErr && !/missed_leads_mark_converted|schema cache/i.test(leadErr.message)) console.error("[EasyOrders] missed lead link failed:", leadErr.message);
+            }),
+        ]);
 
         await log("success", `new order #${String(newOrder.id).slice(0, 8)} from EasyOrders (${totalAmount} EGP, ${processedItems.length} item${processedItems.length === 1 ? "" : "s"})`,
             { order_id: newOrder.id, took_ms: Date.now() - startedAt });

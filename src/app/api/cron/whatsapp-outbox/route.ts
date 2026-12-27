@@ -17,45 +17,62 @@ import { runSalesReplies } from "@/lib/ai/sales-agent";
 import { runCourierWatch } from "@/lib/shipping/courier-watch";
 import { runStep } from "@/lib/finder/run";
 import { runAdsDaily } from "@/lib/ads/autopilot";
+import { runAutoSync } from "@/lib/shipping/auto-sync";
+import { scoreTargets } from "@/lib/hr/score-targets";
+import { purgeOldRequestMedia } from "@/lib/requests/server";
 
 /**
  * Sends the queued WhatsApp messages (lib/whatsapp/outbox.ts).
- * GET: the hourly run (netlify/functions/whatsapp-outbox.mjs), which also
- * runs the «مردش بعد N ساعة» rules.
- * POST: the database, the moment a message is queued (20261126); it signs
- * with the key kept in app_hooks, which only the server can read.
+ * POST: the database, the moment a message is queued (20261126), and for
+ * everything on a clock (20270111); it signs with the key kept in app_hooks,
+ * which only the server can read. Timers of the site's own cost twice: the
+ * timer's function waits, and is paid for, while this one works.
+ * GET: the hourly run by hand, with CRON_SECRET.
  */
 
 export const maxDuration = 60;
 
+/** Its result, or `fallback` with the error in the log: one task that fails stops none of the others. */
+async function safely<T>(name: string, task: () => Promise<T>, fallback: T): Promise<T> {
+    try { return await task(); } catch (e) { console.error(`whatsapp ${name}`, e); return fallback; }
+}
+
+/** The hourly run (cron `site-hourly`, 20270111). What may write to the same customer goes one after the other; the rest side by side. */
+async function hourly() {
+    const customers = async () => {
+        const r = await processOutbox();
+        // The rules «العميل مردش بعد N ساعة» (hourly is enough for hours).
+        await safely("timed rules", runTimedFlows, undefined);
+        await safely("prepay timers", runPrepayTimers, undefined);
+        // «التأكيد على 3 مراحل»: one reminder to whoever stopped in the middle (lib/whatsapp/confirm-timers.ts).
+        await safely("confirm timers", runConfirmTimers, undefined);
+        // Offer buttons tapped but not answered (lib/whatsapp/upsell.ts).
+        const taps = await safely<string[]>("missed taps", answerMissedTaps, []);
+        // «آخر فرصة» orders that never answered on WhatsApp (lib/whatsapp/silent-cancel.ts).
+        const silent = await safely<{ business: string; cancelled: string[] }[]>("silent cancel", cancelSilentLastChance, []);
+        return { ...r, taps, silent };
+    };
+    const [r, starts, workload, warmed, feed] = await Promise.all([
+        customers(),
+        // The day's «جاهز» message to the shipping team whose shift just started.
+        safely<string[]>("team starts", sendDueShiftStarts, []),
+        // «تنبيهات ضغط الشغل»: late work, to the moderators on shift, a few times a day at most.
+        safely<WorkloadResult[]>("workload alerts", sendWorkloadAlerts, []),
+        // New products' pictures (and ones near Meta's 30 days) uploaded ahead, a few an hour.
+        safely("media warm-up", () => warmProductPictures(8), 0),
+        // «منتجات الموردين» left from a run (a closed window, or Meta refusing): sent when they can be.
+        safely<FeedResult[]>("supplier feed", sendSupplierFeeds, []),
+        // Once a day: pictures and videos of return/exchange requests closed more than 60 days ago leave storage.
+        new Date().getUTCHours() === 3 ? safely("request media purge", purgeOldRequestMedia, 0) : 0,
+    ]);
+    return { ...r, starts, workload, warmed, feed };
+}
+
 export async function GET(request: Request) {
     const caller = await resolveCronCaller(request);
     if (caller.kind !== "scheduler") return NextResponse.json({ error: "scheduler only" }, { status: 401 });
-    const r = await processOutbox();
-    // The rules «العميل مردش بعد N ساعة» (hourly is enough for hours).
-    try { await runTimedFlows(); } catch (e) { console.error("whatsapp timed rules", e); }
-    try { await runPrepayTimers(); } catch (e) { console.error("whatsapp prepay timers", e); }
-    // «التأكيد على 3 مراحل»: one reminder to whoever stopped in the middle (lib/whatsapp/confirm-timers.ts).
-    try { await runConfirmTimers(); } catch (e) { console.error("whatsapp confirm timers", e); }
-    // Offer buttons tapped but not answered (lib/whatsapp/upsell.ts).
-    let taps: string[] = [];
-    try { taps = await answerMissedTaps(); } catch (e) { console.error("whatsapp missed taps", e); }
-    // «آخر فرصة» orders that never answered on WhatsApp (lib/whatsapp/silent-cancel.ts).
-    let silent: { business: string; cancelled: string[] }[] = [];
-    try { silent = await cancelSilentLastChance(); } catch (e) { console.error("whatsapp silent cancel", e); }
-    // The day's «جاهز» message to the shipping team whose shift just started.
-    let starts: string[] = [];
-    try { starts = await sendDueShiftStarts(); } catch (e) { console.error("whatsapp team starts", e); }
-    // «تنبيهات ضغط الشغل»: late work, to the moderators on shift, a few times a day at most.
-    let workload: WorkloadResult[] = [];
-    try { workload = await sendWorkloadAlerts(); } catch (e) { console.error("whatsapp workload alerts", e); }
-    // New products' pictures (and ones near Meta's 30 days) uploaded ahead, a few an hour.
-    let warmed = 0;
-    try { warmed = await warmProductPictures(8); } catch (e) { console.error("whatsapp media warm-up", e); }
-    // «منتجات الموردين» left from a run (a closed window, or Meta refusing): sent when they can be.
-    let feed: FeedResult[] = [];
-    try { feed = await sendSupplierFeeds(); } catch (e) { console.error("whatsapp supplier feed", e); }
-    return NextResponse.json({ ...r, taps, silent, starts, workload, warmed, feed }, { status: r.ok ? 200 : 500 });
+    const r = await hourly();
+    return NextResponse.json(r, { status: r.ok ? 200 : 500 });
 }
 
 let hookKey: { at: number; secret: string } | null = null;
@@ -72,7 +89,12 @@ export async function POST(request: Request) {
     if (!key) return NextResponse.json({ error: "no key" }, { status: 401 });
     if (!(await hookKeyIs(key))) return NextResponse.json({ error: "bad key" }, { status: 401 });
     // The supplier products' task finished a run (supplier_feed insert, 20261207).
-    const body = await request.json().catch(() => null) as { supplier_feed?: boolean; ai_sales?: boolean; courier_watch?: boolean; ads_daily?: boolean; submit_templates?: string; templates?: string[]; confirm_waiting?: string; max?: number; dry?: boolean; product_finder?: string } | null;
+    const body = await request.json().catch(() => null) as { hourly?: boolean; auto_sync?: boolean; targets?: boolean; supplier_feed?: boolean; ai_sales?: boolean; courier_watch?: boolean; ads_daily?: boolean; submit_templates?: string; templates?: string[]; confirm_waiting?: string; max?: number; dry?: boolean; product_finder?: string } | null;
+    if (body?.hourly) return NextResponse.json(await hourly());
+    // The couriers' statuses onto the orders, every half hour (lib/shipping/auto-sync.ts).
+    if (body?.auto_sync) return NextResponse.json({ synced: await runAutoSync() });
+    // The moderators' finished shifts, every three hours (lib/hr/score-targets.ts).
+    if (body?.targets) return NextResponse.json({ targets: await scoreTargets() });
     if (body?.supplier_feed) return NextResponse.json({ feed: await sendSupplierFeeds() });
     // A chat nobody answered for the AI's delay (ai_sales_tick, 20261220): «البائع الذكي».
     if (body?.ai_sales) return NextResponse.json({ ai: await runSalesReplies() });

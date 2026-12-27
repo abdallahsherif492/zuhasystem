@@ -82,21 +82,18 @@ async function telegraphUpdates(businessId: string, reads: SyncReads): Promise<{
             fetchedShipments: accurateShipments.map(s => ({ ref: s.zuhaRef || s.refNumber, code: s.status?.code, name: s.status?.name }))
         };
 
-        // --- DEBUG LOGGING ---
-        await logIntegrationActivity(businessId, "Telegraph", "info", `[DEBUG] Fetched ${accurateShipments.length} matching shipments for ${refNumbers.length} active refNumbers.`, debugInfo);
-        // ---------------------
-
         const updates: SyncPreviewItem[] = [];
+        const byRef = new Map(accurateShipments.map(s => [(s.zuhaRef || s.refNumber).toLowerCase(), s]));
 
         for (const order of orders) {
-            const shortId = order.ref_code || order.id.substring(0, 8);
-            const accurateMatch = accurateShipments.find(s => {
-                const matchRef = s.zuhaRef ? s.zuhaRef : s.refNumber;
-                return matchRef && matchRef.toLowerCase() === shortId.toLowerCase();
-            });
+            const accurateMatch = byRef.get((order.ref_code || order.id.substring(0, 8)).toLowerCase());
 
             if (accurateMatch) {
                 const newStatus = mapAccurateStatusToZuha(accurateMatch.status.code, accurateMatch.status.name);
+                // A stop in a warehouse or between branches says nothing new about a parcel that failed or is on its
+                // way back: only the courier going out with it again (OTD) does. It read them as «Shipped», and the
+                // courier watch turned them back three minutes later.
+                if (newStatus === "Shipped" && order.status !== "Prepared" && accurateMatch.status.code !== "OTD") continue;
                 if (newStatus && newStatus !== order.status) {
                     updates.push({
                         orderId: order.id,
@@ -237,6 +234,8 @@ export async function applyShippingUpdatesAction(updates: SyncPreviewItem[], bus
             }
         );
 
+        // What each change sets off, waited for at the end: a server that has answered may stop at once.
+        const after: Promise<unknown>[] = [];
         for (const update of updates) {
             const updatePayload: any = { status: update.newStatus };
             // Orders sent to Turbo from here already carry Turbo as their
@@ -264,20 +263,20 @@ export async function applyShippingUpdatesAction(updates: SyncPreviewItem[], bus
                     ]
                 });
 
-                syncStatusToEasyOrders(update.orderId, update.newStatus, businessId).catch(err => {
-
+                after.push(syncStatusToEasyOrders(update.orderId, update.newStatus, businessId).catch(err => {
                     console.error("Failed to sync status to EasyOrders:", err);
-                });
+                }));
 
                 // VROBO Integration for problematic orders
                 if (update.newStatus === "Returning" || update.newStatus === "Hold To redeliver") {
-                    processOrderForVrobo(update.orderId).catch(err => {
+                    after.push(processOrderForVrobo(update.orderId).catch(err => {
                         console.error("Failed to process VROBO sync:", err);
-                    });
+                    }));
                 }
             }
         }
 
+        await Promise.all(after);
         if (updates.length > 0) {
             logIntegrationActivity(businessId, "Telegraph", "success", `Successfully synced ${updates.length} orders.`, { updates });
         }

@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { canOpenPage } from "@/lib/navigation-access";
 import { useStarterMode, STARTER_PAGES } from "@/hooks/use-starter-mode";
 import { Button } from "@/components/ui/button";
-import { LayoutDashboard, AlertTriangle, Package, ShoppingCart, Settings, Users, Truck, Banknote, LineChart, ShoppingBag, Megaphone, Box, DollarSign, ShieldCheck, FileText, Ticket, CreditCard, Clock, Inbox, Calendar, LogOut, Globe, ChevronDown, ChevronRight, BarChart3, PieChart, History, BookOpen, Wallet, Upload, LifeBuoy, XCircle, Layers, Target, MessageCircle, RotateCcw, PackageSearch, Workflow } from "lucide-react";
+import { LayoutDashboard, AlertTriangle, Package, ShoppingCart, Settings, Users, Truck, Banknote, LineChart, ShoppingBag, Megaphone, Box, DollarSign, ShieldCheck, FileText, Ticket, CreditCard, Clock, Inbox, Calendar, LogOut, Globe, ChevronDown, ChevronRight, BarChart3, PieChart, History, BookOpen, Wallet, Upload, LifeBuoy, XCircle, Layers, Target, MessageCircle, RotateCcw, Bot, PackageSearch, Workflow } from "lucide-react";
 
 import Image from "next/image";
 import { useState, useEffect } from "react";
@@ -118,6 +118,7 @@ export function SidebarContent({ onLinkClick }: { onLinkClick?: () => void }) {
                 { title: t("Dashboard"), href: "/dashboard", icon: LayoutDashboard, exactMatch: true },
                 // A few decisions a day, so it sits where it is seen, not inside the catalog's closed group.
                 { title: "منتجات جديدة", href: "/new-products", icon: PackageSearch, adminOnly: true },
+                { title: "مساعد البحث", href: "/assistant", icon: Bot, adminOnly: true },
                 { title: t("Start here"), href: "/getting-started", icon: BookOpen },
                 { title: t("System Guide"), href: "/guide", icon: BookOpen },
                 { title: t("My day"), href: "/my-hr/today", icon: Target },

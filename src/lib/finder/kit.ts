@@ -32,7 +32,7 @@ export async function writeKit(businessId: string, id: string): Promise<Kit | { 
     const k = await spend.ask<Omit<Kit, "code"> & { letters: string }>(JUDGE, KIT_PROMPT.replace("«زُهى»", `«${biz?.name || "المتجر"}»`),
         `Product: ${p.name} (${seen.en})\nSelling price: ${p.price ?? "unknown"} EGP\nSupplier's text:\n${(p.detail as { text?: string }).text || ""}\n\nThe shop's list (code: name):\n${top.map(o => `${o.skus[0]}: ${shortName(o)}`).join("\n")}`,
         sheet ? [sheet] : [], KIT_SCHEMA, { maxTokens: 1200, temperature: 0.4 });
-    await logRun({ businessId, kind: "product_finder", model: JUDGE, inputTokens: spend.tokensIn, outputTokens: spend.tokensOut, cost: spend.cost, ok: !!k, error: spend.last || null, summary: `kit: ${p.name}`.slice(0, 80) });
+    await logRun({ businessId, kind: "product_finder", model: spend.model || JUDGE, inputTokens: spend.tokensIn, outputTokens: spend.tokensOut, cost: spend.cost, ok: !!k, error: spend.last || null, summary: `kit: ${p.name}`.slice(0, 80) });
     if (!k) return { error: spend.last === NO_CREDIT ? NO_CREDIT : "الوصف ماتكتبش دلوقتي، جرّب تاني كمان شوية." };
     const pair = top.find(o => o.skus.some(s => s.toLowerCase() === k.pair.trim().toLowerCase()))?.skus[0] || "";
     const kit: Kit = { en: k.en, code: codeOf(k.letters, taken), line: k.line, about: k.about, points: k.points.slice(0, 5), uses: k.uses, hooks: k.hooks.slice(0, 3), pair, pair_why: pair ? k.pair_why : "" };

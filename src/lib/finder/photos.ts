@@ -1,4 +1,5 @@
 import type Sharp from "sharp";
+import { admin } from "@/lib/whatsapp/server";
 
 /**
  * The pictures of «منتجات جديدة»: one sheet for the model to look at, a fingerprint to know the same picture from another
@@ -58,4 +59,9 @@ export function apart(a: string | null | undefined, b: string | null | undefined
 /** A small copy to keep: ~30 KB. */
 export async function smallCopy(picture: Buffer, side = 560): Promise<Buffer | null> {
     try { return await (await sharp())(picture).rotate().flatten({ background: white }).resize(side, side, { fit: "inside", withoutEnlargement: true }).webp({ quality: 72 }).toBuffer(); } catch { return null; }
+}
+/** Our own small copy in the bucket; its public link. */
+export async function keepPicture(picture: Buffer, path: string, side: number): Promise<string | null> {
+    const small = await smallCopy(picture, side), bucket = admin.storage.from("new-products");
+    return small && !(await bucket.upload(path, small, { contentType: "image/webp", cacheControl: "31536000", upsert: true })).error ? bucket.getPublicUrl(path).data.publicUrl : null;
 }
