@@ -11,7 +11,7 @@ export interface Shot {
     id: string; kind: "photo" | "video" | "link";
     /** Where it is shown from. */ src: string; thumb: string | null; /** Whose it is: the supplier, a factory, «مرفوع». */ from: string; /** The page it was found on. */ page?: string; title?: string; secs?: number | null;
     /** The owner chose it; the first picture chosen is the main one. */ on: boolean;
-    /** Our copy, until the store and Meta have theirs. */ path?: string; /** The store's own link to it. */ hosted?: string; /** Meta's id of the video, and the picture it chose for it. */ meta?: string; cover?: string;
+    /** Our copy, until it has a lasting home and Meta has its own. */ path?: string; /** Its lasting link, that the store's page shows (home.ts), and the video as it was sent. */ hosted?: string; full?: string; /** Meta's id of the video, and the picture it chose for it. */ meta?: string; cover?: string;
     /** What a model that sees said is in it, and what is written on it that is not ours: another shop's name or number, or another language. */ says?: string; mark?: "brand" | "tongue";
 }
 export type Look = "cream" | "sage" | "blush" | "night";
@@ -28,7 +28,7 @@ export interface Check { say: string; ok: boolean; note?: string }
 export interface Camp { id: string; set?: string; ads: string[]; /** What it was made of: another text or budget makes another campaign. */ of: string; startAt?: string | null; checks: Check[]; ready: boolean; on: boolean; onAt?: string; /** Read from Meta when asked. */ now?: { spend: number; buys: number; clicks: number; ctr: number; status: string; at: string } | null }
 /** What is being done now, one step a call. */
 export interface Job { kind: "look" | "page" | "ads" | "store" | "camp"; step: number; say: string; at: string; tries: number; /** The owner's own words for it. */ wish?: string; /** What was wrong with the last try. */ wrong?: { at: string; say: string }[]; draft?: unknown;
-    /** Times the free models were busy. */ waits?: number; /** How many times what the second reader doubted was written again. */ again?: number; /** What comes after it by itself. */ then?: "camp"; /** The pictures that went to the store, in order. */ sent?: string[] }
+    /** Times the free models were busy. */ waits?: number; /** How many times what the second reader doubted was written again. */ again?: number; /** What comes after it by itself. */ then?: "camp" }
 
 export interface Launch {
     /** From «منتجات جديدة». */ productId: string | null; /** The supplier's post. */ link: string | null; vendor: string; picture: string | null;
@@ -37,7 +37,7 @@ export interface Launch {
     look: Look; voice: Voice;
     shots: Shot[]; looked: boolean;
     page: PageText | null; ad: AdPlan | null;
-    made: { system?: string; store?: { id: string; slug: string; url: string; shelf?: string | null; hidden: boolean; /** What its page was made of. */ of: string; checks?: Check[] } } | null; camp: Camp | null;
+    made: { system?: string; /** The draft on Shopify that holds its pictures. */ home?: string; store?: { id: string; slug: string; url: string; shelf?: string | null; hidden: boolean; /** What its page was made of. */ of: string; checks?: Check[] } } | null; camp: Camp | null;
     job: Job | null; fault: string | null;
 }
 export interface LaunchView extends Launch { id: string; rev: number; chatId: string | null; at: string; closed: boolean; /** To work the profit out as the price is typed. */ sums: Facts | null; working: boolean; /** Words neither the shop nor the product ever used: worth a look. */ odd: string[]; /** Something changed after it went up. */ stale: { store: boolean; camp: boolean } }

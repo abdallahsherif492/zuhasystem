@@ -3,11 +3,11 @@ import { codeOf } from "@/lib/finder/kit";
 import { plain } from "@/lib/finder/words";
 import { flat } from "./rules";
 import { aboutHtml, mediaFor, metaOf, pageHtml, scopeOf } from "./page";
-import type { Launch, PageText, Shot } from "./types";
+import type { Launch, PageText } from "./types";
 
 /**
- * The product in our system and in the store (EasyOrders' own API). It goes up hidden, its page is put on once the store has its own
- * copies of the pictures, and it is shown only after everything was read back and is right: no customer meets half a page.
+ * The product in our system and in the store (EasyOrders' own API). It goes up hidden with pictures that have a lasting home (home.ts:
+ * it copies none itself), then its page is put on, and it is shown only after everything was read back and is right: no customer meets half a page.
  */
 
 const HOST = "https://api.easy-orders.net/api/v1/external-apps";
@@ -66,7 +66,7 @@ export async function findPlaced(key: string, slug: string): Promise<{ found: Js
 const htmlOf = (d: Json) => ((d.features as { type?: string; html?: string }[] | undefined) || []).filter(f => f?.type === "html").map(f => String(f.html || "")).join("\n");
 /** Made from here: still hidden with this code on it, or with this page on it. Any other product at that address is somebody's work and is not touched. */
 const isOurs = (d: Json, l: Launch) => htmlOf(d).includes(scopeOf(l.code)) || d.hidden === true && (String(d.sku || "").trim().toUpperCase() === l.code || String(d.name || "").trim().toUpperCase().endsWith(l.code)) && !htmlOf(d);
-/** First: hidden and without its page, so that the store makes its own copies of the pictures. */
+/** First: hidden and without its page. */
 export async function placeIt(key: string, l: Launch, p: PageText, links: string[]): Promise<Placed | { error: string }> {
     const slug = slugOf(l.en, l.code), was = await findPlaced(key, slug);
     if ("error" in was) return was;
@@ -81,12 +81,11 @@ export async function placeIt(key: string, l: Launch, p: PageText, links: string
     return r.data.id ? { id: String(r.data.id), slug: String(r.data.slug || slug), url: "", shelf, pictures: picturesIn(r.data) } : { error: "ايزي أوردرز مارجعش رقم المنتج." };
 }
 export const readPlaced = (key: string, id: string) => call(key, "GET", `products/${id}`);
-/** Other pictures on a product that is up (`null`: only read which it has now). The rest of it is sent back as it is. */
-export async function addPictures(key: string, id: string, links: string[] | null): Promise<Placed | { error: string }> {
+/** Other pictures on a product that is up. The rest of it is sent back as it is. */
+async function addPictures(key: string, id: string, links: string[]): Promise<Placed | { error: string }> {
     const now = await readPlaced(key, id);
     if (!now.ok) return { error: now.error };
     const of = (d: Json): Placed => ({ id, slug: String(d.slug || ""), url: "", shelf: (d.categories as { id: string }[] | undefined)?.[0]?.id ?? null, pictures: picturesIn(d) });
-    if (!links) return of(now.data);
     const { created_at: _c, updated_at: _u, ...rest } = now.data, r = await call(key, "PATCH", `products/${id}`, { ...rest, thumb: links[0], images: links.slice(1) });
     return r.ok ? of({ ...now.data, ...r.data }) : { error: r.error };
 }
@@ -102,12 +101,20 @@ export async function dressIt(key: string, l: Launch, p: PageText, at: Placed, h
     const r = await call(key, "PATCH", `products/${at.id}`, { ...keepOf, ...body, features: [...mine, ...theirs.map((f, i) => ({ ...f, position: mine.length + i }))] });
     return r.ok ? { ok: true } : { error: r.error };
 }
+/** Whether a link opens. A first connection that is cut after half a second says nothing about it (seen 28 Dec 2026): it is asked three times. */
+export async function opens(url: string): Promise<boolean> {
+    for (let i = 0; i < 3; i++) {
+        if (i) await new Promise(ok => setTimeout(ok, 700));
+        if (await fetch(url, { headers: { Range: "bytes=0-50" }, cache: "no-store", signal: AbortSignal.timeout(6_000) }).then(async x => { await x.body?.cancel(); return x.ok; }).catch(() => false)) return true;
+    }
+    return false;
+}
 /** Read back, line by line. */
 export async function checkPlaced(key: string, l: Launch, p: PageText, at: Placed, shown: boolean): Promise<{ say: string; ok: boolean; note?: string }[]> {
     const r = await readPlaced(key, at.id);
     if (!r.ok) return [{ say: "المنتج بيتقري من الستور", ok: false, note: r.error }];
     const d = r.data, html = htmlOf(d), read = flat(html.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'")).replace(/\s+/g, " "), order = (d.features as { type: string }[] | undefined)?.some(f => f.type === "product_details_and_checkout_form"), m = mediaFor(l), files = [m.main, ...m.pics, m.film].flatMap(s => s?.hosted ? [s.hosted] : []);
-    const open = await Promise.all(files.map(u => fetch(u, { method: "GET", headers: { Range: "bytes=0-50" }, signal: AbortSignal.timeout(10_000) }).then(x => x.ok).catch(() => false)));
+    const open = await Promise.all(files.map(opens));
     return [
         { say: "السعر في الستور هو السعر اللي حددته", ok: Number(d.price) === l.price, note: Number(d.price) === l.price ? undefined : `مكتوب ${d.price}` },
         { say: "الصفحة راكبة على المنتج", ok: html.includes(scopeOf(l.code)) && [p.hook, p.scene.title, p.order.title].every(t => read.includes(flat(t).replace(/\s+/g, " ").trim())) },
@@ -115,13 +122,6 @@ export async function checkPlaced(key: string, l: Launch, p: PageText, at: Place
         { say: "الصور والفيديو بيفتحوا من الستور", ok: open.length > 0 && open.every(Boolean) },
         { say: shown ? "المنتج ظاهر للعملاء" : "المنتج مخفي لحد ما يكمل", ok: (d.hidden === true) !== shown },
     ];
-}
-
-/** Which of the store's links is which of our pictures: it keeps the order they were sent in. */
-export function hostedIn(shots: Shot[], sent: Shot[], links: string[]): Shot[] | null {
-    if (links.length !== sent.length) return null;
-    const at = new Map(sent.map((s, i) => [s.id, links[i]]));
-    return shots.map(s => at.has(s.id) ? { ...s, hosted: at.get(s.id)! } : s);
 }
 
 // ---------------------------------------------------------------------------

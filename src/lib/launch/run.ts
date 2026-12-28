@@ -8,8 +8,9 @@ import { Spend } from "@/lib/finder/ask";
 import { openPicture, sheetOf } from "@/lib/finder/photos";
 import { checkCampaign, dropUnused, makeAd, makeCampaign, makeSet, madeOf, metaAccountOf, numbersNow, sendVideo, senderOf, turn, videoNow } from "./campaign";
 import { arrived, doorFor, forget, joined, keep, linksTo, linkTo, shotId, supplierShots, webShots } from "./films";
+import { homeFor, keptAt, sendHome, shopOf } from "./home";
 import { adFaults, markOf, pageFaults, type Fault } from "./rules";
-import { addPictures, checkPlaced, codesOf, dressIt, freeCode, hostedIn, linkFinder, placeIt, storeKey, systemProduct, type Placed } from "./store";
+import { checkPlaced, codesOf, dressIt, freeCode, linkFinder, placeIt, storeKey, systemProduct, type Placed } from "./store";
 import { adShots, before, picked, stageOf, type AdPlan, type AdText, type Audience, type Job, type Launch, type LaunchLine, type LaunchView, type Look, type PageText, type Shot } from "./types";
 import { lined, knownOf, oddIn, onlyThat, onlyThere, placesIn, plainPage, put, readOver, toLookAt, wordsOf, writeAds, writePage, type Hand } from "./words";
 
@@ -297,26 +298,39 @@ const STEPS: Record<Do, (r: Row, j: Job) => Promise<Step>> = {
         if (j.step === 0) { const s = await systemProduct(b, l, p); return "error" in s ? fail(s.error) : on("بيجهّز الصور والفيديو", 1, x => { x.made = { ...x.made, system: s.id }; }); }
         if (j.step === 1) {
             const one = files.find(s => !s.path && !s.hosted || s.kind === "photo" && !s.hosted && !s.path?.endsWith(`${s.id}.jpg`));
-            if (!one) return on(at ? "بيبعت الصور الجديدة للستور" : "بينزّل المنتج في الستور، مخفي", 2);
+            if (!one) return on("بيحفظ الصور في مكان دايم", 2, undefined, { tries: 0 });
             // Pictures by fours; a video alone.
             const lot = one.kind === "photo" ? files.filter(s => s.kind === "photo" && !s.hosted && !s.path?.endsWith(`${s.id}.jpg`)).slice(0, 4) : [one], got = await Promise.all(lot.map(s => keep(r.id, s))), bad = got.find((g): g is Bad => "error" in g);
             return bad ? fail(bad.error) : on("بيجهّز الصور والفيديو", 1, x => { x.shots = x.shots.map(s => { const i = lot.findIndex(o => o.id === s.id); return i >= 0 ? { ...s, path: (got[i] as { path: string }).path } : s; }); });
         }
-        if (j.step === 2) {
-            const fresh = files.filter(s => !s.hosted);
-            if (at && !fresh.length) return on("بيركّب الصفحة", 4);
-            const links = await Promise.all(files.map(s => s.hosted || linkTo(s.path!, 24)));
-            if (links.some(x => !x)) return fail("صورة من الصور مش موجودة عندنا. دوس تاني.");
-            const placed = at ? await addPictures(key, at.id, links as string[]) : await placeIt(key, l, p, links as string[]);
-            if ("error" in placed) return fail(placed.error);
-            return on("الستور بياخد نسخته من الصور", 3, x => { x.made = { ...x.made, store: { ...(at || { slug: placed.slug, url: "", of: "", hidden: true }), id: placed.id, shelf: placed.shelf ?? at?.shelf ?? null } }; }, { sent: files.map(s => s.id), tries: 0 });
-        }
-        if (j.step === 3) {
-            const now = await addPictures(key, at!.id, null);
-            if ("error" in now) return fail(now.error);
-            const sent = (j.sent || []).flatMap(id => l.shots.find(s => s.id === id) || []), shots = hostedIn(l.shots, sent, now.pictures), own = shots && sent.every(s => { const u = shots.find(x => x.id === s.id)?.hosted || ""; return u && !/\/storage\/v1\//.test(u); });
-            if (!own) return j.tries >= 5 ? fail("الستور ماخدش نسخته من الصور. جرّب تاني كمان شوية.") : (await new Promise(ok => setTimeout(ok, 2500)), on("الستور بياخد نسخته من الصور", 3, undefined, { tries: j.tries + 1 }));
-            return on("بيركّب الصفحة", 4, x => { const m = new Map(shots.map(s => [s.id, s.hosted])); x.shots = x.shots.map(s => m.get(s.id) ? { ...s, hosted: m.get(s.id) } : s); });
+        // The store copies nothing: each picture and video gets a lasting link first, and the page is made of those.
+        if (j.step === 2 || j.step === 3) {
+            const fresh = files.filter(s => !s.hosted), say = "بيحفظ الصور في مكان دايم";
+            if (!fresh.length) {
+                if (at) return on("بيركّب الصفحة", 4);
+                const placed = await placeIt(key, l, p, files.map(s => s.hosted!));
+                return "error" in placed ? fail(placed.error) : on("بيركّب الصفحة", 4, x => { x.made = { ...x.made, store: { slug: placed.slug, url: "", of: "", hidden: true, id: placed.id, shelf: placed.shelf ?? null } }; });
+            }
+            const shop = await shopOf(b), home = l.made?.home;
+            if ("error" in shop) return fail(shop.error);
+            if (!home) { const h = await homeFor(shop, r.id, `${l.name} ${l.code}`); return "error" in h ? fail(h.error) : on(say, 2, x => { x.made = { ...x.made, home: h.id }; }); }
+            const have = await keptAt(shop, home);
+            // Somebody deleted it: another is made, and all of them are sent again.
+            if ("error" in have) return have.gone ? on(say, 2, x => { x.made = { ...x.made, home: undefined }; }) : fail(have.error);
+            const next = fresh.find(s => !have.has(s.id) || have.get(s.id)!.failed);
+            if (next) {
+                const bad = have.get(next.id)?.failed;
+                if (bad && (j.step === 3 || j.tries > 1)) return fail(`${next.kind === "video" ? "فيديو" : "صورة"} من اللي اخترتهم مارضيش يتحفظ (${bad.slice(0, 120)}). شيله أو ارفعه من جديد.`);
+                // Pictures by fours; a video alone.
+                const lot = next.kind === "photo" ? fresh.filter(s => s.kind === "photo" && (!have.has(s.id) || have.get(s.id)!.failed)).slice(0, 4) : [next];
+                if (lot.some(s => !s.path)) return on("بيجهّز الصور والفيديو", 1);
+                const sent = await sendHome(shop, home, lot);
+                return "error" in sent ? fail(sent.error) : on(say, 2, undefined, { tries: bad ? j.tries + 1 : j.tries });
+            }
+            const ready = new Map(fresh.flatMap(s => { const k = have.get(s.id)!; return k.ready ? [[s.id, k] as const] : []; })), left = fresh.length - ready.size, film = fresh.some(s => s.kind === "video" && !ready.has(s.id));
+            if (left && j.tries >= 60) return fail(`${film ? "الفيديو" : "الصور"} لسه بيتجهّز. دوس تاني كمان شوية، وهيكمّل من مكانه.`);
+            if (left) await new Promise(ok => setTimeout(ok, film ? 5000 : 2000));
+            return on(left && film ? "الفيديو بيتجهّز" : say, 3, x => { x.shots = x.shots.map(s => { const k = ready.get(s.id); return k ? { ...s, hosted: k.url!, ...(k.full ? { full: k.full } : {}) } : s; }); }, { tries: j.tries + 1 });
         }
         const m = files.map(s => s.hosted!), placed: Placed = { id: at!.id, slug: at!.slug, url: at!.url, shelf: at!.shelf ?? null, pictures: m }, hide = j.step === 4 && at!.hidden;
         const put1 = await dressIt(key, l, p, placed, hide);
@@ -336,7 +350,7 @@ const STEPS: Record<Do, (r: Row, j: Job) => Promise<Step>> = {
         const from = await senderOf(acc, { page: set.page, instagram: set.instagram, pixel: set.pixel, site: set.site });
         if ("error" in from) return fail(from.error);
         if (!l.made?.store?.url) { const url = `${from.site}/products/${l.made!.store!.slug}`; return on(j.say, j.step, x => { x.made!.store!.url = url; }); }
-        const shots = adShots(l), films = shots.filter(s => s.kind === "video"), srcOf = async (s: Shot) => s.hosted || (s.path ? await linkTo(s.path, 24) : null);
+        const shots = adShots(l), films = shots.filter(s => s.kind === "video"), srcOf = async (s: Shot) => s.full || s.hosted || (s.path ? await linkTo(s.path, 24) : null);
         if (j.step === 0) {
             // Made of other words since, or one whose check did not pass: made again whole. (One that ever ran is never here.)
             if (l.camp && !l.camp.onAt && (l.camp.of !== madeOf(l) || l.camp.checks.length > 0 && !l.camp.ready)) { const gone = await dropUnused(acc, l.camp); return on("بيجهّز الفيديوهات لميتا", 0, x => { x.camp = null; if (!gone) x.fault = "الكامبين القديم فضل واقف في مدير الإعلانات."; }); }

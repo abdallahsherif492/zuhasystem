@@ -78,6 +78,8 @@ export async function linksTo(paths: string[], hours = 6): Promise<Record<string
     const { data } = await bucket().createSignedUrls(paths, hours * HOURS);
     return Object.fromEntries((data || []).flatMap(d => d.path && d.signedUrl ? [[d.path, d.signedUrl]] : []));
 }
+/** The file itself. */
+export async function fileOf(path: string): Promise<Blob | null> { return (await bucket().download(path)).data || null; }
 export async function forget(paths: string[]) { if (paths.length) await bucket().remove(paths); }
 
 /** A picture as a shop shows it: square enough, up to 1200, JPEG, upright, without what the camera wrote in it. */
