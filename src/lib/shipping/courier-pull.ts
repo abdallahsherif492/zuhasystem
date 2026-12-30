@@ -15,6 +15,7 @@
  * than the order already has, so what the team set by hand stays.
  */
 import { admin } from "@/lib/whatsapp/server";
+import { cairoDayStart } from "@/lib/cairo-day";
 import { syncStatusToEasyOrders } from "@/lib/easyorders";
 import { logBusinessAction } from "@/lib/logs/actions-logger";
 import { logIntegrationActivity } from "@/lib/logs/integration-logger";
@@ -33,13 +34,17 @@ export interface CourierWord {
     agent?: string | null;
     /** A parcel going back: did they pay the shipping at the door? */
     fee?: Fee;
+    /** When the courier itself last moved it. Kangaroo gives the day only: its noon. */
+    moved?: string | null;
 }
 
 export interface PulledOrder {
     id: string; ref_code: string | null; status: string | null; order_type: string | null; courier_code: string;
-    courier_state: string | null; courier_state_name: string | null; courier_reason: string | null; courier_attempts: number | null; courier_agent: string | null;
+    courier_state: string | null; courier_state_name: string | null; courier_reason: string | null; courier_attempts: number | null; courier_agent: string | null; courier_moved_at: string | null;
 }
 
+/** A courier's own clock is Cairo's. */
+const cairo = (ymd: string, minutes: number) => { const t = Date.parse(cairoDayStart(ymd)) + minutes * 60_000; return Number.isFinite(t) && t < Date.now() + 86_400_000 ? new Date(Math.min(t, Date.now())).toISOString() : null; };
 const clean = (s: unknown) => String(s ?? "").replace(/\s+/g, " ").trim() || null;
 
 // ---------------------------------------------------------------------------
@@ -60,6 +65,13 @@ const KANGAROO: Record<number, [EngezMeaning, string]> = {
     5: [{ status: "Delivered", state: "DTR" }, "تم التسليم"],
     6: [FAILED, "لم يتم التسليم"],
     14: [{ status: "Hold To redeliver", state: "HTR" }, "مؤجل للتسليم"],
+    // Refused at the door: somebody calls before it turns back. As «a status we do not know» it stayed «قيد التوصيل».
+    16: [FAILED, "رفض ودفع الشحن"], 17: [FAILED, "رفض ومدفعش الشحن"],
+};
+/** The last day anything was written on it. */
+const kangarooMoved = (s: KangarooShipment): string | null => {
+    const day = [s.AuditDate, s.PickupDate, s.ReceivingDate, s.DeliveryDate, s.Attempt1, s.Attempt2, s.Attempt3, s.Attempt4, s.Attempt5].flatMap(d => String(d || "").match(/^\d{4}-\d\d-\d\d/) || []).sort().at(-1);
+    return day ? cairo(day, 12 * 60) : null;
 };
 
 export function kangarooWord(s: KangarooShipment): CourierWord {
@@ -73,9 +85,9 @@ export function kangarooWord(s: KangarooShipment): CourierWord {
     if (reason && meaning && !meaning.state) [meaning, name] = [FAILED, "لم يتم التسليم"];
     // Handed over for another amount than asked: someone looks at the money first.
     if (meaning?.state === "DTR" && s.CollectedValue !== null && s.CollectedValue !== undefined && Math.abs(Number(s.CollectedValue) - Number(s.COD)) > 1) {
-        return { meaning: { status: null, state: null, needsPerson: true }, name: `اتسلم بمبلغ ${s.CollectedValue} بدل ${s.COD}`, attempts: s.TotalAttempts || 0 };
+        return { meaning: { status: null, state: null, needsPerson: true }, name: `اتسلم بمبلغ ${s.CollectedValue} بدل ${s.COD}`, attempts: s.TotalAttempts || 0, moved: kangarooMoved(s) };
     }
-    return { meaning, name, reason, attempts: s.TotalAttempts || 0, agent: clean(s.RunnerName), ...(meaning?.state === "RTS" ? { fee: Number(s.CollectedValue) > 0 ? "paid" as const : "unpaid" as const } : {}) };
+    return { meaning, name, reason, attempts: s.TotalAttempts || 0, agent: clean(s.RunnerName), moved: kangarooMoved(s), ...(meaning?.state === "RTS" ? { fee: Number(s.CollectedValue) > 0 ? "paid" as const : "unpaid" as const } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -92,6 +104,15 @@ export function engezHistory(html: string, waybill: string): string[] {
         .flatMap(c => { const at = c.indexOf(waybill); return at >= 0 && c.length > at + 2 && c[at + 1] ? [c[at + 1]] : []; });
 }
 
+/** The date beside the newest of them: «27/12/2026 07:48 PM». */
+export function engezMoved(html: string, waybill: string): string | null {
+    const row = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)].map(m => m[1].replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ")).find(t => t.includes(waybill) && /\d{1,2}\/\d{1,2}\/\d{4}/.test(t));
+    const m = row?.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+    if (!m) return null;
+    const pad = (x: string) => x.padStart(2, "0"), h = m[6] ? Number(m[4]) % 12 + (/pm/i.test(m[6]) ? 12 : 0) : Number(m[4]);
+    return cairo(`${m[3]}-${pad(m[2])}-${pad(m[1])}`, h * 60 + Number(m[5]));
+}
+
 /** The newest step that says something: a warehouse after a failure is only where the parcel sleeps. */
 export function engezWord(history: string[]): CourierWord | null {
     if (!history.length) return null;
@@ -105,21 +126,26 @@ export function engezWord(history: string[]): CourierWord | null {
     return { meaning: s.m, name: s.name, ...(why ? { reason: why.name } : {}), ...(fee ? { fee } : {}), attempts: steps.filter(x => x.m?.state === "DEX").length };
 }
 
-export async function engezTrack(waybill: string): Promise<string[]> {
+export async function engezTrack(waybill: string): Promise<{ steps: string[]; moved: string | null }> {
     // A form sent by GET since 27 December 2026, when their site changed; before it, a POST to the first page.
     const res = await fetch(`${ENGEZ_SITE}?${new URLSearchParams({ landing_action: "track_local", lang: "ar", waybill })}`, {
         headers: { "User-Agent": "eCommerx/1.0" }, cache: "no-store", signal: AbortSignal.timeout(8_000),
     });
     if (!res.ok) throw new Error(`Engez tracking answered ${res.status}`);
-    return engezHistory(await res.text(), waybill);
+    const html = await res.text();
+    return { steps: engezHistory(html, waybill), moved: engezMoved(html, waybill) };
 }
 
 // ---------------------------------------------------------------------------
 // The orders
 // ---------------------------------------------------------------------------
 
-/** What to write on the order, or null when the courier said nothing new. */
+/** What to write on the order, or null when there is nothing new: what the courier said, and when it last moved the parcel. */
 export function changesFor(o: PulledOrder, w: CourierWord): { patch: Record<string, unknown>; status: string | null } | null {
+    const said = saidOf(o, w), moved = w.moved && (!o.courier_moved_at || Math.abs(Date.parse(w.moved) - Date.parse(o.courier_moved_at)) > 60_000) ? { courier_moved_at: w.moved } : null;
+    return said || moved ? { patch: { ...said?.patch, ...moved }, status: said?.status ?? null } : null;
+}
+function saidOf(o: PulledOrder, w: CourierWord): { patch: Record<string, unknown>; status: string | null } | null {
     const m = w.meaning;
     // Unknown, or for a person: kept by name, so it is reported once.
     if (!m || m.needsPerson) return w.name === o.courier_state_name ? null : { patch: { courier_state_name: w.name }, status: null };
@@ -165,14 +191,14 @@ async function apply(businessId: string, courier: Courier, o: PulledOrder, w: Co
         });
         await syncStatusToEasyOrders(o.id, c.status, businessId).catch(e => console.error(`${courier} EasyOrders`, e));
     }
-    if (!w.meaning || w.meaning.needsPerson) {
+    if ((!w.meaning || w.meaning.needsPerson) && c.patch.courier_state_name) {
         await logIntegrationActivity(businessId, courier, w.meaning ? "error" : "info",
             `Order #${ref} (${o.courier_code}): ${w.name}. ${w.meaning ? "Check the money and the pieces" : "A status we do not know"}: the order was left as it is.`, { orderId: o.id });
     }
     return true;
 }
 
-const COLS = "id, ref_code, status, order_type, courier_code, courier_state, courier_state_name, courier_reason, courier_attempts, courier_agent";
+const COLS = "id, ref_code, status, order_type, courier_code, courier_state, courier_state_name, courier_reason, courier_attempts, courier_agent, courier_moved_at";
 
 export async function openOrders(businessId: string, companyId: string): Promise<PulledOrder[]> {
     const { data, error } = await admin.from("orders").select(COLS).eq("business_id", businessId).eq("shipping_company_id", companyId)
@@ -211,8 +237,9 @@ export async function pullEngez(businessId: string, config: EngezConfig, turn: n
         while (next < orders.length) {
             const o = orders[next++];
             try {
-                const w = engezWord(await engezTrack(o.courier_code));
+                const page = await engezTrack(o.courier_code), w = engezWord(page.steps);
                 if (!w) continue;
+                w.moved = page.moved;
                 seen++;
                 if (await apply(businessId, "Engez", o, w)) changed++;
             } catch (e) { failed = e; }

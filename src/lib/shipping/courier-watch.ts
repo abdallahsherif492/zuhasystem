@@ -19,6 +19,7 @@
 import { noteLoss, sendLossAlerts } from "./loss-alerts";
 import { telegrafFee } from "./losses";
 import { admin } from "@/lib/whatsapp/server";
+import { cairoDayStart } from "@/lib/cairo-day";
 import { engezOf } from "./engez";
 import { kangarooOf } from "./kangaroo";
 import { pullOtherCouriers } from "./courier-pull";
@@ -28,7 +29,7 @@ import { logIntegrationActivity } from "@/lib/logs/integration-logger";
 import { syncStatusToEasyOrders } from "@/lib/easyorders";
 
 const API = "https://system.telegraphex.com:8443/graphql";
-const FIELDS = "code refNumber status { code name } cancellationReason { name } attempts deliveryDate lastDeliveryAgent { name } returnType { name }";
+const FIELDS = "code refNumber status { code name } cancellationReason { name } attempts deliveryDate lastDeliveryAgent { name } returnType { name } lastTransaction { date }";
 /** The statuses asked for each run, in one question, and the pages of 100 it may take. */
 const LISTS = "[DEX, HTR, RTS]", MAX_PAGES = 9;
 /** Shipments that left the lists, asked for by their numbers, a run. */
@@ -42,6 +43,7 @@ interface Shipment {
     cancellationReason: { name: string } | null;
     attempts: number | null;
     deliveryDate: string | null;
+    lastTransaction?: { date: string | null } | null;
     returnType?: { name: string } | null; lastDeliveryAgent: { name: string } | null;
 }
 
@@ -56,6 +58,8 @@ interface WatchedOrder {
     courier_redeliver_on: string | null;
     courier_agent: string | null;
     shipping_company_id: string | null;
+    /** Read only for those out for days. */
+    courier_moved_at?: string | null;
 }
 
 export interface WatchResult { business: string; seen: number; changed: number; moved: number; error?: string; planned?: { ref: string; from: string; to: string | null; state: string | null; reason: string | null }[] }
@@ -105,6 +109,11 @@ async function signedIn(cfg: { username: string; password: string }, fresh = fal
 const refOf = (o: Pick<WatchedOrder, "id" | "ref_code">) => (o.ref_code || o.id.slice(0, 8)).toLowerCase();
 const clean = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim() || null;
 
+/** When Telegraf last moved it: «2026-12-29 18:37:10», Cairo's clock. */
+export function telegrafMoved(date: string | null | undefined): string | null {
+    const m = String(date || "").match(/^(\d{4}-\d\d-\d\d)[ T](\d\d):(\d\d)/), t = m ? Date.parse(cairoDayStart(m[1])) + (Number(m[2]) * 60 + Number(m[3])) * 60_000 : NaN;
+    return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
 /** What Telegraf says of a shipment, as the order keeps it. */
 const wordOf = (s: Shipment) => ({
     state: s.status?.code || null, reason: clean(s.cancellationReason?.name), attempts: s.attempts ?? null,
@@ -121,6 +130,20 @@ function statusFor(s: Shipment): string | null {
     if (code === "OTD") return "Shipped";
     if (code === "DTR") return "Delivered";
     return null;
+}
+
+/** Telegraf's parcels that say «قيد التوصيل» for two days or more. */
+async function quietOrders(businessId: string, notOurs: string[]): Promise<WatchedOrder[]> {
+    const { data: ours } = await admin.from("shipping_companies").select("id").eq("business_id", businessId).or("name.ilike.%telegr%,name.ilike.%تليجراف%,name.ilike.%تليغراف%,name.ilike.%تيليجراف%");
+    const ids = (ours || []).map(x => x.id as string).filter(id => !notOurs.includes(id));
+    if (!ids.length) return [];
+    const { data, error } = await admin.from("orders")
+        .select("id, ref_code, status, customer_info, courier_state, courier_reason, courier_attempts, courier_redeliver_on, courier_agent, shipping_company_id, courier_moved_at")
+        .eq("business_id", businessId).in("shipping_company_id", ids).eq("status", "Shipped")
+        // A return's own order is fetched from the customer: Telegraf's delivery words mean something else there.
+        .or("order_type.is.null,order_type.neq.return").lt("status_changed_at", new Date(Date.now() - 2 * 86_400_000).toISOString()).order("status_changed_at", { ascending: false }).limit(MAX_LOOKUPS);
+    if (error) { console.error("courier-watch quiet", error.message); return []; }
+    return (data || []) as WatchedOrder[];
 }
 
 /** `dryRun`: works out the changes and writes nothing (used to test it on the live data). */
@@ -165,6 +188,13 @@ export async function watchBusiness(businessId: string, cfg: { username: string;
     const looked = new Map((await lookup(token, left.map(refOf)).catch(() => [])).map(s => [s.code.toLowerCase(), s]));
     for (const o of left) { const s = looked.get(refOf(o)); if (s) found.set(o.id, s); }
 
+    // «قيد التوصيل» for days is on none of those lists: once an hour Telegraf is asked where these really are, and when it
+    // last moved them. (30 Dec 2026: of 17, four were back with us since the middle of the month.)
+    if (dryRun || new Date().getMinutes() < 5) {
+        const quiet = await quietOrders(businessId, notOurs), said = quiet.length ? new Map((await lookup(token, quiet.map(refOf)).catch(() => [])).map(s => [s.code.toLowerCase(), s])) : new Map<string, Shipment>();
+        for (const o of quiet) { const s = said.get(refOf(o)); if (s && !found.has(o.id)) { found.set(o.id, s); if (!orders.some(x => x.id === o.id)) orders.push(o); } }
+    }
+
     let changed = 0;
     const planned: NonNullable<WatchResult["planned"]> = [];
     const now = new Date().toISOString();
@@ -180,15 +210,17 @@ export async function watchBusiness(businessId: string, cfg: { username: string;
             courier_redeliver_on: w.redeliver,
             courier_agent: w.agent,
         };
+        const moved = telegrafMoved(s.lastTransaction?.date), movedOn = !!moved && o.courier_moved_at !== undefined && (!o.courier_moved_at || Date.parse(moved) !== Date.parse(o.courier_moved_at));
         // A new failure (another state, another reason, another attempt) is news: its clock restarts.
         const news = next.courier_state !== o.courier_state || next.courier_reason !== o.courier_reason || next.courier_attempts !== o.courier_attempts;
         const detailChanged = news || next.courier_redeliver_on !== o.courier_redeliver_on || next.courier_agent !== o.courier_agent;
         const status = statusFor(s);
         const statusChanged = !!status && status !== o.status;
-        if (!detailChanged && !statusChanged) continue;
+        if (!detailChanged && !statusChanged && !movedOn) continue;
 
-        const patch: Record<string, unknown> = { ...next };
-        if (news) patch.courier_state_at = now;
+        const patch: Record<string, unknown> = { ...next, ...(moved ? { courier_moved_at: moved } : {}) };
+        // One we only now asked about: since the courier's own date, so it is not shown as fresh news.
+        if (news) patch.courier_state_at = o.courier_moved_at !== undefined && moved || now;
         if (statusChanged) patch.status = status;
         if (dryRun) { planned.push({ ref: refOf(o), from: o.status, to: statusChanged ? status : null, state: next.courier_state, reason: next.courier_reason }); continue; }
         const { error: upErr } = await admin.from("orders").update(patch).eq("business_id", businessId).eq("id", o.id);

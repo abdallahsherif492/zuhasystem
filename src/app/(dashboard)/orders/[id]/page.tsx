@@ -18,7 +18,9 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { Loader2, ArrowLeft, Printer, Save, Edit, PlusCircle, Trash2, Check, ChevronsUpDown, Search, RotateCcw } from "lucide-react";
+import { Loader2, ArrowLeft, Printer, Save, Edit, PlusCircle, Trash2, Check, ChevronsUpDown, Search, RotateCcw, Undo2 } from "lucide-react";
+import { BackToWaiting } from "@/components/orders/back-to-waiting";
+import { whyNotBack } from "@/lib/orders/back-to-waiting";
 import { RequestForm } from "@/components/requests/request-form";
 import { DepositGate, type GatedOrder } from "@/components/orders/deposit-gate";
 import { refusedForDeposit } from "@/lib/orders/deposit-gate";
@@ -81,6 +83,7 @@ import { orderLogName } from "@/lib/logs/order-log-name";
 export default function OrderDetailsPage() {
     const { activeBusiness, currentUser } = useBusiness();
     const [requestOpen, setRequestOpen] = useState(false);
+    const [goingBack, setGoingBack] = useState(false);
     // «محتاج ديبوزت قبل ما يتأكد» (Settings → WhatsApp): the database refused the new status without it.
     const [gated, setGated] = useState<GatedOrder | null>(null);
 
@@ -558,6 +561,7 @@ export default function OrderDetailsPage() {
 
     return (
         <div className="space-y-6 max-w-5xl mx-auto">
+            {activeBusiness && <BackToWaiting businessId={activeBusiness.id} by={currentUser?.email || null} orders={goingBack ? [order] : null} onClose={() => setGoingBack(false)} onDone={() => fetchOrderDetails()} />}
             {activeBusiness && <RequestForm businessId={activeBusiness.id} orderId={order.id} open={requestOpen} onOpenChange={setRequestOpen} />}
             {activeBusiness && (
                 <DepositGate businessId={activeBusiness.id} order={gated} onClose={() => setGated(null)}
@@ -595,6 +599,11 @@ export default function OrderDetailsPage() {
                             {SHIPPED_STATUSES.has(String(order.status || "").toLowerCase()) && (
                                 <Button variant="outline" onClick={() => setRequestOpen(true)}>
                                     <RotateCcw className="mr-2 h-4 w-4" /> {RETURNABLE_STATUSES.has(String(order.status || "").toLowerCase()) ? "استرجاع / استبدال / تعويض" : "طلب تعويض"}
+                                </Button>
+                            )}
+                            {!whyNotBack(order) && (
+                                <Button variant="outline" onClick={() => setGoingBack(true)}>
+                                    <Undo2 className="mr-2 h-4 w-4" /> رجّعه Waiting
                                 </Button>
                             )}
                             <Button variant="outline" onClick={() => window.open(`/orders/${order.id}/invoice`, '_blank')}>

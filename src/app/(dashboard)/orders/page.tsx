@@ -19,8 +19,9 @@ import {
     TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Loader2, MoreHorizontal, Download, Search, Printer, FilterX, ChevronLeft, ChevronRight, Upload, Repeat, FileSpreadsheet, RotateCcw } from "lucide-react";
+import { Plus, Loader2, MoreHorizontal, Download, Search, Printer, FilterX, ChevronLeft, ChevronRight, Upload, Repeat, FileSpreadsheet, RotateCcw, Undo2 } from "lucide-react";
 import { RequestForm } from "@/components/requests/request-form";
+import { BackToWaiting } from "@/components/orders/back-to-waiting";
 import { RETURNABLE_STATUSES, SHIPPED_STATUSES } from "@/lib/requests/shared";
 import * as XLSX from "xlsx";
 import { SLIMFIT_BUSINESS_ID, exportSlimfitCourierSheet } from "@/lib/exports/slimfit-courier";
@@ -77,8 +78,9 @@ interface Order {
 }
 
 function OrdersContent() {
-    const { activeBusiness } = useBusiness();
+    const { activeBusiness, currentUser } = useBusiness();
     const { t } = useLanguage();
+    const [goingBack, setGoingBack] = useState(false);
     const searchParams = useSearchParams();
     const [orders, setOrders] = useState<Order[]>([]);
     const [loading, setLoading] = useState(true);
@@ -522,7 +524,7 @@ function OrdersContent() {
         window.open(`/orders/print?ids=${ids}`, '_blank');
     }
 
-    const STATUSES = ["Pending", "Processing", "Prepared", "Hold To redeliver", "Shipped", "Delivered", "Returning", "Cancelled", "Returned", "Unavailable"];
+    const STATUSES = ["Waiting", "Pending", "Processing", "Prepared", "Hold To redeliver", "Shipped", "Delivered", "Returning", "Cancelled", "Returned", "Unavailable"];
     
     const getStatusColor = (status: any) => {
         if (!status || typeof status !== 'string') return 'bg-muted text-foreground hover:bg-muted dark:bg-muted dark:text-muted-foreground';
@@ -725,6 +727,11 @@ function OrdersContent() {
                                 <Printer className="h-4 w-4 shrink-0" />
                                 {t("Print Selected")} {selectedOrders.size > 0 ? `(${selectedOrders.size})` : ''}
                             </Button>
+                            {orders.some(o => selectedOrders.has(o.id)) && (
+                                <Button variant="outline" size="sm" className="h-9 rounded-lg bg-white" onClick={() => setGoingBack(true)}>
+                                    <Undo2 className="h-4 w-4 shrink-0" /> رجّعهم Waiting
+                                </Button>
+                            )}
                             <Button 
                                 variant="outline" 
                                 size="sm" 
@@ -951,6 +958,11 @@ function OrdersContent() {
                 </Table>
             </div>
             
+            {activeBusiness && (
+                <BackToWaiting businessId={activeBusiness.id} by={currentUser?.email || null} onClose={() => setGoingBack(false)}
+                    orders={goingBack ? orders.filter(o => selectedOrders.has(o.id)).map(o => ({ id: o.id, status: o.status, courier_code: orderExtras.get(o.id)?.courier_code })) : null}
+                    onDone={ids => { setOrders(prev => prev.map(o => ids.includes(o.id) ? { ...o, status: "Waiting" } : o)); setSelectedOrders(new Set()); }} />
+            )}
             {activeBusiness && (
                 <RequestForm businessId={activeBusiness.id} orderId={requestFor} open={!!requestFor} onOpenChange={o => { if (!o) setRequestFor(null); }} />
             )}

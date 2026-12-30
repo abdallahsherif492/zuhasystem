@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { ArrowUpLeft, Check, Expand, Loader2, Play, Search, Trash2, TriangleAlert, Upload } from "lucide-react";
+import { ArrowUpLeft, Check, Expand, Loader2, Play, RotateCcw, Search, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { counted } from "@/components/ads/ads-parts";
 import { Picture } from "@/components/new-products/parts";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,8 @@ function Tile({ s, n, x, see }: { s: Shot; /** Its place among the chosen ones. 
             </div>
             <div className="mt-1 text-xs leading-5 text-muted-foreground">
                 {s.on && s.kind === "photo" && (n === 1 ? <p className="font-semibold text-foreground">الصورة الرئيسية</p> : <button type="button" onClick={() => void x.patch({ on: [s.id, ...chosen.filter(i => i !== s.id)] })} className={cn("min-h-7 rounded text-primary hover:underline", FOCUS)}>خليها الرئيسية</button>)}
-                {s.on && s.kind === "link" && <><button type="button" onClick={() => file.current?.click()} className={cn("inline-flex min-h-8 items-center gap-1 rounded font-semibold text-primary hover:underline", FOCUS)}><Upload className="h-3.5 w-3.5" />ارفع ملفه</button><input ref={file} type="file" accept="video/mp4,video/quicktime,video/webm" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) void x.upload([f], s); e.target.value = ""; }} /></>}
+                {s.on && s.kind === "link" && !s.pull?.no && <p role="status" className="flex min-h-7 items-center gap-1.5 text-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />بيتسحب، حوالي نص دقيقة</p>}
+                {s.on && s.kind === "link" && s.pull?.no && <><p className="text-amber-700 dark:text-amber-400">{s.pull.no}</p><button type="button" onClick={() => x.again(s.id)} className={cn("me-3 inline-flex min-h-8 items-center gap-1 rounded font-semibold text-primary hover:underline", FOCUS)}><RotateCcw className="h-3.5 w-3.5" />جرّب تاني</button><button type="button" onClick={() => file.current?.click()} className={cn("inline-flex min-h-8 items-center gap-1 rounded font-semibold text-primary hover:underline", FOCUS)}><Upload className="h-3.5 w-3.5" />ارفع ملفه</button><input ref={file} type="file" accept="video/mp4,video/quicktime,video/webm" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) void x.upload([f], s); e.target.value = ""; }} /></>}
                 {s.mark && <p className="flex items-start gap-1 text-amber-700 dark:text-amber-400"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />{s.mark === "tongue" ? "عليه كلام بلغة تانية" : "عليه اسم أو رقم حد تاني"}</p>}
                 {!s.on && <p className="truncate">{s.from}</p>}
             </div>
@@ -54,8 +55,8 @@ function Seen({ s, close, drop }: { s: Shot; close: () => void; drop: () => void
 
 export function Shots({ x, l }: { x: LaunchState; l: LaunchView }) {
     const [seen, setSeen] = useState<Shot | null>(null), [all, setAll] = useState<Record<string, boolean>>({}), file = useRef<HTMLInputElement>(null), looking = l.job?.kind === "look";
-    const films = picked(l, "video"), photos = picked(l, "photo"), waiting = picked(l, "link");
-    const groups = [{ key: "video", name: "فيديوهات جاهزة", note: l.looked && l.shots.some(s => s.kind === "video" && !s.path && !s.hosted && !s.says) ? "من المورد ومن جهازك. فيه فيديوهات ماتقراش الكلام اللي عليها: افتحها وبص عليها قبل ما تختارها." : "من المورد ومن جهازك.", few: 6 }, { key: "photo", name: "صور", note: "اللي مش من المورد اتأكد إنها نفس المنتج بالظبط: ده اللي العميل هيستناه.", few: 9 }, { key: "link", name: "تيك توك وإنستجرام", note: "بتاعة ناس تانية، فالسيستم مابينزّلهاش. لو معاك الملف أو إذن صاحبه، اختار الفيديو وارفع ملفه.", few: 6 }].map(g => ({ ...g, list: l.shots.filter(s => s.kind === g.key) })).filter(g => g.list.length);
+    const films = picked(l, "video"), photos = picked(l, "photo"), waiting = picked(l, "link"), stuck = waiting.filter(s => s.pull?.no).length, coming = waiting.length - stuck;
+    const groups = [{ key: "video", name: "فيديوهات جاهزة", note: l.looked && l.shots.some(s => s.kind === "video" && !s.path && !s.hosted && !s.says) ? "من المورد ومن جهازك. فيه فيديوهات ماتقراش الكلام اللي عليها: افتحها وبص عليها قبل ما تختارها." : "من المورد ومن جهازك.", few: 6 }, { key: "photo", name: "صور", note: "اللي مش من المورد اتأكد إنها نفس المنتج بالظبط: ده اللي العميل هيستناه.", few: 9 }, { key: "link", name: "تيك توك وإنستجرام", note: "اختار اللي يعجبك وهو يتسحب لوحده. الفيديو ملك صاحبه: الأضمن فيديو من غير وشوش ولا اسم متجر تاني، عشان ميتبلّغش عن الإعلان.", few: 6 }].map(g => ({ ...g, list: l.shots.filter(s => s.kind === g.key) })).filter(g => g.list.length);
     return (
         <div className="space-y-6">
             <div className="flex flex-wrap items-center gap-2">
@@ -64,7 +65,7 @@ export function Shots({ x, l }: { x: LaunchState; l: LaunchView }) {
                 <input ref={file} type="file" multiple accept={KINDS} className="hidden" onChange={e => { const f = [...(e.target.files || [])]; if (f.length) void x.upload(f); e.target.value = ""; }} />
             </div>
             {x.files.length > 0 && <ul className="space-y-2">{x.files.map(f => <li key={f.key} className="space-y-1 text-sm"><div className="flex justify-between gap-3"><span className="truncate" dir="auto">{f.name}</span><span className="tabular-nums text-muted-foreground">{Math.round(f.part * 100)}%</span></div><div className="h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-[width]" style={{ width: `${f.part * 100}%` }} /></div></li>)}</ul>}
-            {l.shots.length > 0 && <p className="leading-7">{films.length + photos.length + waiting.length ? <>اخترت {[films.length && counted(films.length, "فيديو", "فيديوهين", "فيديوهات"), photos.length && counted(photos.length, "صورة", "صورتين", "صور")].filter(Boolean).join(" و")}{waiting.length > 0 && <span className="text-amber-700 dark:text-amber-400">{films.length + photos.length ? "، و" : ""}{counted(waiting.length, "فيديو مستني ملفه", "فيديوهين مستنيين ملفهم", "فيديوهات مستنية ملفها")}</span>}.</> : "دوس على اللي يعجبك. أول صورة هي الرئيسية، وكل فيديو بيبقى إعلان."}</p>}
+            {l.shots.length > 0 && <p className="leading-7">{films.length + photos.length + waiting.length ? <>اخترت {[films.length && counted(films.length, "فيديو", "فيديوهين", "فيديوهات"), photos.length && counted(photos.length, "صورة", "صورتين", "صور")].filter(Boolean).join(" و")}{coming > 0 && <>{films.length + photos.length ? "، و" : ""}{counted(coming, "فيديو بيتسحب", "فيديوهين بيتسحبوا", "فيديوهات بتتسحب")}</>}{stuck > 0 && <span className="text-amber-700 dark:text-amber-400">{films.length + photos.length + coming ? "، و" : ""}{counted(stuck, "فيديو ماتسحبش", "فيديوهين ماتسحبوش", "فيديوهات ماتسحبتش")}</span>}.</> : "دوس على اللي يعجبك. أول صورة هي الرئيسية، وكل فيديو بيبقى إعلان."}</p>}
             {!l.shots.length && !looking && <p className="text-muted-foreground">لسه مفيش صور ولا فيديوهات.</p>}
             {groups.map(g => (
                 <section key={g.key} aria-label={g.name} className="space-y-2.5">

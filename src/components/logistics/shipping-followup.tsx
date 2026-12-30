@@ -49,6 +49,9 @@ export interface Issue {
     courier_redeliver_on?: string | null;
     courier_agent?: string | null;
     courier_state_at?: string | null;
+    /** The courier's own waybill, and when it last moved the parcel (20270114). */
+    courier_code?: string | null;
+    courier_moved_at?: string | null;
 }
 
 /** What was ordered and where it goes — what a customer on the phone asks about. */

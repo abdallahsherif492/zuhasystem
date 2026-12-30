@@ -3,11 +3,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { Do, Patch } from "@/lib/launch/run";
-import type { LaunchLine, LaunchView, Shot } from "@/lib/launch/types";
+import type { Buyers, Size } from "@/lib/launch/aim";
+import type { Line } from "@/lib/launch/chats";
+import type { Place } from "@/lib/launch/governs";
+import { planned } from "@/lib/launch/plan";
+import type { LaunchLine, LaunchView, Like, Shot } from "@/lib/launch/types";
 
 /** One product being launched, through /api/launch: what is changed shows at once, and what takes time is asked for step by step until it is done. */
 
-type Reply = { launch?: LaunchView; launches?: LaunchLine[]; door?: { path: string; url: string }; error?: string };
+export type Reply = { launch?: LaunchView; launches?: LaunchLine[]; door?: { path: string; url: string }; likes?: Like[]; size?: Size; places?: Place[]; buyers?: Buyers | null; lines?: Line[]; number?: string; error?: string };
 const LOST = "النت قطع قبل ما الطلب يخلص. جرّب تاني.", PATH = "/api/launch";
 const reach = (path: string, init?: RequestInit): Promise<Reply> => fetch(path, init).then(r => r.json()).catch(() => ({ error: LOST })), wait = (ms: number) => new Promise(ok => setTimeout(ok, ms));
 const address = (id: string | null) => { const u = new URL(window.location.href); if (id) u.searchParams.set("l", id); else u.searchParams.delete("l"); u.searchParams.delete("p"); window.history.replaceState(null, "", u); };
@@ -17,12 +21,26 @@ const send = (url: string, f: File, sent: (part: number) => void) => new Promise
     x.open("PUT", url); x.setRequestHeader("content-type", f.type); x.upload.onprogress = e => { if (e.lengthComputable) sent(e.loaded / e.total); };
     x.onload = () => ok(x.status < 300); x.onerror = () => ok(false); x.send(f);
 });
+/** Three moments of a video side by side: another shop's name often comes only at the end. Null when the browser may not read it. */
+async function momentsOf(src: string): Promise<string | null> {
+    const v = document.createElement("video");
+    v.crossOrigin = "anonymous"; v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = src;
+    const once = (what: string, ms: number) => new Promise<boolean>(ok => { const t = setTimeout(() => ok(false), ms); v.addEventListener(what, () => { clearTimeout(t); ok(true); }, { once: true }); v.addEventListener("error", () => { clearTimeout(t); ok(false); }, { once: true }); });
+    try {
+        if (v.readyState < 2 && !await once("loadeddata", 25_000) || !v.videoWidth || !Number.isFinite(v.duration)) return null;
+        const h = 640, w = Math.round(h * v.videoWidth / v.videoHeight), c = document.createElement("canvas"), g = c.getContext("2d");
+        if (!g) return null;
+        c.width = w * 3; c.height = h;
+        for (const [i, part] of [0.1, 0.5, 0.93].entries()) { const there = once("seeked", 12_000); v.currentTime = v.duration * part; if (!await there) return null; g.drawImage(v, i * w, 0, w, h); }
+        return c.toDataURL("image/jpeg", 0.82);
+    } catch { return null; } finally { v.removeAttribute("src"); v.load(); }
+}
 /** What a change looks like before the server says so. */
 function guess(l: LaunchView, p: Patch): LaunchView {
-    const n = { ...l, ...Object.fromEntries((["name", "vendor", "cost", "price", "facts", "look", "voice"] as const).flatMap(k => p[k] === undefined ? [] : [[k, p[k]]])) } as LaunchView;
+    const n = { ...l, ...Object.fromEntries((["name", "vendor", "cost", "price", "facts", "look", "theme", "voice"] as const).flatMap(k => p[k] === undefined ? [] : [[k, p[k]]])) } as LaunchView;
     if (p.on) { const at = new Map(p.on.map((x, i) => [x, i])); n.shots = l.shots.map(x => ({ ...x, on: at.has(x.id) })).sort((x, y) => (at.get(x.id) ?? 999) - (at.get(y.id) ?? 999)); }
     if (p.drop) n.shots = n.shots.filter(s => s.id !== p.drop);
-    if (p.plan && l.ad) n.ad = { ...l.ad, ...p.plan };
+    if (p.plan && l.ad) n.ad = planned(l.ad, p.plan);
     return n;
 }
 export interface Sending { key: string; name: string; part: number }
@@ -42,7 +60,7 @@ export function useLaunch(businessId: string) {
         setOpening(false);
         if (r.launch) { take(r.launch); address(id); } else if (!again) { open.current = null; address(null); toast.error(r.error || LOST); }
     }, [businessId, take]);
-    const start = useCallback(async (body: { chat?: string; item?: string; product?: string; name?: string }): Promise<boolean> => {
+    const start = useCallback(async (body: { chat?: string; item?: string; product?: string; name?: string; code?: string; system?: string; into?: string; old?: string; goal?: "site" | "chat" }): Promise<boolean> => {
         const r = await post({ action: "start", ...body });
         if (!r.launch) { toast.error(r.error || LOST); return false; }
         open.current = r.launch.id; setOpening(false); setL(r.launch); address(r.launch.id); void list();
@@ -72,6 +90,30 @@ export function useLaunch(businessId: string) {
         return () => { gone = true; };
     }, [working, post, take, list, show]);
 
+    // A TikTok or Instagram video that was chosen is brought by itself, two at a time, beside whatever else goes on; then its middle and end are looked at.
+    const asked = useRef(new Set<string>()), wanted = l && !l.camp?.onAt ? l.shots.filter(s => s.on && s.kind === "link" && !s.pull?.no).map(s => s.id).join() : "", unread = l && !l.camp?.onAt ? l.shots.filter(s => s.on && s.kind === "video" && !!s.src && !s.whole).map(s => s.id).join() : "", at = l?.id || null;
+    const bring = useCallback(async (id: string, shot: string) => {
+        if (asked.current.has(shot)) return;
+        asked.current.add(shot);
+        for (let i = 0; i < 25 && open.current === id; i++) {
+            const r = await post({ action: "fetch", id, shot }), s = r.launch?.shots.find(x => x.id === shot);
+            if (r.launch) take(r.launch);
+            // Another tab, or the campaign's own step, is at it.
+            if (s && s.kind === "link" && s.on && !s.pull?.no || !r.launch && r.error === LOST) { await wait(5000); continue; }
+            break;
+        }
+        asked.current.delete(shot);
+    }, [post, take]);
+    useEffect(() => { if (at && wanted) void (async () => { const all = wanted.split(","), one = async () => { for (let s = all.shift(); s; s = all.shift()) await bring(at, s); }; await Promise.all([one(), one()]); })(); }, [at, wanted, bring]);
+    const shots = l?.shots;
+    useEffect(() => {
+        if (!at || !unread) return;
+        const next = unread.split(",").find(s => !asked.current.has(`look ${s}`)), src = shots?.find(s => s.id === next)?.src;
+        if (!next || !src) return;
+        asked.current.add(`look ${next}`);
+        void (async () => { const image = await momentsOf(src); if (!image || open.current !== at) return; const r = await post({ action: "frames", id: at, shot: next, image }); if (r.launch) take(r.launch); })();
+    }, [at, unread, shots, post, take]);
+
     /** The changes go one after the other, in the order they were made. */
     const patch = (p: Patch): Promise<boolean> => {
         if (!l) return Promise.resolve(false);
@@ -91,6 +133,8 @@ export function useLaunch(businessId: string) {
     };
     return {
         l, lines, opening, busy, files, show, start, patch, refresh: list,
+        /** A video that could not be brought, once more. */ again: (shot: string) => { if (l) { setL(c => c && { ...c, shots: c.shots.map(s => s.id === shot ? { ...s, pull: undefined } : s) }); void bring(l.id, shot); } },
+        /** What the choosing of people and numbers asks: likes, size, places, buyers, lines, number. */ ask: post as (body: Record<string, unknown>) => Promise<Reply>,
         shut: () => { open.current = null; setL(null); setOpening(false); address(null); void list(); },
         run: (what: Do, wish?: string) => act(what, { action: "do", what, ...(wish ? { wish } : {}) }), halt: () => act("halt", { action: "halt" }), power: (on: boolean) => act("power", { action: "power", on }), numbers: () => act("numbers", { action: "numbers" }),
         archive: async () => { if (await act("close", { action: "close", on: true })) { open.current = null; setL(null); address(null); void list(); } },

@@ -1,12 +1,13 @@
 import { admin } from "@/lib/whatsapp/server";
+import { filmOf } from "@/lib/finder/allowance";
 import { picturesOf, videosOf } from "@/lib/finder/media";
 import { openPicture } from "@/lib/finder/photos";
 import type { Launch, Shot } from "./types";
 
 /**
  * The pictures and videos of a product being launched: the supplier's own from its post, the web's, and what the owner puts in.
- * A video on TikTok or Instagram belongs to who made it: it is shown to choose from and to learn from, and is used once the
- * owner has put its file in (their own copy, or with its maker's leave). Nothing is taken off those sites here.
+ * A video on TikTok or Instagram is shown to choose from. The one the owner chooses is brought by itself (allowance.ts, filmOf), or its
+ * file is put in by hand when that cannot be. It belongs to who made it, and the page says so where it is chosen.
  */
 
 const BUCKET = "launch", UA = "Mozilla/5.0 (compatible; product-reader/1.0)", HOURS = 3600;
@@ -100,6 +101,12 @@ export async function keep(id: string, s: Shot): Promise<{ path: string } | { er
         return error ? { error: "الصورة ماتحفظتش. جرّب تاني." } : { path };
     }
     if (s.path) return { path: s.path };
+    if (s.kind === "link") {
+        const film = await filmOf(s.page || s.src, MOST);
+        if ("error" in film) return film;
+        const path = `${id}/${s.id}.mp4`, { error } = await bucket().upload(path, film.bytes, { contentType: "video/mp4", upsert: true });
+        return error ? { error: "الفيديو ماتحفظش. جرّب تاني." } : { path };
+    }
     if (s.kind !== "video" || !/^https:\/\/[\w.-]*(?:telesco\.pe|telegram-cdn\.org|t\.me)\//.test(s.src)) return { error: "الفيديو ده محتاج يترفع ملف الأول." };
     const res = await fetch(s.src, { signal: AbortSignal.timeout(40_000) }).catch(() => null), type = (res?.headers.get("content-type") || "").split(";")[0], bytes = res?.ok ? Buffer.from(await res.arrayBuffer()) : null;
     if (!bytes || !/^video\//.test(type) || bytes.length < 10_000) return { error: "فيديو المورد مابقاش بيفتح. دوس «دوّر تاني» أو ارفعه ملف." };

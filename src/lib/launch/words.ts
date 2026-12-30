@@ -3,7 +3,7 @@ import { FREE_MODELS } from "@/lib/ai/models";
 import { sound } from "@/lib/finder/talk";
 import { adFaults, flat, LIMITS, pageFaults, piecesOf, saidThere, type Fault, type Known } from "./rules";
 import { VOCAB } from "./vocab";
-import type { AdText, Launch, PageText, Shot } from "./types";
+import { isChat, type AdText, type Launch, type PageText, type Shot } from "./types";
 
 /**
  * The words of the page and of the ads, written by the free models. Three hands: one writes, the rules read (rules.ts) and what
@@ -115,12 +115,12 @@ ${PAGES.map(p => `KNOWN: ${p.known}\n${JSON.stringify(p.page)}`).join("\n\n")}`;
 
 const adsPrompt = (l: Launch, shop: string, tone: string, count: number) => `${RULES(l, shop, tone)}
 
-You write ${count === 1 ? "the text of ONE ad" : `the texts of ${count} ads, one for each video, each from a DIFFERENT angle,`} for Facebook and Instagram. It sends them to the product's page. Each:
+You write ${count === 1 ? "the text of ONE ad" : `the texts of ${count} ads, one for each video, each from a DIFFERENT angle,`} for Facebook and Instagram. ${isChat(l) ? "Its button opens a chat with the shop: there is no page and no link." : "It sends them to the product's page."} Each:
 - plan: not shown to anyone. In one Arabic line: the annoying moment, and how this very thing ends it. If it does not end it, choose another moment.
-- text: line 1 is the hook: the everyday moment that annoys them, as they would say it themselves, usually a question, at most ${LIMITS.adHook} letters. They must see their own kitchen, desk or bag in it. Never the product's name, never «جديد» or «اطلبي» first. Then a line or two: what the thing is and what it does about that very moment, with one or two real facts. Last line: a call to act and «الدفع عند الاستلام». In all 120 to 330 letters, each part on a line of its own.
+- text: line 1 is the hook: the everyday moment that annoys them, as they would say it themselves, usually a question, at most ${LIMITS.adHook} letters. They must see their own kitchen, desk or bag in it. Never the product's name, never «جديد» or «اطلبي» first. Then a line or two: what the thing is and what it does about that very moment, with one or two real facts. Last line: ${isChat(l) ? `«${l.voice === "she" ? "ابعتيلنا" : "ابعتلنا"} رسالة» with what they get by writing (the order, or an answer to a question), and «الدفع عند الاستلام»; never «الموقع», «اللينك» or «واتساب»` : "a call to act and «الدفع عند الاستلام»"}. In all 120 to 330 letters, each part on a line of its own.
 - title: under the video, at most ${LIMITS.adTitle} letters: the result they get, not the product's name.
 - angle: two or three words naming the angle, in Arabic.
-No price: it is on the page.
+No price: ${isChat(l) ? "it is told in the chat" : "it is on the page"}.
 
 Ads of this shop that brought orders for the least money. Learn the thinking; they are other products, so their moments and sentences are not yours:
 ${WINNERS.map((w, i) => `${i + 1})\n${w}`).join("\n")}`;
@@ -192,7 +192,7 @@ export async function writeAds(l: Launch, h: Hand, o: { count: number; wish?: st
     const r = await ask<{ ads: AdText[] }>(h.business, `ads ${l.code}`, messages, ADS_SCHEMA, { line: writers(o.tries, h.any), within: h.within, maxTokens: 1400, temperature: o.wrong?.length ? 0.2 : 0.65 });
     const value = Array.isArray(r.value?.ads) ? r.value.ads.map(a => ({ angle: String(a?.angle || ""), text: String(a?.text || ""), title: String(a?.title || "").replace(/^\[?title:?\s*/i, "").replace(/\]$/, "") })).slice(0, o.count) : null;
     if (value && o.wish && l.ad?.texts.length) value.splice(0, value.length, ...onlyThat(l.ad.texts, value, o.wish));
-    return value?.length ? { value, faults: [...adFaults(value, knownOf(l), o.count), ...invented(value, l, r.model)], model: r.model } : { value: null, faults: [], error: r.error || BUSY_WORDS };
+    return value?.length ? { value, faults: [...adFaults(value, knownOf(l), o.count, isChat(l)), ...invented(value, l, r.model)], model: r.model } : { value: null, faults: [], error: r.error || BUSY_WORDS };
 }
 
 /**

@@ -1,5 +1,6 @@
 import { FREE_MODELS, isFree, TALKERS } from "@/lib/ai/models";
-import type { Audience, Look, Voice } from "@/lib/launch/types";
+import { audienceIn, chosen, type Choices } from "@/lib/launch/plan";
+import { LOOKS, THEMES, type Audience, type Look, type Theme, type Voice } from "@/lib/launch/types";
 import { sound } from "./talk";
 
 /** «مساعد البحث» as each business set it: who they are, how it should work, where it may look (table assistant_settings, the server only). */
@@ -8,8 +9,8 @@ export type Source = "suppliers" | "stores" | "market" | "videos" | "pictures" |
 export interface Page { name: string; url: string }
 /** How a product is launched («إطلاق»): the voice, the colours, and what its test campaign starts with. */
 export interface LaunchSettings {
-    /** Notes on the voice, on top of the shop's own. */ tone: string; voice: Voice; /** Empty: by the kind of product. */ look: Look | "";
-    daily: number; ages: [number, number]; audience: Audience; start: "now" | "morning";
+    /** Notes on the voice, on top of the shop's own. */ tone: string; voice: Voice; /** Empty: by the kind of product. */ look: Look | ""; /** The same for the page's design. */ theme: Theme | "";
+    daily: number; ages: [number, number]; audience: Audience; start: "now" | "morning"; /** Who else is left out or in, and where the ad sends people. */ aim: Choices;
     /** Empty: as in the shop's running ads. */ site: string; page: string; instagram: string; pixel: string;
 }
 export interface AskSettings {
@@ -36,6 +37,7 @@ export const PROMPTS = [
     "إيه اللي نزل عند الموردين النهارده ومش في صفحتي؟",
     "إيه اللي ماشي على تيك توك دلوقتي في حاجات البيت، ومين من الموردين عنده زيه؟",
     "إيه أكتر حاجة بتبيع عند المنافسين ومش عندي؟",
+    "حلل إعلاناتي وقولي أعمل إيه",
     "هاتلي فيديوهات وصور للمنتج اللي كوده ",
 ];
 
@@ -47,7 +49,7 @@ function launchOf(v: unknown): LaunchSettings {
     const s = (v && typeof v === "object" ? v : {}) as Partial<Record<keyof LaunchSettings, unknown>>, a = Array.isArray(s.ages) ? s.ages : [], from = within(a[0], 18, 60) ?? 22, to = within(a[1], 20, 65) ?? 55;
     let site = ""; try { const u = new URL(/^https?:/.test(String(s.site || "")) ? String(s.site) : `https://${String(s.site || "")}`); if (/^[\w-]+(?:\.[\w-]+)+$/.test(u.hostname)) site = `https://${u.hostname}`; } catch { /* none */ }
     return {
-        tone: text(s.tone, 1200), voice: s.voice === "he" ? "he" : "she", look: (["cream", "sage", "blush", "night"] as const).find(k => k === s.look) || "", daily: within(s.daily, 60, 5000) ?? 150, ages: [Math.min(from, to - 2), to], audience: s.audience === "broad" ? "broad" : "class", start: s.start === "now" ? "now" : "morning",
+        tone: text(s.tone, 1200), voice: s.voice === "he" ? "he" : "she", look: (Object.keys(LOOKS) as Look[]).find(k => k === s.look) || "", theme: (Object.keys(THEMES) as Theme[]).find(k => k === s.theme) || "", daily: within(s.daily, 60, 5000) ?? 150, ages: [Math.min(from, to - 2), to], audience: audienceIn(s.audience, "class"), aim: chosen({}, (s.aim && typeof s.aim === "object" ? s.aim : {}) as Record<string, unknown>), start: s.start === "now" ? "now" : "morning",
         site, page: digits(s.page), instagram: digits(s.instagram), pixel: digits(s.pixel),
     };
 }

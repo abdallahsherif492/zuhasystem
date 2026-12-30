@@ -11,13 +11,19 @@ import type { Video } from "./talk";
 const FOR_ADS = 1;
 const ask = (path: string, init?: RequestInit) => fetch(`https://api.apify.com/v2/${path}`, { ...init, headers: { Authorization: `Bearer ${process.env.APIFY_TOKEN}`, "Content-Type": "application/json" } });
 let left: { usd: number; at: number } | null = null;
-async function some(): Promise<boolean> {
+/** `keep`: what is not touched for this. */
+async function some(keep = FOR_ADS): Promise<boolean> {
     if (!process.env.APIFY_TOKEN) return false;
     if (!left || Date.now() - left.at > 10 * 60_000) {
         const d = await ask("users/me/limits", { signal: AbortSignal.timeout(6000) }).then(r => r.ok ? r.json() : null).catch(() => null) as { data?: { limits?: { maxMonthlyUsageUsd?: number }; current?: { monthlyUsageUsd?: number } } } | null;
         left = { usd: d?.data ? (d.data.limits?.maxMonthlyUsageUsd || 0) - (d.data.current?.monthlyUsageUsd || 0) : 0, at: Date.now() };
     }
-    return left.usd > FOR_ADS;
+    return left.usd > keep;
+}
+/** The day the allowance is whole again: «السبت 2 يناير». */
+async function backOn(): Promise<string> {
+    const d = await ask("users/me/limits", { signal: AbortSignal.timeout(6000) }).then(r => r.ok ? r.json() : null).catch(() => null) as { data?: { monthlyUsageCycle?: { endAt?: string } } } | null, at = Date.parse(d?.data?.monthlyUsageCycle?.endAt || "");
+    return Number.isFinite(at) ? new Intl.DateTimeFormat("ar-EG-u-nu-latn", { weekday: "long", day: "numeric", month: "long", timeZone: "Africa/Cairo" }).format(at + 60_000) : "أول الشهر";
 }
 
 type Reel = { url?: string; shortCode?: string; caption?: string; ownerUsername?: string; videoPlayCount?: number; videoViewCount?: number; videoDuration?: number; displayUrl?: string };
@@ -41,4 +47,26 @@ export async function lensTitles(picture: string): Promise<string[]> {
     if (!res.ok) return [];
     const list = await res.json() as { matches?: { title?: string }[] }[];
     return (list[0]?.matches || []).map(m => String(m.title || "").trim()).filter(Boolean).slice(0, 14);
+}
+
+/**
+ * The file of ONE video the owner chose on TikTok or Instagram, for a third of a cent; about 25 seconds. Only what they chose is
+ * ever brought, never a search's results. Nothing is taken off the picture: another shop's name on it is told, not hidden.
+ */
+export async function filmOf(url: string, most: number): Promise<{ bytes: Buffer } | { error: string }> {
+    const tiktok = /^https:\/\/(?:www\.|m\.|vm\.|vt\.)?tiktok\.com\//.test(url), self = "ارفعه ملف من جهازك.";
+    if (!tiktok && !/^https:\/\/(?:www\.)?instagram\.com\/(?:[\w.]+\/)?(?:p|reel|reels|tv)\/[\w-]+/.test(url)) return { error: `اللينك ده مش فيديو تيك توك أو إنستجرام. ${self}` };
+    if (!process.env.APIFY_TOKEN) return { error: `السحب مش متفعّل. ${self}` };
+    if (!await some(0.2)) return { error: `رصيد السحب المجاني للشهر خلص، وبيرجع ${await backOn()}. ${self}` };
+    const path = tiktok ? "acts/clockworks~tiktok-video-scraper" : "acts/apify~instagram-scraper", body = tiktok ? { postURLs: [url], shouldDownloadVideos: true, shouldDownloadCovers: false, shouldDownloadSubtitles: false, shouldDownloadSlideshowImages: false } : { directUrls: [url], resultsType: "posts", resultsLimit: 1, addParentData: false };
+    const res = await ask(`${path}/run-sync-get-dataset-items?timeout=42&maxItems=1&maxTotalChargeUsd=0.02`, { method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(45_000) }).catch(() => null);
+    if (left) left.usd -= 0.005;
+    const it = res?.ok ? (await res.json().catch(() => []) as { videoUrl?: string; mediaUrls?: string[]; error?: string }[])[0] : null, file = tiktok ? it?.mediaUrls?.[0] : it?.videoUrl;
+    if (!res?.ok) return { error: `الموقع اتأخر في الرد. جرّب تاني، أو ${self}` };
+    if (!file) return { error: `مالقيتش فيديو في اللينك: ممكن يكون اتمسح، أو حسابه بقى خاص، أو البوست صور. ${self}` };
+    const got = await fetch(file, { ...(/^https:\/\/api\.apify\.com\//.test(file) ? { headers: { Authorization: `Bearer ${process.env.APIFY_TOKEN}` } } : {}), signal: AbortSignal.timeout(25_000) }).catch(() => null), size = Number(got?.headers.get("content-length") || 0);
+    if (size > most) return { error: `الفيديو أكبر من ${Math.round(most / 1e6)} ميجا.` };
+    const bytes = got?.ok ? Buffer.from(await got.arrayBuffer().catch(() => new ArrayBuffer(0))) : null;
+    // An MP4 says so in its fifth letter.
+    return bytes && bytes.length > 20_000 && bytes.length <= most && bytes.subarray(4, 8).toString("latin1") === "ftyp" ? { bytes } : { error: `ملف الفيديو ماوصلش سليم. جرّب تاني، أو ${self}` };
 }

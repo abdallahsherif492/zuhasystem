@@ -12,6 +12,7 @@ import { isKept, type Move } from "@/lib/ads/moves";
 import { ActionLine, isLast } from "@/components/ads/ads-log";
 import { MOVE_WORD, Num, OrderCost, Percent, ProfitBars, Word, about, counted, perOrder, productSay, profitOf, sayOf, sells, smallDay, toneOf } from "@/components/ads/ads-parts";
 import type { AdsActs, AdsData } from "@/components/ads/use-ads";
+import { STEP } from "@/lib/ads/say";
 
 /**
  * One campaign or product opened beside the page: the decision and why, where
@@ -42,15 +43,6 @@ const Fact = ({ name, children }: { name: string; children: ReactNode }) => <div
 
 // ------------------------------------------------------------------ a campaign
 
-/** Each step's name, how it is written, and what to do when it is the weak one. */
-const STEP: Record<Step["key"], { name: string; unit: "egp" | "pct" | "share"; weak: string }> = {
-    cpm: { name: "سعر كل 1000 مشاهدة", unit: "egp", weak: "المشاهدة غالية عليه. وسّع الجمهور أو جرّب إعلان بيشد أكتر، ميتا بترخّص للإعلان اللي الناس بتتفاعل معاه." },
-    ctr: { name: "اللي بيدوسوا على الإعلان", unit: "pct", weak: "الناس بتشوف الإعلان ومش بتدوس. غيّر أول 3 ثواني في الفيديو أو الصورة الأولى." },
-    buy: { name: "اللي بيطلبوا من اللي داسوا", unit: "pct", weak: "الناس بتدوس ومش بتطلب. راجع صفحة المنتج: السعر والصور وسعر الشحن." },
-    confirm: { name: "الأوردرات اللي بتتأكد", unit: "share", weak: "أوردرات كتير بتتلغي قبل الشحن. راجع أسباب الإلغاء، وهل الإعلان بيوعد بحاجة مش في المنتج." },
-    deliver: { name: "اللي بيتسلّم من اللي اتشحن", unit: "share", weak: "بيترجع منه كتير. راجع جودة المنتج ووصفه، والمحافظات اللي بيرجع منها." },
-    margin: { name: "ربح الأوردر المتسلّم", unit: "egp", weak: "ربح الأوردر قليل. زوّد السعر، أو قلّل التكلفة، أو اعرض قطعتين بسعر." },
-};
 const Value = ({ step, v }: { step: Step["key"]; v: number }) => (STEP[step].unit === "egp" ? <><Num v={v} /> ج</> : <Percent v={STEP[step].unit === "share" ? v * 100 : v} digits={STEP[step].unit === "share" ? 0 : 1} />);
 
 function Campaign({ c, data, acts, moves, now, old, setOpen }: Props & { c: CampaignRow }) {

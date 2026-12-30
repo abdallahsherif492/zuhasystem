@@ -54,14 +54,18 @@ export async function runConfirmTimers(): Promise<{ first: number; again: number
             .gte("sent_at", ago(3 * DAY)).order("sent_at", { ascending: false }).limit(1000);
         for (const m of ms || []) { const k = `${m.business_id} ${m.customer_phone}`; if (!wrote.has(k)) wrote.set(k, Date.parse(m.sent_at)); }
     }
-    const end = Date.now() + 35_000; // the run has other work in its minute; the rest wait for the next hour
-    for (const row of rows) {
-        if (Date.now() > end) break;
-        const last = wrote.get(`${row.business_id} ${row.customer_phone}`) || 0;
-        // A row their own message opened is a moment younger than the message.
-        if (last < Date.parse(row.created_at) - 5 * MIN) { if (row.reminders === 0 && await quietly(() => firstAgain(row))) out.first++; }
-        else if (await quietly(() => nudge(row, last))) out.again++;
-    }
+    // The run has other work in its minute, and the host drops an answer that takes longer than some 40 seconds; the rest wait for
+    // the next hour. Three customers at a time; one customer's own orders stay one after the other.
+    const end = Date.now() + 22_000, lane = (phone: string) => Number(String(phone).slice(-2)) % 3 || 0;
+    await Promise.all([0, 1, 2].map(async n => {
+        for (const row of rows.filter(x => lane(x.customer_phone) === n)) {
+            if (Date.now() > end) break;
+            const last = wrote.get(`${row.business_id} ${row.customer_phone}`) || 0;
+            // A row their own message opened is a moment younger than the message.
+            if (last < Date.parse(row.created_at) - 5 * MIN) { if (row.reminders === 0 && await quietly(() => firstAgain(row))) out.first++; }
+            else if (await quietly(() => nudge(row, last))) out.again++;
+        }
+    }));
     return out;
 }
 

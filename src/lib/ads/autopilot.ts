@@ -59,13 +59,26 @@ export async function pullLatest(acc: MetaAccount): Promise<Pulled> {
     return pullMeta(acc, last > usual ? usual : last < furthest ? furthest : last, today);
 }
 
+/** The period in pieces read together: ten days in one question took Meta 16 seconds and more, past what it is waited for (29 and 30 Dec 2026: no report). */
+const PIECE = 3, TOGETHER = 4;
+export function piecesOfDays(since: string, until: string): [string, string][] {
+    const out: [string, string][] = [];
+    for (let d = since; d <= until; d = addDays(d, PIECE)) { const end = addDays(d, PIECE - 1); out.push([d, end < until ? end : until]); }
+    return out;
+}
+async function insightsOf(acc: MetaAccount, since: string, until: string): Promise<Awaited<ReturnType<typeof graphGet>>> {
+    const read = ([a, z]: [string, string]) => graphGet(`act_${acc.ad_account_id}/insights`, acc.token, {
+        level: "ad", time_increment: "1", fields: INSIGHT_FIELDS, limit: "500", time_range: JSON.stringify({ since: a, until: z }), action_attribution_windows: JSON.stringify(["7d_click", "1d_view"]),
+    }, true), left = piecesOfDays(since, until), data: Record<string, unknown>[] = [];
+    let bad: Awaited<ReturnType<typeof graphGet>> | null = null;
+    await Promise.all(Array.from({ length: Math.min(TOGETHER, left.length) }, async () => { for (let p = left.shift(); p && !bad; p = left.shift()) { const r = await read(p); if (r.ok) data.push(...r.data); else bad = r; } }));
+    return bad || { ok: true, data };
+}
+
 async function pull(acc: MetaAccount, since: string, until: string): Promise<Pulled> {
     const act = `act_${acc.ad_account_id}`, common = "id,name,status,effective_status";
     const [ins, campaigns, adsets, ads] = await Promise.all([
-        graphGet(`${act}/insights`, acc.token, {
-            level: "ad", time_increment: "1", fields: INSIGHT_FIELDS, limit: "500",
-            time_range: JSON.stringify({ since, until }), action_attribution_windows: JSON.stringify(["7d_click", "1d_view"]),
-        }, true),
+        insightsOf(acc, since, until),
         graphGet(`${act}/campaigns`, acc.token, { fields: `${common},objective,daily_budget,lifetime_budget,created_time`, limit: "500" }, true, 3000),
         graphGet(`${act}/adsets`, acc.token, { fields: `${common},campaign_id,daily_budget,lifetime_budget,created_time`, limit: "500" }, true, 5000),
         graphGet(`${act}/ads`, acc.token, { fields: `${common},adset_id,created_time`, limit: "500" }, true, 10000),
@@ -185,14 +198,14 @@ export async function reportOf(businessId: string): Promise<{ day: string; brain
 
 // ------------------------------------------------------------------ changing budgets on Meta
 
-type Change = { id: string; level: "campaign" | "adset"; from: number; to: number };
+export type Change = { id: string; level: "campaign" | "adset"; from: number; to: number };
 export interface Done { campaign: string; ok: boolean; /** Why not, for people. */ error?: string }
 
 const setBudget = (acc: MetaAccount, id: string, v: number) => graphPost(id, acc.token, { daily_budget: String(Math.round(v * 100)) });
 const remember = (businessId: string, id: string, values: Record<string, unknown>) => admin.from("meta_ad_objects").update(values).eq("business_id", businessId).eq("id", id);
 
 /** New daily budgets, all or none: when one is refused, the ones before it go back. */
-async function setBudgets(acc: MetaAccount, sets: Change[]): Promise<string | null> {
+export async function setBudgets(acc: MetaAccount, sets: Change[]): Promise<string | null> {
     for (let i = 0; i < sets.length; i++) {
         const r = await setBudget(acc, sets[i].id, sets[i].to);
         if (r.ok) continue;
@@ -201,7 +214,8 @@ async function setBudgets(acc: MetaAccount, sets: Change[]): Promise<string | nu
     }
     return null;
 }
-async function setRunning(acc: MetaAccount, campaign: string, on: boolean): Promise<string | null> {
+/** A campaign, or one ad: on or stopped. */
+export async function setRunning(acc: MetaAccount, campaign: string, on: boolean): Promise<string | null> {
     const r = await graphPost(campaign, acc.token, { status: on ? "ACTIVE" : "PAUSED" });
     return r.ok ? null : r.error || "ميتا رفضت التعديل.";
 }
@@ -209,26 +223,28 @@ async function setRunning(acc: MetaAccount, campaign: string, on: boolean): Prom
  * Logs a change made on Meta, then notes what is there now. One that could not
  * be logged is not noted either, so the next pull logs it as made on Meta.
  */
-async function record(acc: MetaAccount, action: Record<string, unknown>, sets: Change[], running: boolean | null) {
-    const row = { business_id: acc.business_id, ...action };
+export async function record(acc: MetaAccount, action: Record<string, unknown>, sets: Change[], running: boolean | null, /** One ad of it, not all of it. */ ad?: string): Promise<string | null> {
+    const row = { id: crypto.randomUUID() as string, business_id: acc.business_id, ...action };
     let { error } = await admin.from("ads_actions").insert(row);
     if (error) ({ error } = await admin.from("ads_actions").insert(row));
-    if (error) { console.error("ads change not logged", action.campaign_id, error.message); return; }
-    if (running === null) { for (const s of sets) await remember(acc.business_id, s.id, { daily_budget: s.to }); return; }
+    if (error) { console.error("ads change not logged", action.campaign_id, error.message); return null; }
+    if (ad) { const status = running ? "ACTIVE" : "PAUSED"; await remember(acc.business_id, ad, { status, effective_status: status }); return row.id; }
+    if (running === null) { for (const s of sets) await remember(acc.business_id, s.id, { daily_budget: s.to }); return row.id; }
     const status = running ? "ACTIVE" : "PAUSED";
     await remember(acc.business_id, String(action.campaign_id), { status, effective_status: status });
     for (const s of sets) if (s.level === "adset") await remember(acc.business_id, s.id, { effective_status: running ? "ACTIVE" : "CAMPAIGN_PAUSED" });
+    return row.id;
 }
-const NO_REPLY = "ميتا مردتش على الكامبين ده.";
+export const NO_REPLY = "ميتا مردتش على الكامبين ده.";
 /** A campaign's status and the budgets of what holds its money, as they are on Meta now; null: Meta did not answer. */
-async function onMeta(acc: MetaAccount, campaign: string, holders: { id: string }[]): Promise<{ status: string | undefined; budgets: Map<string, number> } | null> {
+export async function onMeta(acc: MetaAccount, campaign: string, holders: { id: string }[]): Promise<{ status: string | undefined; budgets: Map<string, number> } | null> {
     const ids = [campaign, ...holders.map(h => h.id).filter(id => id !== campaign)];
     const all = await Promise.all(ids.map(id => graphGet(id, acc.token, { fields: "id,status,daily_budget" }).catch(() => null)));
     if (all.some(r => !r?.ok)) return null;
     const got = all.map(r => r!.data[0] as { status?: string; daily_budget?: string });
     return { status: got[0].status, budgets: new Map(ids.map((id, i) => [id, budget(got[i].daily_budget) ?? 0])) };
 }
-const isAt = (budgets: Map<string, number>, id: string, v: number) => Math.abs((budgets.get(id) ?? 0) - v) <= 1;
+export const isAt = (budgets: Map<string, number>, id: string, v: number) => Math.abs((budgets.get(id) ?? 0) - v) <= 1;
 
 /** One change. Meta is read first: a campaign someone has changed since the report is left alone. */
 async function carryOut(acc: MetaAccount, m: Move, brain: Brain, mode: "auto" | "approved", by: string | null): Promise<Done> {
@@ -263,20 +279,22 @@ export async function carryOutAll(acc: MetaAccount, moves: Move[], brain: Brain,
 /** Puts back what a change changed, and leaves the campaign alone for a week. */
 export async function undo(acc: MetaAccount, actionId: string, by: string): Promise<string | null> {
     const { data: a } = await admin.from("ads_actions").select("*").eq("id", actionId).eq("business_id", acc.business_id).maybeSingle();
-    if (!a || !["grow", "cut", "pause"].includes(a.kind)) return "التعديل ده مش موجود.";
+    if (!a || !["grow", "cut", "pause", "start", "ad_off", "ad_on"].includes(a.kind)) return "التعديل ده مش موجود.";
     if (a.undone_at) return "التعديل ده اترجع قبل كده.";
     const { data: later } = await admin.from("ads_actions").select("id").eq("business_id", acc.business_id).eq("campaign_id", a.campaign_id).gt("at", a.at).limit(1);
     if (later?.length) return "الكامبين ده اتعدّل تاني بعدها، فمينفعش نرجّع القديم.";
-    const made = a.holders as Change[], back = made.map(h => ({ ...h, from: h.to, to: h.from }));
-    const there = await onMeta(acc, a.campaign_id, a.kind === "pause" ? [] : made);
+    // Turned on or stopped: the campaign itself, or one ad of it. Else its budgets.
+    const made = a.holders as Change[], ad = a.kind === "ad_off" || a.kind === "ad_on" ? made[0]?.id : null, turned = a.kind === "pause" || a.kind === "ad_off" ? false : a.kind === "start" || a.kind === "ad_on" ? true : null, back = ad ? [] : made.map(h => ({ ...h, from: h.to, to: h.from }));
+    const there = await onMeta(acc, ad || a.campaign_id, turned === null ? made : []);
     if (!there) return NO_REPLY;
-    if (a.kind === "pause" ? there.status === "ACTIVE" : made.some(h => !isAt(there.budgets, h.id, h.to))) return "حد غيّره على ميتا بعدها، فمينفعش نرجّع القديم.";
-    const error = a.kind === "pause" ? await setRunning(acc, a.campaign_id, true) : await setBudgets(acc, back);
+    if (turned === null ? made.some(h => !isAt(there.budgets, h.id, h.to)) : (there.status === "ACTIVE") !== turned) return "حد غيّره على ميتا بعدها، فمينفعش نرجّع القديم.";
+    const error = turned === null ? await setBudgets(acc, back) : await setRunning(acc, ad || a.campaign_id, !turned);
     if (error) return error;
     const now = new Date();
     await admin.from("ads_actions").update({ undone_at: now.toISOString(), undone_by: by }).eq("id", actionId);
-    await record(acc, { campaign_id: a.campaign_id, campaign_name: a.campaign_name, kind: "undo", mode: "approved", by_email: by, from_budget: a.to_budget, to_budget: a.from_budget, holders: back }, back, a.kind === "pause" ? true : null);
-    await aside(acc.business_id, a.campaign_id, new Date(now.getTime() + ASIDE_DAYS * DAY).toISOString(), by);
+    await record(acc, { campaign_id: a.campaign_id, campaign_name: a.campaign_name, kind: "undo", mode: "approved", by_email: by, from_budget: a.to_budget, to_budget: a.from_budget, holders: ad ? made : back }, back, turned === null ? null : !turned, ad || undefined);
+    // One ad put back says nothing of the campaign's budget.
+    if (!ad) await aside(acc.business_id, a.campaign_id, new Date(now.getTime() + ASIDE_DAYS * DAY).toISOString(), by);
     return null;
 }
 

@@ -56,6 +56,16 @@ export function apart(a: string | null | undefined, b: string | null | undefined
     return n;
 }
 
+/** Whether the thing stands on plain white: nearly all of the picture's edge is. */
+export async function onWhite(picture: Buffer): Promise<boolean | null> {
+    try {
+        const N = 40, px = await (await sharp())(picture).rotate().flatten({ background: white }).removeAlpha().toColourspace("srgb").resize(N, N, { fit: "fill" }).raw().toBuffer();
+        let edge = 0, bright = 0;
+        for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (!x || !y || x === N - 1 || y === N - 1) { const i = (y * N + x) * 3; edge++; if (Math.min(px[i], px[i + 1], px[i + 2]) >= 240) bright++; }
+        return bright / edge >= 0.9;
+    } catch { return null; }
+}
+
 /** A small copy to keep: ~30 KB. */
 export async function smallCopy(picture: Buffer, side = 560): Promise<Buffer | null> {
     try { return await (await sharp())(picture).rotate().flatten({ background: white }).resize(side, side, { fit: "inside", withoutEnlargement: true }).webp({ quality: 72 }).toBuffer(); } catch { return null; }

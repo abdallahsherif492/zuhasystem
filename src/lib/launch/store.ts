@@ -54,14 +54,18 @@ export function bodyOf(l: Launch, p: PageText, o: { slug: string; shelf: string 
 }
 export interface Placed { id: string; slug: string; url: string; shelf: string | null; pictures: string[] }
 /** The main picture, then the rest in the order they were sent (a video among them is kept like a picture). */
-const picturesIn = (d: Json) => [String(d.thumb || ""), ...(Array.isArray(d.images) ? d.images : []).map(x => typeof x === "string" ? x : String((x as { url?: string })?.url || ""))].filter(Boolean);
+export const picturesIn = (d: Json) => [String(d.thumb || ""), ...(Array.isArray(d.images) ? d.images : []).map(x => typeof x === "string" ? x : String((x as { url?: string })?.url || ""))].filter(Boolean);
 
 /** Is there one at this address already? (A try that got no answer may have made it.) Not knowing is not «no»: then nothing is added. */
 export async function findPlaced(key: string, slug: string): Promise<{ found: Json | null } | { error: string }> {
-    const r = await call(key, "GET", `products?page=1&limit=20&filter=${encodeURIComponent(`slug||eq||${slug}`)}`);
+    const r = await searchPlaced(key, "slug", slug);
+    return "error" in r ? r : { found: r.rows.find(p => p.slug === slug) || null };
+}
+export async function searchPlaced(key: string, by: "slug" | "sku", is: string): Promise<{ rows: Json[] } | { error: string }> {
+    const r = await call(key, "GET", `products?page=1&limit=20&filter=${encodeURIComponent(`${by}||eq||${is}`)}`);
     if (!r.ok) return { error: r.error };
     const rows = (Array.isArray(r.data) ? r.data : r.data.data ?? r.data.products ?? []) as Json[];
-    return { found: (Array.isArray(rows) ? rows : []).find(p => p.slug === slug) || null };
+    return { rows: Array.isArray(rows) ? rows : [] };
 }
 const htmlOf = (d: Json) => ((d.features as { type?: string; html?: string }[] | undefined) || []).filter(f => f?.type === "html").map(f => String(f.html || "")).join("\n");
 /** Made from here: still hidden with this code on it, or with this page on it. Any other product at that address is somebody's work and is not touched. */

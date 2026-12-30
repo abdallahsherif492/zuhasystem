@@ -1,3 +1,6 @@
+import { LOOKS, THEMES, type Look, type Theme } from "@/lib/launch/types";
+import { adsSaid } from "@/lib/ads/chat";
+import type { AdsCard } from "@/lib/ads/spoken";
 import dns from "dns/promises";
 import { isIP } from "net";
 import type { ToolDef } from "@/lib/ai/openrouter";
@@ -30,7 +33,7 @@ import { detailOf, knowledge, outBy, type Know } from "./work";
 
 export interface AdsWait { run: string; call: string; words: string[]; page?: boolean; at: number; most: number }
 export interface Bench { business: string; spend: Spend; found: Record<string, Found>; until: number; ads: AdsWait | null; /** As this business set it. */ set: AskSettings; /** A competitor's list, read whole: it is shown even where the model names two of it. */ list: string[]; /** All that was found for this question. */ met: string[];
-    /** The owner's own words now, and their chat: what the launch tools need. */ asked?: string; /** All they wrote in this chat. */ told?: string; chat?: string; /** The launch that was spoken of. */ launch?: string }
+    /** The owner's own words now, and their chat: what the launch tools need. */ asked?: string; /** All they wrote in this chat. */ told?: string; chat?: string; /** The launch that was spoken of. */ launch?: string; /** The shop's own ads, when they were asked about: counted by rules, and never shown to a model. */ mine?: { text: string; card?: AdsCard } }
 
 const s = (description: string) => ({ type: "string", description }), n = (description: string) => ({ type: "number", description });
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDef => ({ type: "function", function: { name, description, parameters: { type: "object", additionalProperties: false, properties, required } } });
@@ -64,14 +67,18 @@ export const toolsFor = ({ sources: on, pages }: AskSettings): ToolDef[] => [
     tool("open_page", "Opens one product page of any store: its name, price and picture.", { url: s("The full link") }, ["url"]),
     tool("decide", "Moves one of the rated products (kind rated) to the user's lists. ONLY when the user's own last message asks for it.", { id: s("The product's short name, e.g. S3"), to: { type: "string", enum: ["try", "later", "no"] } }, ["id", "to"]),
     tool("launch_start", "Begins the launch of ONE product the owner decided to work on: its price, pictures and videos, sales page, store and test campaign, step by step in a panel. ONLY when the user's own last message decides it.", {
-        id: s("The product's short name, e.g. S3. Leave out for a thing they describe themselves."), name: s("Its plain Arabic name, when it has no short name"), en: s("The same in English, 2 to 5 words. Always give it."), cost: n("The supplier's price, only if they said it"), price: n("The selling price, only if they said it"),
+        id: s("The product's short name, e.g. S3. Leave out for a thing they describe themselves."), name: s("Its plain Arabic name, when it has no short name. For a product we already sell: write its code here, e.g. PW2"), en: s("The same in English, 2 to 5 words. Always give it."), cost: n("The supplier's price, only if they said it"), price: n("The selling price, only if they said it"),
     }),
     tool("launch_change", "Changes something of the product being launched in this chat. ONLY what the user's own last message says.", {
         price: n("Selling price"), cost: n("Supplier's price"), name: s("Arabic name"), en: s("English name"), code: s("Its code, e.g. CS37"), more_facts: s("What they told you of the product (sizes, material, what comes with it), in their words"), daily: n("The test campaign's budget a day, EGP"), audience: { type: "string", enum: ["class", "broad"], description: "class = middle and upper class, broad = everybody" }, start: { type: "string", enum: ["now", "morning"] },
+        design: { type: "string", enum: Object.keys(THEMES), description: `The sales page's design: ${Object.entries(THEMES).map(([k, v]) => `${k}=${v.name}`).join(", ")}` }, colours: { type: "string", enum: Object.keys(LOOKS), description: Object.entries(LOOKS).map(([k, v]) => `${k}=${v}`).join(", ") },
     }),
     tool("launch_step", "Does one step for the product being launched in this chat. ONLY when the user's own last message asks for it.", {
         step: { type: "string", enum: ["look", "page", "ads", "store", "camp"], description: "look = find its videos and pictures; page = write or rewrite the sales page; ads = write or rewrite the ad texts; store = put it in the system and the store; camp = prepare the test campaign (it stays stopped)" }, wish: s("For page and ads: what they want changed or how, in their own words"),
     }, ["step"]),
+    tool("my_ads", "The shop's OWN ads on Facebook and Instagram: how they do and what to do about them, shown to the owner as cards with buttons. For any question about our own campaigns, ad spend, budgets, creatives, who buys from our ads, where. Not for competitors' ads (ad_library).", {
+        about: { type: "string", enum: ["all", "product", "creatives", "who_buys", "where", "changes"], description: "all = the whole picture and what to do; product = the campaigns of the codes given; creatives = which ads are weak, tired or strong; who_buys = ages and gender; where = governorates; changes = what was changed lately" }, codes: { type: "array", items: { type: "string" }, maxItems: 4, description: "Our products' codes, for «product»" },
+    }, ["about"]),
     tool("follow_store", "Adds a store to the user's named competitors, or takes it off. ONLY when the user's own last message asks for it.", { site: s("Its domain"), on: { type: "boolean" } }, ["site", "on"]),
 ];
 /** The way it ends. */
@@ -140,7 +147,16 @@ async function launching(x: Bench, name: string, a: Args, by: string): Promise<s
     x.launch = at.id;
     if (name === "launch_step") return obey(x.business, at.id, { what: (["look", "page", "ads", "store", "camp"] as const).find(s => s === a.step) || "look", wish: str(a.wish, 600) });
     const more = str(a.more_facts, 1500), daily = numOf(a.daily), plan = { ...(daily ? { daily } : {}), ...(a.audience === "class" || a.audience === "broad" ? { audience: a.audience as "class" | "broad" } : {}), ...(a.start === "now" || a.start === "morning" ? { start: a.start as "now" | "morning" } : {}) };
-    return obey(x.business, at.id, { patch: { ...(numOf(a.price) ? { price: numOf(a.price) } : {}), ...(numOf(a.cost) ? { cost: numOf(a.cost) } : {}), name: str(a.name, 90), en: str(a.en, 70), code: str(a.code, 7), ...(more ? { facts: [at.data.facts, more].filter(Boolean).join("\n") } : {}), ...(Object.keys(plan).length ? { plan } : {}) } });
+    return obey(x.business, at.id, { patch: { ...(numOf(a.price) ? { price: numOf(a.price) } : {}), ...(numOf(a.cost) ? { cost: numOf(a.cost) } : {}), name: str(a.name, 90), en: str(a.en, 70), code: str(a.code, 7), ...(String(a.design) in THEMES ? { theme: String(a.design) as Theme } : {}), ...(String(a.colours) in LOOKS ? { look: String(a.colours) as Look } : {}), ...(more ? { facts: [at.data.facts, more].filter(Boolean).join("\n") } : {}), ...(Object.keys(plan).length ? { plan } : {}) } });
+}
+
+/** Asked by the model, answered by rules: the numbers go to the owner's page and not to it. */
+async function myAds(x: Bench, a: Args, by: string): Promise<string> {
+    const codes = (Array.isArray(a.codes) ? a.codes : []).map(c => String(c).trim().toUpperCase()).filter(c => /^[A-Z]{1,4}\d{1,4}$/.test(c)).slice(0, 4), asked: Record<string, string> = { creatives: "أنهي كرييتف ضعيف", who_buys: "مين بيشتري من الإعلانات", where: "أنهي محافظة ضعيفة في الإعلانات", changes: "إيه اللي اتغير في الإعلانات" };
+    const r = await adsSaid(x.business, by, codes.length ? `إعلانات ${codes.join(" و")} عاملة إيه` : asked[String(a.about)] || "حلل الإعلانات", { card: null }, null);
+    if (!r) return "There is nothing to show of our ads for that.";
+    x.mine = { text: r.text, ...(r.ads ? { card: r.ads } : {}) };
+    return "The analysis is shown to the owner now, with its numbers and buttons. You do not have the numbers: do not guess any. Call answer at once with one short line.";
 }
 
 /** A store's address that is really on the internet: never this server, or something beside it. */
@@ -629,6 +645,7 @@ export function sayOf(name: string, a: Args, found: Record<string, Found>): stri
     if (name === "competitor_store") return `بيقرا متجر ${hostOf(String(a.site || "")) || "المنافس"}${w.length ? `، وبيدوّر على ${quoted(w)}` : ""}`;
     if (name === "ad_library") return `بيقرا مكتبة إعلانات فيسبوك${w.length ? ` عن ${quoted(w)}` : ""} (من دقيقة لأربعة)`;
     if (name === "open_page") return `بيفتح صفحة من ${hostOf(String(a.url || "")) || "النت"}`;
+    if (name === "my_ads") return "بيراجع إعلاناتك";
     if (name.startsWith("launch_")) return name === "launch_start" ? "بيبدأ إطلاق المنتج" : "بينفّذ في لوحة الإطلاق";
     if (name === "decide") return `بينقل «${found[String(a.id || "").toUpperCase()]?.name || "المنتج"}»`;
     if (name === "follow_store") return `${a.on === false ? "بيشيل" : "بيضيف"} ${hostOf(String(a.site || ""))} ${a.on === false ? "من" : "لـ"} المنافسين`;
@@ -641,7 +658,7 @@ export async function doTool(x: Bench, name: string, a: Args, call: string, by: 
     try {
         if (name === "ad_library") { const r = await adLibrary(x, a, call); return typeof r === "string" ? { text: r, n: 0 } : { text: "", n: null, wait: r }; }
         const text = name === "new_from_suppliers" ? await newFromSuppliers(x, a) : name === "find_media" ? await findMedia(x, a) : name === "trending_videos" ? await trending(x, a) : name === "market_prices" ? await marketPrices(x, a) : name === "rated_products" ? await ratedProducts(x, a) : name === "search_suppliers" ? await searchSuppliers(x, a) : name === "our_products" ? await ourProducts(x, a) : name === "competitor_store" ? await competitorStore(x, a)
-            : name === "open_page" ? await openPage(x, a) : name === "decide" ? await decide(x, a, by) : name === "follow_store" ? await followStore(x, a) : name.startsWith("launch_") ? await launching(x, name, a, by) : "There is no such tool.";
+            : name === "open_page" ? await openPage(x, a) : name === "decide" ? await decide(x, a, by) : name === "follow_store" ? await followStore(x, a) : name === "my_ads" ? await myAds(x, a, by) : name.startsWith("launch_") ? await launching(x, name, a, by) : "There is no such tool.";
         const got = text.split("\n").filter(l => /^[SCAOV]\d+ \|/.test(l)).length;
         return { text, n: SEARCHES.has(name) ? got : null };
     } catch (e) {

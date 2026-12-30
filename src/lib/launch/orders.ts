@@ -1,8 +1,9 @@
 import { factsOf } from "@/lib/finder/page-data";
 import { moneyOf } from "@/lib/finder/rate";
 import { begin, halt, launchIn, numbers, patch, power, startLaunch, type Do, type Patch } from "./run";
+import { aimIn, aimSay } from "./aim-words";
 import { flat } from "./rules";
-import { before, LOOKS, picked, STAGES, stageOf, type Launch, type LaunchView, type Look } from "./types";
+import { before, LOOKS, picked, STAGES, stageOf, THEMES, type Launch, type LaunchView, type Look, type Theme } from "./types";
 
 /**
  * What the owner says of the product being launched, in the chat: «السعر 450», «اكتب الصفحة», «اعمل كامبين بـ 150». What is plain is
@@ -13,7 +14,8 @@ import { before, LOOKS, picked, STAGES, stageOf, type Launch, type LaunchView, t
 export interface Order { patch?: Patch; what?: Do; wish?: string; /** «لو السعر 450»: only told. */ suppose?: number; stop?: boolean; on?: boolean; ask?: boolean; quit?: boolean; /** «المكسب كام؟» */ gain?: boolean }
 const NUM = "(\\d+(?:\\.\\d+)?)", at = (t: string, re: string) => { const m = t.match(new RegExp(re)); return m ? Number(m.slice(1).find(x => x && /^\d/.test(x))) : null; };
 const DO = "(?:اعمل|اعملي|اعمللي|جهز|حضر|ابدا|يلا|نعمل|عايزك تعمل|عايز)";
-const COLOURS: [RegExp, Look][] = [[/كريمي|بيج|بني/, "cream"], [/اخضر|زيتي/, "sage"], [/وردي|بينك|بمبي|روز/, "blush"], [/غامق|اسود|دارك/, "night"]];
+const COLOURS: [RegExp, Look][] = [[/ملكي/, "forest"], [/كحلي/, "royal"], [/نبيتي|عنابي/, "wine"], [/كريمي|بيج/, "cream"], [/طوبي/, "brick"], [/مرجاني|كورال|خوخي/, "coral"], [/اصفر|ليموني/, "lemon"], [/زيتوني/, "olive"], [/نعناعي|منت/, "mint"], [/بحري|تركواز|بترولي/, "sea"], [/سماوي|ازرق|لبني/, "sky"], [/لافندر|موف|بنفسجي/, "lilac"], [/توتي|فوشيا|فوشي/, "berry"], [/ابيض واسود|ابيض في اسود/, "mono"], [/اخضر/, "sage"], [/وردي|بينك|بمبي|روز/, "blush"], [/غامق|اسود|دارك/, "night"], [/بني/, "cream"]];
+const SHAPES: [RegExp, Theme][] = [[/عريض/, "bold"], [/افيش|سينما/, "afish"], [/ستوري|استوري|story/, "story"], [/مربعات/, "tiles"], [/كتالوج|كاتالوج/, "catalog"], [/ناعم/, "soft"], [/فخم|لاكشري/, "luxe"], [/فاترينه|فترينه/, "window"], [/هادي|بسيط/, "calm"]];
 
 /** What the message plainly orders, or null: then the model reads it. */
 export function orderIn(said: string, l: Launch): Order | null {
@@ -35,9 +37,13 @@ export function orderIn(said: string, l: Launch): Order | null {
     const daily = take(`(?:ميزانيه\\S*|بميزانيه|الصرف)\\s*(?:اليوميه|يوميه|بتاعته|بتاعه الكامبين)?\\s*(?:خليها|تبقي|يبقي|ل|لـ|ب|بـ|:)?\\s*${NUM}`) ?? take(`(?:ب|بـ)\\s*${NUM}\\s*(?:ج|جنيه)?\\s*(?:في اليوم|يوميا|اليوم)`) ?? (/كامبين|كمبين|حمله|اعلان|تيست/.test(rest) ? take(`(?:ب|بـ)\\s*${NUM}`) : null);
     const cost = take(`(?:تكلفت?\\S*|سعر المورد|سعر الجمله|الجمله|بشتريه|بنشتريه|واقف عليا|جايبه)\\s*(?:بقت|بقي|خليها|هي|هو|عليا|:|=)?\\s*(?:ب|بـ|ل|لـ)?\\s*${NUM}`), price = take(`(?:سعر\\S*(?: البيع)?|بيعه|نبيعه|هنبيعه|يتباع)\\s*(?:بقي|يبقي|خليه|تبقي|ده|هيبقي|:|=)?\\s*(?:ب|بـ|ل|لـ|علي)?\\s*${NUM}`) ?? take(`(?:^|\\s)(?:خليه|خليها|نزله|زوده|ارفعه|غيره)\\s*(?:ب|بـ|ل|لـ|علي)?\\s*${NUM}\\s*(?:ج|جنيه)?(?:\\s|$)`);
     const code = raw.match(/(?:الكود|كوده|كودها)\s+(?:خلي[هة]\s+|يبق[يى]\s+)?([A-Za-z]{1,4}\d{1,4})\b/)?.[1];
-    if (cost) p.cost = cost; if (price) p.price = price; if (code) p.code = code; if (daily) p.plan = { daily };
+    // Who sees it; a wish for the page's or the ad's own words is not about that.
+    const aim = /(?:الصفحه|صفحه البيع|اللاندينج|لاندينج|الكوبي|النص|النصوص|البوست|الهوك)/.test(t) ? null : aimIn(raw, l.ad || {});
+    if (cost) p.cost = cost; if (price) p.price = price; if (code) p.code = code; if (daily || aim) p.plan = { ...(aim as Patch["plan"]), ...(daily ? { daily } : {}) };
     const colour = /(?:لون|الوان|خلفيه|بالوان)/.test(t) ? COLOURS.find(([re]) => re.test(t))?.[1] : undefined;
     if (colour) p.look = colour;
+    const shape = /(?:تصميم|التصميم|ثيم|الثيم|theme|شكل الصفحه|قالب|ستايل)/.test(t) || /^(?:خلي|غير|اعمل|عايز)(?:ه|ها) (?:ال)?(?:عريض|افيش|ستوري|مربعات|كتالوج|ناعم|فخم|فاترينه|هادي)$/.test(t) ? SHAPES.find(([re]) => re.test(t))?.[1] : undefined;
+    if (shape) p.theme = shape;
     if (Object.keys(p).length) o.patch = p;
 
     const page = /(?:الصفحه|صفحه|اللاندينج|لاندينج|لاندنج|landing|الهوك|الاسئله|عنوان الصفحه)/.test(t), ad = /(?:الاعلان|اعلان|الاعلانات|اعلانات|البوست|البوستات|الكوبي|نص|النص|النصوص)/.test(t), camp = /(?:كامبين|كمبين|campaign|حمله|الحمله|تيست)/.test(t), edit = /(?:^|\s)(?:غير|عدل|خلي|خليها|خليه|قصر|طول|شيل|زود|بدل|حسن|صلح|ماتقولش|متقولش|بلاش|من غير)/.test(t);
@@ -45,8 +51,8 @@ export function orderIn(said: string, l: Launch): Order | null {
     else if (camp && /(?:شغل|شغله|نشغل|دور)/.test(t) && l.camp && !l.camp.on) o.on = true;
     else if (camp && new RegExp(`${DO}|شغل`).test(t)) o.what = "camp";
     else if (/(?:دور|دورلي|تدور|هات|هاتلي|جيب|جيبلي|شوف|شوفلي|زودلي|عايز).{0,25}(?:فيديو|فيديوهات|صور|صوره)/.test(t) && !page && !ad) o.what = "look";
-    else if (page && (colour ? /(?:^|\s)(?:اكتب|اكتبي|اكتبلي)/.test(t) || !l.page && /(?:^|\s)(?:اعمل|اعملي|اعمللي|جهز)/.test(t) : edit || new RegExp(`${DO}|اكتب|اكتبي|اكتبلي`).test(t))) { o.what = "page"; if (edit && l.page) o.wish = raw; }
-    else if (ad && (edit || new RegExp(`${DO}|اكتب|اكتبي|اكتبلي`).test(t))) { o.what = "ads"; if (edit && l.ad?.texts.length) o.wish = raw; }
+    else if (page && (colour || shape ? /(?:^|\s)(?:اكتب|اكتبي|اكتبلي)/.test(t) || !l.page && /(?:^|\s)(?:اعمل|اعملي|اعمللي|جهز)/.test(t) : edit || new RegExp(`${DO}|اكتب|اكتبي|اكتبلي`).test(t))) { o.what = "page"; if (edit && l.page) o.wish = raw; }
+    else if (ad && !aim && (edit || new RegExp(`${DO}|اكتب|اكتبي|اكتبلي`).test(t))) { o.what = "ads"; if (edit && l.ad?.texts.length) o.wish = raw; }
     return Object.keys(o).length ? o : null;
 }
 
@@ -96,9 +102,11 @@ export async function obey(b: string, id: string, o: Order): Promise<string> {
         if (bad(r)) return r.error;
         if (p.price || p.cost) out.push(`${[p.price && `السعر بقى **${n(r.price!)} ج**`, p.cost && `التكلفة بقت **${n(r.cost!)} ج**`].filter(Boolean).join("، و")}. ${await sumsOf(b, r.price, r.cost)}`);
         if (p.code) out.push(`الكود بقى **${r.code}**.`);
+        if (p.theme) out.push(`التصميم بقى **${THEMES[p.theme].name}**. شوفه في لوحة الإطلاق.`);
         if (p.look) out.push(`ألوان الصفحة بقت ${LOOKS[r.look]}.`);
         if (p.facts) out.push("ضفت المواصفات. الصفحة والإعلان هيتكتبوا منها.");
         if (p.plan?.daily) out.push(`الميزانية بقت **${n(r.ad!.daily)} ج في اليوم**.`);
+        if (p.plan && r.ad) { const said = aimSay(p.plan, r.ad); if (said.length) out.push(`${said.join("، ")}.`); }
         if (r.stale.store && !o.what) out.push("المنتج نازل الستور بالقديم: دوس «حدّث الستور» عشان التعديل يوصل للعملاء.");
         if (r.stale.camp && !o.what) out.push("والكامبين المتجهّز لسه بالقديم: جهّزه تاني قبل ما تشغّله.");
     }

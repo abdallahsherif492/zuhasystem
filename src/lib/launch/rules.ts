@@ -161,7 +161,9 @@ export function pageFaults(p: PageText, k: Known): Fault[] {
     if (new Set(p.facts.map(flat)).size < p.facts.length) out.push({ at: "facts", say: "حقيقة متكررة" });
     return out;
 }
-export function adFaults(l: AdText[], k: Known, count: number): Fault[] {
+/** An ad that opens a chat: a page or a button to order from is not there. */
+const ELSEWHERE = /(?<![ء-ي])[وفب]?(?:ال)?(?:موقع|موقعنا|لينك|الينك|رابط|صفحه المنتج|فورم)(?![ء-ي])/, CHAT = /(?<![ء-ي])(?:ابعت|ابعتي|ابعتلنا|ابعتيلنا|كلمنا|كلمينا|راسلنا|راسلينا|اسالنا|اسالينا)(?![ء-ي])/;
+export function adFaults(l: AdText[], k: Known, count: number, /** The ad opens a chat, not the page. */ chat = false): Fault[] {
     const out: Fault[] = [];
     if (l.length !== count) out.push({ at: "ads", say: `لازم ${count === 1 ? "نص واحد" : `${count} نصوص`}` });
     l.forEach((a, i) => {
@@ -170,8 +172,17 @@ export function adFaults(l: AdText[], k: Known, count: number): Fault[] {
         if (first.length > LIMITS.adHook) out.push({ at: `${i}.text`, say: `أول جملة طويلة: ${first.length} حرف، والحد ${LIMITS.adHook}` });
         if (/^(?:اطلب|جديد|عرض|وصل|متوفر)/.test(flat(first))) out.push({ at: `${i}.text`, say: "أول جملة إعلان مش موقف العميل بيعيشه" });
         if (!/الدفع عند الاستلام/.test(a.text)) out.push({ at: `${i}.text`, say: "ناقص «الدفع عند الاستلام»" });
-        if (!/(?:اطلب|شوف|اختار)/.test(flat(a.text))) out.push({ at: `${i}.text`, say: "مفيش دعوة للطلب في الآخر" });
+        if (chat) {
+            const away = flat(`${a.text} ${a.title}`).match(ELSEWHERE);
+            if (away) out.push({ at: `${i}.text`, say: `الإعلان بيفتح شات، مش صفحة: شيل «${away[0].trim()}»` });
+            if (!CHAT.test(flat(a.text))) out.push({ at: `${i}.text`, say: k.voice === "she" ? "ناقص «ابعتيلنا رسالة» في آخر سطر" : "ناقص «ابعتلنا رسالة» في آخر سطر" });
+        } else if (!/(?:اطلب|شوف|اختار)/.test(flat(a.text))) out.push({ at: `${i}.text`, say: "مفيش دعوة للطلب في الآخر" });
     });
     if (l.length > 1 && new Set(l.map(a => flat(a.text).slice(0, 30))).size < l.length) out.push({ at: "ads", say: "نصين بيبدأوا بنفس الكلام" });
     return out;
 }
+
+/** The supplier's own text, without his prices, phones, hashtags, other shops' names and shouting: what is left is what the product is. */
+const NOT_OURS = /(?:#\S+)|(?<![A-Za-z])(?:shein|ikea|amazon|temu|aliexpress|tik ?tok|zara(?: home)?)(?![A-Za-z])|(?<![ء-ي])(?:[وب]?(?:ال)?(?:شي ?[إا]ن|[إاأ]يكيا|[أا]مازون|تيمو|زارا(?: هوم)?|هاي كوبي|كوبي|تقليد)|ترند|تريند|الترند|التريند)(?![ء-ي])/giu;
+export const factsFrom = (text: string) => text.split(/\n+/).map(s => s.replace(NOT_OURS, " ").replace(/\u0640+/g, "").replace(/([^\d\s.])\1{2,}/g, "$1").replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\uFE0F\u200d]/gu, " ").replace(/&[a-z#0-9]+;/gi, " ").replace(/\s+/g, " ").trim())
+    .filter(s => s.length > 2 && !/^(?:ال)?(?:جديد|مميزات|وصف|مواصفات|تفاصيل|عباره عن)\s*:?$/.test(s) && !/سعر|جنيه|جني[هة]|(?:^|\s)ج(?:\s|$|\.)|جمل[ةه]|قطاعي|للتواصل|واتس|للطلب|للحجز|\d{8,}|https?:|@\w|خصم|عرض خا|متاح (?:الان|الآن)|الكمي[ةه]/.test(s)).join("\n").slice(0, 2500);

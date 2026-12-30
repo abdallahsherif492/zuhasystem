@@ -16,6 +16,7 @@ import { WAITING_STATUSES, queueStateOf, type QueueOrder } from "@/lib/orders/co
  *  - the customer has not written anything, nor tapped a button, since the
  *    first confirmation;
  *  - the last of those messages went out `hours` ago or more;
+ *  - nobody put it back to Waiting by hand after it had been confirmed (lib/orders/back-to-waiting.ts);
  *  - it is not one of the exceptions under «إلغاء الطلب» (those wait for a person).
  * Run hourly from 09:00 to 22:00 Cairo time, at most 50 orders a run.
  */
@@ -41,7 +42,7 @@ export async function cancelSilentLastChance(opts: { dryRun?: boolean } = {}): P
         const { data: orders } = await admin.from("orders")
             .select("id, created_at, phone:customer_info->>phone, confirm_attempts, confirm_rounds, last_attempt_at, last_attempt_reason, next_attempt_at")
             .eq("business_id", businessId).in("status", WAITING_STATUSES)
-            .or("easyorders_id.not.is.null,shopify_id.not.is.null").limit(2000);
+            .or("easyorders_id.not.is.null,shopify_id.not.is.null").or("tags.is.null,tags.not.cs.{back-to-waiting}").limit(2000);
         const now = Date.now();
         const last = ((orders || []) as Row[]).filter(o => last10(o.phone).length === 10 && queueStateOf(o, now) === "last");
         if (!last.length) continue;

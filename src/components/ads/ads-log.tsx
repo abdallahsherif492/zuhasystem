@@ -17,10 +17,13 @@ import type { Action, AdsActs, AdsData } from "@/components/ads/use-ads";
  * campaign can be put back.
  */
 
-const DONE: Record<Action["kind"], string> = { grow: "زاد", cut: "قل", pause: "وقف", undo: "رجع زي ما كان", outside: "اتغيّر من ميتا" };
+const DONE: Record<Action["kind"], string> = { grow: "زاد", cut: "قل", pause: "وقف", start: "اشتغل", ad_off: "إعلان وقف", ad_on: "إعلان اشتغل", undo: "رجع زي ما كان", outside: "اتغيّر من ميتا" };
 
 function whatOf(a: Action): ReactNode {
     const from = a.from_budget, to = a.to_budget;
+    if (a.kind === "ad_off" || a.kind === "ad_on") return a.ad || "إعلان واحد من الكامبين";
+    if (a.kind === "start") return to ? <>بـ <Num v={to} /> ج في اليوم</> : null;
+    if (a.kind === "undo" && !from && !to) return null;
     if (a.kind === "pause") return <>كان <Num v={from ?? 0} /> ج في اليوم</>;
     if (a.kind === "outside" && !to) return "وقف";
     if (a.kind === "outside" && !from) return <>رجع يشتغل بـ <Num v={to ?? 0} /> ج</>;
@@ -41,7 +44,7 @@ function resultOf(b: Brain, a: Action): { before: number; after: number; days: n
 }
 
 export function ActionLine({ a, data, acts, last, onOpen }: { a: Action; data: AdsData; acts: AdsActs; /** The campaign's latest change: only that one can be put back. */ last: boolean; onOpen?: (campaign: string) => void }) {
-    const result = a.undone_at ? null : resultOf(data.report, a), move = a.kind === "grow" || a.kind === "cut" || a.kind === "pause" ? a.kind : null;
+    const back = ["grow", "cut", "pause", "start", "ad_off", "ad_on"].includes(a.kind), result = a.undone_at || a.kind === "ad_off" || a.kind === "ad_on" ? null : resultOf(data.report, a), move = a.kind === "grow" || a.kind === "cut" || a.kind === "pause" ? a.kind : null;
     return (
         <li className={cn("flex flex-wrap items-center gap-x-5 gap-y-2 border-t py-3.5 text-sm", a.undone_at && "opacity-60")}>
             <span className="w-28 shrink-0 text-xs text-muted-foreground">{whenOf(a.at)}</span>
@@ -58,7 +61,7 @@ export function ActionLine({ a, data, acts, last, onOpen }: { a: Action; data: A
             <span className="min-w-0 flex-1 basis-52 text-xs leading-5 text-muted-foreground">
                 {a.undone_at ? `اترجع ${whenOf(a.undone_at)}` : result ? <>قبلها <Num v={result.before} sign className={toneOf(result.before)} /> ج في اليوم، وبعدها <Num v={result.after} sign className={cn("font-semibold", toneOf(result.after))} /></> : "النتيجة بعد 3 أيام"}
             </span>
-            {data.manager && last && move && a.mode !== "outside" && !a.undone_at
+            {data.manager && last && back && a.mode !== "outside" && !a.undone_at
                 ? <Button size="sm" variant="ghost" className="w-20" disabled={acts.busy !== null} onClick={() => acts.undo(a.id)}>{acts.busy === `undo:${a.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Undo2 className="h-3.5 w-3.5" />}رجّعه</Button>
                 : <span className="hidden w-20 md:block" />}
         </li>

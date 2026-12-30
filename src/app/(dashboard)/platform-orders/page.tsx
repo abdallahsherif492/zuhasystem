@@ -32,6 +32,7 @@ import {
     AttemptHistory, FailedAttemptDialog, LastAttempt, ago, claimOrder, recordAttempt, type AttemptReason, type AttemptSummary,
 } from "@/components/orders/confirmation-attempts";
 import { ClaimBadge, FlowActions, FlowInstruction, HeadsUp, QueueTabs, TAB_NAME, type HeadsUpItem, type QueueTab } from "@/components/orders/confirm-queue";
+import { BACK_TAG } from "@/lib/orders/back-to-waiting";
 import { DUE_STATES, WAITING_STATUSES, byDue, claimedByOther, isMine, nextTryToast, queueStateOf, shortName, stepOf, whatsappFromOther } from "@/lib/orders/confirm-queue";
 
 import { deliveryRateOf } from "@/lib/easyorders-delivery-rate";
@@ -77,7 +78,7 @@ function isWaitingPlatformOrder(o: { status?: string | null; easyorders_id?: str
     if (String(o.status || '').trim().toLowerCase() !== 'waiting') return false;
     if (!MISSED_ORDERS_IN_QUEUE && isMissed(o)) return false;
     const tags = o.tags ? JSON.stringify(o.tags).toLowerCase() : "";
-    return !!o.easyorders_id || tags.includes("easyorders") || tags.includes("shopify") || tags.includes(MISSED_TAG);
+    return !!o.easyorders_id || tags.includes("easyorders") || tags.includes("shopify") || tags.includes(MISSED_TAG) || tags.includes(BACK_TAG);
 }
 
 const MISSED_TAG = "missed-order";
@@ -394,7 +395,7 @@ function PlatformOrdersContent() {
                 // own id and the tags of a hundred orders came with every look, only to be checked here.
                 const query = (cols: string) => {
                     const q = supabase.from('orders').select(cols).eq('business_id', businessId).in('status', WAITING_STATUSES)
-                        .or(`easyorders_id.not.is.null,tags.ov.{easyorders,shopify,${MISSED_TAG}}`);
+                        .or(`easyorders_id.not.is.null,tags.ov.{easyorders,shopify,${MISSED_TAG},${BACK_TAG}}`);
                     return MISSED_ORDERS_IN_QUEUE ? q : q.or(`tags.is.null,tags.not.cs.{${MISSED_TAG}}`);
                 };
                 const attempts = 'id, confirm_attempts, last_attempt_at, last_attempt_reason, last_attempt_note, last_attempt_by';

@@ -58,6 +58,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StatusOverview } from "@/components/logistics/status-overview";
 import { PrepQueue } from "@/components/logistics/prep-queue";
+import { BackToWaiting } from "@/components/orders/back-to-waiting";
 import { downloadOrdersSheet } from "@/lib/exports/orders-sheet";
 import { TurboSendDialog } from "@/components/logistics/turbo-send-dialog";
 import { TelegraphSheetDialog, type SheetCourier } from "@/components/logistics/telegraph-sheet-dialog";
@@ -75,6 +76,8 @@ const GOV_OPTIONS: Option[] = [
     ...GOVERNORATES.map(g => ({ label: g, value: g }))
 ];
 
+/** Back to the confirmations page: asked about in its own box (components/orders/back-to-waiting.tsx). */
+const BACK = "Waiting";
 const STATUSES = [
     "Pending",
     "Processing",
@@ -153,6 +156,7 @@ function LogisticsContent() {
     ] as [string | false | undefined, string][]).filter(([id]) => !!id));
     // Orders on their way to Prepared, while the dialog asks which courier they are for.
     const [preparing, setPreparing] = useState<string[]>([]);
+    const [goingBack, setGoingBack] = useState<string[] | null>(null);
     const { startAction, completeAction, failAction } = useActionFeedback();
     const searchParams = useSearchParams();
     const router = useRouter();
@@ -249,6 +253,7 @@ function LogisticsContent() {
     // --- Update Logic ---
 
     const initiateStatusChange = (orderId: string, newStatus: string) => {
+        if (newStatus === BACK) { setGoingBack([orderId]); return; }
         // Returning asks about stock first; nothing else needs to.
         if (newStatus === "Returned") {
             setPendingReturn([orderId]);
@@ -510,6 +515,7 @@ function LogisticsContent() {
     const handleBulkStatusChange = (status: string) => {
         const ids = Array.from(selectedOrders);
         if (ids.length === 0) return;
+        if (status === BACK) { setGoingBack(ids); return; }
 
         if ((status === "Prepared" || status === "Shipped") && !cancelledInside()) return;
 
@@ -968,6 +974,7 @@ function LogisticsContent() {
                                     <SelectValue placeholder={t("Bulk Action")} />
                                 </SelectTrigger>
                                 <SelectContent>
+                                    <SelectItem value={BACK}>{c("رجّعهم Waiting", "Back to Waiting")}</SelectItem>
                                     {STATUSES.map(s => <SelectItem key={s} value={s}>Mark {s}</SelectItem>)}
                                 </SelectContent>
                             </Select>
@@ -1067,6 +1074,7 @@ function LogisticsContent() {
                                             {STATUSES.map(s => (
                                                 <option key={s} value={s}>{s}</option>
                                             ))}
+                                            <option value={BACK}>{c("رجّعه Waiting", "Back to Waiting")}</option>
                                         </select>
                                     </TableCell>
                                     <TableCell>{formatCurrency(calculateNetValue(order))}</TableCell>
@@ -1124,6 +1132,11 @@ function LogisticsContent() {
             {turboEnabled && activeBusiness && (
                 <TurboSendDialog open={turboOpen} onOpenChange={setTurboOpen} businessId={activeBusiness.id}
                                  orderIds={turboIds} onSent={fetchOrders} />
+            )}
+
+            {activeBusiness && (
+                <BackToWaiting businessId={activeBusiness.id} by={currentUser?.email || null} orders={goingBack && orders.filter(o => goingBack.includes(o.id))} onClose={() => setGoingBack(null)}
+                    onDone={ids => { setOrders(prev => prev.filter(o => !ids.includes(o.id))); setSelectedOrders(prev => new Set([...prev].filter(id => !ids.includes(id)))); }} />
             )}
 
             <PrepareDialog ar={ar} count={preparing.length} companies={shippingCompanies} dots={companyDots}

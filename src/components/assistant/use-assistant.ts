@@ -7,7 +7,8 @@ import type { Chat, ChatLine } from "@/lib/finder/talk";
 
 /** The chats and the settings of «مساعد البحث», through /api/new-products/ask. A question is answered in steps: the page asks for the next until it is done. */
 
-type Reply = { chat?: Chat; chats?: ChatLine[]; settings?: AskSettings; places?: Places; note?: string; ok?: boolean; error?: string };
+type Reply = { chat?: Chat; chats?: ChatLine[]; settings?: AskSettings; places?: Places; today?: AdsToday | null; note?: string; ok?: boolean; error?: string };
+export interface AdsToday { day: string; old: boolean; lines: { of: string; say: string; tone: "good" | "warn" | "bad" }[]; more: number }
 const LOST = "النت قطع قبل ما الطلب يخلص. جرّب تاني.";
 const reach = (path: string, init?: RequestInit): Promise<Reply> => fetch(path, init).then(r => r.json()).catch(() => ({ error: LOST }));
 const PATH = "/api/new-products/ask", wait = (ms: number) => new Promise(ok => setTimeout(ok, ms));
@@ -74,6 +75,12 @@ export function useAssistant(businessId: string) {
         /** The last question once more, as it was or written better. */
         retry: async (text?: string) => { if (!chat) return false; const t = chat.turns.at(-1)!; setChat({ ...chat, turns: chat.turns.slice(0, -1) }); const ok = await begin(text || t.ask, t.picture || null, { action: "again", id: chat.id, ...(text ? { text } : {}) }); if (!ok) setChat(chat); return ok; },
         stop: () => on({ action: "stop" }), media: (item: string) => on({ action: "media", item }), /** Saves a supplier's post as a product being tried. */ take: (item: string) => on({ action: "try", item }),
+        /** A press on a card of the ads: one change, all of them, or one put back. */
+        ads: (at: string, item: string) => on({ action: "ads", at, item }),
+        /** The ads' first things today, for the empty chat. */
+        today: async (): Promise<AdsToday | null> => (await reach(`${PATH}?business_id=${businessId}&today=1`)).today || null,
+        /** Meta's numbers read again, and the day's report made of them. */
+        numbers: async (): Promise<boolean> => { const r = await reach("/api/meta-ads/report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ business_id: businessId }) }); if (r.error) toast.error(r.error); return !r.error; },
         rename: (id: string, text: string) => { if (chat?.id === id) setChat({ ...chat, title: text }); return line(id, l => l.map(x => x.id === id ? { ...x, title: text } : x), { action: "name", text }); },
         pin: (id: string, up: boolean) => line(id, l => l.map(x => x.id === id ? { ...x, pinned: up } : x), { action: "pin", on: up }),
         remove: (id: string) => { if (open.current === id) fresh(); return line(id, l => l.filter(x => x.id !== id), { action: "remove" }); },

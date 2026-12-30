@@ -1,3 +1,4 @@
+import type { AdsCard } from "@/lib/ads/spoken";
 import type { Seen } from "./niches";
 import type { Like, Offer, Section } from "./rate";
 
@@ -18,7 +19,7 @@ export interface Found {
     /** Kept on the server: what «نجرّبه» needs to save a supplier's post as a product. */ hold?: { seen: Seen; offers: Offer[]; like: Like | null; text: string; photos: string[]; prints: string[]; cover: boolean };
 }
 export interface Step { say: string; done: boolean; /** How many it brought; null when it is not a search. */ n: number | null; error?: string }
-export interface Turn { ask: string; at: string; /** The picture the owner attached. */ picture?: string; /** It was looked at: the short name of the thing in it. */ saw?: string | null; /** Times all the free models were busy. */ waits?: number; /** Which model answered. */ model?: string; steps: Step[]; text: string | null; items: (Found & { why: string })[]; next: string[]; /** Kept on the server's side of the answer: see Bench.list. */ list?: string[]; met?: string[]; /** What was found and not named in the answer, the best rated first. */ more?: (Found & { why: string })[]; /** Answered; videos of these are still being looked for. */ film?: string[]; /** The product being launched that this speaks of (api/launch). */ launch?: string; state: "working" | "done" | "stopped" | "failed" }
+export interface Turn { ask: string; at: string; /** The picture the owner attached. */ picture?: string; /** It was looked at: the short name of the thing in it. */ saw?: string | null; /** Times all the free models were busy. */ waits?: number; /** Which model answered. */ model?: string; steps: Step[]; text: string | null; items: (Found & { why: string })[]; next: string[]; /** Kept on the server's side of the answer: see Bench.list. */ list?: string[]; met?: string[]; /** What was found and not named in the answer, the best rated first. */ more?: (Found & { why: string })[]; /** Answered; videos of these are still being looked for. */ film?: string[]; /** The ads: what they do and what can be pressed. */ ads?: AdsCard; /** The product being launched that this speaks of (api/launch). */ launch?: string; state: "working" | "done" | "stopped" | "failed" }
 export interface Chat { id: string; title: string; at: string; working: boolean; turns: Turn[] }
 export interface ChatLine { id: string; title: string; at: string; pinned?: boolean }
 

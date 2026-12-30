@@ -16,7 +16,7 @@ import type { MetaStatus } from "@/components/ads/meta-connection";
 
 export interface Action {
     id: string; at: string; campaign_id: string; campaign_name: string | null;
-    kind: MoveKind | "undo" | "outside"; mode: "auto" | "approved" | "outside"; by_email: string | null;
+    kind: MoveKind | "start" | "ad_off" | "ad_on" | "undo" | "outside"; /** The one ad that was stopped or started. */ ad?: string | null; mode: "auto" | "approved" | "outside"; by_email: string | null;
     from_budget: number | null; to_budget: number | null; undone_at: string | null;
 }
 export interface AdsData {
@@ -59,7 +59,7 @@ export function useAds(businessId: string) {
         const [report, auto, actions, couriers] = await Promise.all([
             supabase.from("ads_reports").select("day, made_at, report").eq("business_id", businessId).order("day", { ascending: false }).limit(1).maybeSingle(),
             supabase.from("ads_autopilot").select("settings, held").eq("business_id", businessId).maybeSingle(),
-            supabase.from("ads_actions").select("id, at, campaign_id, campaign_name, kind, mode, by_email, from_budget, to_budget, undone_at").eq("business_id", businessId).order("at", { ascending: false }).limit(120),
+            supabase.from("ads_actions").select("id, at, campaign_id, campaign_name, kind, mode, by_email, from_budget, to_budget, undone_at, ad:why->>ad").eq("business_id", businessId).order("at", { ascending: false }).limit(120),
             supabase.from("shipping_companies").select("id, name").eq("business_id", businessId).order("name"),
         ]);
         const error = report.error || auto.error || actions.error;

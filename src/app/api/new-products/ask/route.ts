@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { adsReady } from "@/lib/finder/adlib";
-import { againIt, askIt, chatOf, goOn, mediaIt, settingsOf, stopIt, tryIt } from "@/lib/finder/ask-run";
+import { adsToday } from "@/lib/ads/chat";
+import { adsIt, againIt, askIt, chatOf, goOn, mediaIt, settingsOf, stopIt, tryIt } from "@/lib/finder/ask-run";
 import { askSettingsOf, type Places } from "@/lib/finder/ask-settings";
 import { publicHost } from "@/lib/finder/ask-tools";
 import { allowed, no } from "@/lib/finder/gate";
@@ -10,10 +11,10 @@ import { admin } from "@/lib/whatsapp/server";
 
 /**
  * «مساعد البحث» (/assistant): the owner writes, the system searches and answers (lib/finder/ask-run.ts). Owners and admins.
- * GET  ?business_id=                the chats and the settings    &id=  one chat    &places=1  where it looks
+ * GET  ?business_id=                the chats and the settings    &id=  one chat    &places=1  where it looks    &today=1  the ads' first things
  * POST { business_id, action: "ask", text, picture?, id? } | { action: "go" | "stop" | "remove", id } | { action: "again", id, text? }
  *      | { action: "try" | "media", id, item } | { action: "name", id, text } | { action: "pin", id, on } | { action: "settings", settings }
- *      | { action: "shop", site, remove? }
+ *      | { action: "shop", site, remove? } | { action: "ads", id, at, item }
  */
 export const maxDuration = 60;
 
@@ -32,6 +33,7 @@ export async function GET(request: Request) {
         const { data } = await admin.from("finder_chats").select("id, title, updated_at, state, turns").eq("business_id", b).eq("id", id).maybeSingle();
         return data ? NextResponse.json({ chat: chatOf(data as Parameters<typeof chatOf>[0]) }) : no("المحادثة دي مش موجودة.", 404);
     }
+    if (q.get("today")) return NextResponse.json({ today: await adsToday(b).catch(() => null) });
     if (q.get("places")) return NextResponse.json({ places: await placesOf(b) });
     const list = (cols: string) => admin.from("finder_chats").select(cols).eq("business_id", b).order("updated_at", { ascending: false }).limit(150);
     // Before 20270112 nothing is pinned; before 20270110 there are no chats.
@@ -39,7 +41,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ settings, chats: ((data || []) as unknown as { id: string; title: string; updated_at: string; pinned?: boolean }[]).map((c): ChatLine => ({ id: c.id, title: c.title, at: c.updated_at, ...(c.pinned ? { pinned: true } : {}) })) });
 }
 
-interface Body { business_id?: string; action?: string; id?: string; text?: string; item?: string; picture?: string; on?: boolean; settings?: unknown; site?: string; remove?: boolean }
+interface Body { business_id?: string; action?: string; id?: string; text?: string; item?: string; picture?: string; on?: boolean; settings?: unknown; site?: string; remove?: boolean; at?: string }
 const NEW = "شغّل supabase/migrations/20270112_assistant.sql الأول.";
 
 export async function POST(request: Request) {
@@ -70,6 +72,6 @@ export async function POST(request: Request) {
         return error ? no(/pinned/.test(error.message) ? NEW : error.message, 500) : NextResponse.json({ ok: true });
     }
     const r = x.action === "ask" ? await askIt(b, who.email, text, x.id, x.picture) : x.action === "again" ? await againIt(b, x.id!, text) : x.action === "go" ? await goOn(b, x.id!) : x.action === "stop" ? await stopIt(b, x.id!)
-        : x.action === "try" ? await tryIt(b, x.id!, String(x.item || ""), who.email) : x.action === "media" ? await mediaIt(b, x.id!, String(x.item || "")) : { error: "طلب مش معروف." };
+        : x.action === "try" ? await tryIt(b, x.id!, String(x.item || ""), who.email) : x.action === "ads" ? await adsIt(b, x.id!, String(x.at || ""), String(x.item || ""), who.email) : x.action === "media" ? await mediaIt(b, x.id!, String(x.item || "")) : { error: "طلب مش معروف." };
     return "error" in r ? no(r.error, 409) : NextResponse.json({ chat: r });
 }

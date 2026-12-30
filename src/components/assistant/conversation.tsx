@@ -8,12 +8,13 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { Step, Turn } from "@/lib/finder/talk";
 import { cn } from "@/lib/utils";
+import { AdsCards, type AdsPress } from "./ads-cards";
 import { LINK, Media } from "./media";
 import type { AssistantState } from "./use-assistant";
 
 /** A chat as it is read: the question in its bubble, how it was looked for, the answer in plain text, then what was found. */
 
-export interface Acts extends Pick<AssistantState, "send" | "retry" | "media"> { see: (id: string) => Promise<void>; take: (item: string) => Promise<void>; /** Its launch, open beside the chat. */ launch: (id: string) => void; /** «ابدأ إطلاقه» on a card. */ begin: (item: string) => Promise<void> }
+export interface Acts extends Pick<AssistantState, "send" | "retry" | "media"> { see: (id: string) => Promise<void>; take: (item: string) => Promise<void>; /** Its launch, open beside the chat. */ launch: (id: string) => void; /** «ابدأ إطلاقه» on a card. */ begin: (item: string) => Promise<void>; /** The ads' cards. */ ads: AdsPress }
 type Item = Turn["items"][number];
 const COLUMN = "mx-auto w-full max-w-3xl", WIDE = "mx-auto w-full max-w-5xl";
 
@@ -87,11 +88,12 @@ export function TurnView({ t, last, busy, acts }: { t: Turn; last: boolean; busy
     return (
         <article ref={top} className={cn("scroll-mt-16 space-y-5", last && t.state === "working" && "min-h-[50dvh]")}>
             <div className={cn(COLUMN, "space-y-4")}>
-                <Ask text={t.ask} picture={t.picture} edit={idle ? acts.retry : undefined} />
+                <Ask text={t.ask} picture={t.picture} edit={idle && !Object.keys(t.ads?.did || {}).length ? acts.retry : undefined} />
                 <Steps t={t} />
                 {t.text && (t.state === "failed" ? <p className="flex items-start gap-2.5 rounded-xl bg-amber-50 px-4 py-3 leading-7 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"><TriangleAlert className="mt-1.5 h-4 w-4 shrink-0" />{t.text}</p> : <Rich text={t.text} />)}
                 {t.state === "stopped" && <p className="text-muted-foreground">وقّفته قبل ما يخلص.</p>}
             </div>
+            {t.ads && <div className={COLUMN}><AdsCards card={t.ads} at={t.at} ask={t.ask} last={idle} acts={acts.ads} /></div>}
             {t.launch && t.state !== "working" && <div className={COLUMN}><button type="button" onClick={() => acts.launch(t.launch!)} className="flex min-h-14 w-full items-center gap-3 rounded-xl border px-4 py-3 text-start outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><Rocket className="h-5 w-5 shrink-0 text-primary" /><span className="flex-1 font-semibold">لوحة الإطلاق</span><ArrowUpLeft className="h-4 w-4 text-muted-foreground" /></button></div>}
             {open.map(i => (
                 <section key={i.id} className={cn(WIDE, "space-y-4")} aria-label={i.name}>
@@ -110,7 +112,7 @@ export function TurnView({ t, last, busy, acts }: { t: Turn; last: boolean; busy
                 <div className={cn(COLUMN, "space-y-4")}>
                     <div className="-mx-2.5 flex flex-wrap items-center text-muted-foreground">
                         {t.text && t.state === "done" && <CopyButton text={t.text}>انسخ الرد</CopyButton>}
-                        {idle && <button type="button" onClick={() => void acts.retry()} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><RotateCcw className="h-4 w-4" />جرّب تاني</button>}
+                        {idle && !Object.keys(t.ads?.did || {}).length && <button type="button" onClick={() => void acts.retry()} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><RotateCcw className="h-4 w-4" />جرّب تاني</button>}
                         {t.model && t.state === "done" && <span className="ms-auto px-2.5 text-xs"><bdi>{t.model}</bdi></span>}
                     </div>
                     {idle && t.next.length > 0 && <ul className="divide-y border-y">{t.next.map(n => <li key={n}><button type="button" onClick={() => void acts.send(n, null)} className="flex min-h-11 w-full items-center justify-between gap-3 py-2 text-start leading-6 outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring">{n}<ArrowUpLeft className="h-4 w-4 shrink-0 text-muted-foreground" /></button></li>)}</ul>}

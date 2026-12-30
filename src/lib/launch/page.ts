@@ -1,21 +1,14 @@
-import type { Launch, Look, PageText, Shot } from "./types";
+import type { Launch, PageText, Shot, Theme } from "./types";
+import { DESIGNS, styleOf, TINTS, type Tint } from "./designs";
 import { picked } from "./types";
 
 /**
- * The store's page of a product: one design, in the brand's own colours, filled with the words and the pictures that were chosen.
+ * The store's page of a product: a design (the first one is here, the rest in designs.ts) in one of the colours, filled with the words and the pictures that were chosen.
  * Learned from the shop's short pages that sell (CS37, PJ2, CC5, S88: a page that comes to the point, and the order form right
  * under it), so nothing here is written by a model: it fills the words, never the design. EasyOrders draws the form itself after
  * this part (`product_details_and_checkout_form`), in the same page.
  */
 
-interface Tint { base: string; band: string; ink: string; soft: string; deep: string; onDeep: string; buy: string; onBuy: string; line: string; mark: string }
-/** Each pair of text and ground is over 4.5 to 1. */
-export const TINTS: Record<Look, Tint> = {
-    cream: { base: "#faf6ef", band: "#efe6d8", ink: "#2e241b", soft: "#5d4a3c", deep: "#4b3627", onDeep: "#fbf5ec", buy: "#4b3627", onBuy: "#ffffff", line: "#dccfbd", mark: "#7a5c4b" },
-    sage: { base: "#f7f7f1", band: "#e4e9dd", ink: "#232b22", soft: "#4b5748", deep: "#33432f", onDeep: "#f6f8f1", buy: "#33432f", onBuy: "#ffffff", line: "#ccd4c4", mark: "#566650" },
-    blush: { base: "#fdf6f6", band: "#fbe9ef", ink: "#33211f", soft: "#6a4a4b", deep: "#6b3a45", onDeep: "#fff5f6", buy: "#6b3a45", onBuy: "#ffffff", line: "#edd0d8", mark: "#92505f" },
-    night: { base: "#1d1712", band: "#2a211a", ink: "#fbf4ea", soft: "#d9cbbb", deep: "#120e0b", onDeep: "#fbf4ea", buy: "#edcfa8", onBuy: "#2a1c10", line: "#463a2f", mark: "#e2bf95" },
-};
 const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").trim();
 const lines = (s: string) => esc(s).replace(/\n+/g, "<br>");
 export const scopeOf = (code: string) => `z-${code.toLowerCase().replace(/[^a-z0-9]/g, "") || "p"}`;
@@ -41,12 +34,15 @@ export interface Media { main: Shot | null; pics: Shot[]; film: Shot | null }
 /** An iPhone's .mov does not play on most Androids: it can be an ad, not the page's video. */
 const plays = (s: Shot) => !/\.mov(?:$|[?#])/i.test(s.hosted || s.path || s.src);
 /** The first picture is the main one, the next two are the scene's; the first video that plays everywhere is the one shown. */
-export const mediaFor = (l: Pick<Launch, "shots">): Media => { const p = picked(l, "photo"); return { main: p[0] || null, pics: p.slice(1, 3), film: picked(l, "video").find(plays) || null }; };
+/** The other designs have room for more of the pictures. */
+const ROOM: Record<string, number> = { story: 6, tiles: 6, catalog: 6, soft: 5, bold: 5, afish: 5, luxe: 4, window: 5 };
+export const mediaFor = (l: Pick<Launch, "shots" | "theme">): Media => { const p = picked(l, "photo"); return { main: p[0] || null, pics: p.slice(1, 1 + (ROOM[l.theme || ""] || 2)), film: picked(l, "video").find(plays) || null }; };
 const srcOf = (s: Shot, hosted: boolean) => hosted ? s.hosted || "" : s.src;
 export const PAY = { q: "الدفع والشحن إزاي؟", a: { she: "الدفع عند الاستلام. اختاري المحافظة في الفورم عشان يظهر الشحن والإجمالي.", he: "الدفع عند الاستلام. اختار المحافظة في الفورم عشان يظهر الشحن والإجمالي." } };
 
 /** The page's own part. `hosted`: with the store's links to the pictures, as it goes up; else with ours, to look at here. */
-export function pageHtml(l: Pick<Launch, "code" | "look" | "voice" | "shots">, p: PageText, hosted = false): string {
+export function pageHtml(l: Pick<Launch, "code" | "look" | "voice" | "shots" | "theme">, p: PageText, hosted = false): string {
+    if (l.theme && l.theme !== "calm") return dressed(l, l.theme, p, hosted);
     const c = scopeOf(l.code), m = mediaFor(l), alt = esc(p.title), buy = (say: string) => `<a class="buy" href="#${c}-order" onclick="${go(c)}">${esc(say)}</a>`;
     const picture = (s: Shot, first: boolean, what: string) => `<img src="${esc(srcOf(s, hosted))}" alt="${what}" width="1000" height="1000" ${first ? "fetchpriority=\"high\"" : "loading=\"lazy\""}>`;
     const film = m.film && `<div class="film"><div class="in"><div class="two"><video controls playsinline preload="metadata" aria-label="فيديو ${alt}" src="${esc(srcOf(m.film, hosted))}#t=0.6"></video><div class="st"><h3>${esc(p.demo.title)}</h3><p>${lines(p.demo.text)}</p></div></div></div></div>`;
@@ -60,9 +56,17 @@ export function pageHtml(l: Pick<Launch, "code" | "look" | "voice" | "shots">, p
         + `<div class="in end st" id="${c}-order"><h3>${esc(p.order.title)}</h3><p>${lines(p.order.text)}</p></div></section>`;
 }
 
+/** In one of the other designs (designs.ts): the same words, pictures, button and questions. */
+function dressed(l: Pick<Launch, "code" | "look" | "voice" | "shots" | "theme">, theme: Exclude<Theme, "calm">, p: PageText, hosted: boolean): string {
+    const c = scopeOf(l.code), m = mediaFor(l), alt = esc(p.title), t = TINTS[l.look], d = DESIGNS[theme];
+    const img = (s: Shot, what = alt, first = false) => `<img src="${esc(srcOf(s, hosted))}" alt="${what || alt}" width="1000" height="1000" ${first ? "fetchpriority=\"high\"" : "loading=\"lazy\""}>`;
+    const faq = [...p.faq, { q: PAY.q, a: PAY.a[l.voice] }].map(x => `<details><summary>${esc(x.q)}</summary><p>${lines(x.a)}</p></details>`).join("");
+    return `<style>${styleOf(d, t, c)}</style><section class="${c}" dir="rtl" lang="ar" aria-label="${alt}">${d.body({ t, p, main: m.main, pics: m.pics, film: m.film, she: l.voice === "she", alt, esc, lines, img, faq, srcOf: s => srcOf(s, hosted), cap: i => esc(p.captions[i] || ""), order: `${c}-order`, buy: say => `<a class="buy" href="#${c}-order" onclick="${go(c)}">${esc(say || p.cta)}</a>` })}</section>`;
+}
+
 /** The page as a phone shows it, to look at before it goes up: the store's own form is drawn by the store, so its place is marked. */
-export function previewDoc(l: Launch, p: PageText): string {
-    return `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:10px;background:#fff;font-family:Cairo,"Segoe UI",Tahoma,sans-serif}.f{margin-top:12px;border:1px dashed #b9ada0;border-radius:16px;padding:18px;color:#5d4a3c;line-height:1.9;font-size:15px}.f b{display:block;font-size:20px;color:#2e241b}</style>${pageHtml(l, p)}<div class="f"><b>${esc(p.title)}</b>${l.price ? `${l.price} جنيه<br>` : ""}هنا فورم الطلب بتاع الستور، في نفس الصفحة: الاسم، والموبايل، والمحافظة، والعنوان.</div></html>`;
+export function previewDoc(l: Pick<Launch, "code" | "look" | "voice" | "shots" | "theme" | "price">, p: PageText, bare = false): string {
+    return `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:${bare ? 0 : 10}px;background:#fff;font-family:Cairo,"Segoe UI",Tahoma,sans-serif}.f{margin-top:12px;border:1px dashed #b9ada0;border-radius:16px;padding:18px;color:#5d4a3c;line-height:1.9;font-size:15px}.f b{display:block;font-size:20px;color:#2e241b}</style>${pageHtml(l, p)}${bare ? "" : `<div class="f"><b>${esc(p.title)}</b>${l.price ? `${l.price} جنيه<br>` : ""}هنا فورم الطلب بتاع الستور، في نفس الصفحة: الاسم، والموبايل، والمحافظة، والعنوان.</div>`}</html>`;
 }
 /** What the store shows as the product's own description, under its name. */
 export const aboutHtml = (p: PageText) => `<p>${lines(p.about)}</p>`;

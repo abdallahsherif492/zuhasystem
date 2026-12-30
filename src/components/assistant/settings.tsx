@@ -10,8 +10,10 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { askSettingsOf, facebookPage, SOURCES, type AskSettings, type Places } from "@/lib/finder/ask-settings";
-import { LOOKS, type Look } from "@/lib/launch/types";
+import { chosen, type Aimed } from "@/lib/launch/plan";
 import { ModelPick } from "./composer";
+import { ColourPicker, Sample } from "./launch/designs";
+import { AimPicker, DoorPicker, type Asking } from "./launch/aim";
 import type { AssistantState } from "./use-assistant";
 
 /** What makes the assistant this business's own: its instructions, where it looks, what it never brings. */
@@ -33,11 +35,13 @@ function Add({ label, placeholder, second, add }: { label: string; placeholder: 
 const Off = ({ say, onClick }: { say: string; onClick: () => void }) => <Button type="button" variant="ghost" size="icon" aria-label={say} title={say} onClick={onClick}><Trash2 className="h-4 w-4 text-muted-foreground" /></Button>;
 const LIST = "divide-y rounded-xl border", ITEM = "flex min-h-14 items-center gap-3 py-2 pe-2 ps-4";
 
-export function Settings({ a, first }: { a: AssistantState; first: AskSettings }) {
+export function Settings({ a, first, ask }: { a: AssistantState; first: AskSettings; ask: Asking }) {
     const [s, setS] = useState(first), [saving, setSaving] = useState(false), [places, setPlaces] = useState<Places | null>(null), { places: read } = a;
     useEffect(() => { let on = true; void read().then(p => { if (on) setPlaces(p); }); return () => { on = false; }; /* once, when it opens */ // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     const set = (more: Partial<AskSettings>) => setS(x => ({ ...x, ...more })), launch = (more: Partial<AskSettings["launch"]>) => setS(x => ({ ...x, launch: { ...x.launch, ...more } })), changed = JSON.stringify(s) !== JSON.stringify(a.settings);
+    const aimed: Aimed = { audience: s.launch.audience, ages: s.launch.ages, ...s.launch.aim };
+    const aim = ({ audience, ages, ...rest }: Partial<Aimed>) => setS(x => ({ ...x, launch: { ...x.launch, ...(audience ? { audience } : {}), ...(ages ? { ages } : {}), aim: chosen(x.launch.aim, rest) } }));
     const save = async () => { const clean = askSettingsOf(s); setS(clean); setSaving(true); if (await a.save(clean)) toast.success("اتحفظ، وبيمشي عليه من السؤال الجاي."); setSaving(false); };
     const channel = async (body: Parameters<typeof a.channel>[0]) => { if (!await a.channel(body)) return false; const p = await read(); if (p) setPlaces(p); return true; };
     const shop = async (site: string, remove = false) => { const p = await a.shop(site, remove); if (p) setPlaces(p); return !!p; };
@@ -87,12 +91,13 @@ export function Settings({ a, first }: { a: AssistantState; first: AskSettings }
             <Part title="إطلاق المنتجات" note="اللي بيبدأ بيه كل منتج جديد. بتغيّره في أي منتج لوحده.">
                 <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
                     <label className="space-y-1.5"><span className="block text-sm">ميزانية الاختبار في اليوم (ج)</span><Input inputMode="numeric" className="h-10 w-36" value={s.launch.daily || ""} onChange={e => launch({ daily: number(e.target.value) || 0 })} /></label>
-                    <div className="space-y-1.5"><span className="block text-sm">السن</span><span className="flex items-center gap-2"><Input aria-label="من سن" inputMode="numeric" className="h-10 w-16" value={s.launch.ages[0] || ""} onChange={e => launch({ ages: [number(e.target.value) || 0, s.launch.ages[1]] })} />لـ<Input aria-label="لحد سن" inputMode="numeric" className="h-10 w-16" value={s.launch.ages[1] || ""} onChange={e => launch({ ages: [s.launch.ages[0], number(e.target.value) || 0] })} /></span></div>
-                    <div className="space-y-1.5"><span className="block text-sm">الجمهور</span><Choice label="الجمهور" value={s.launch.audience} onChange={audience => launch({ audience })} options={[{ value: "class", label: "متوسط وعالي" }, { value: "broad", label: "كل المدن" }]} /></div>
                     <div className="space-y-1.5"><span className="block text-sm">يبدأ</span><Choice label="يبدأ إمتى" value={s.launch.start} onChange={start => launch({ start })} options={[{ value: "morning", label: "6 الصبح" }, { value: "now", label: "أول ما أشغّله" }]} /></div>
                     <div className="space-y-1.5"><span className="block text-sm">بنكلّم مين</span><Choice label="بنكلّم مين" value={s.launch.voice} onChange={voice => launch({ voice })} options={[{ value: "she", label: "بنت أو ست" }, { value: "he", label: "الكل" }]} /></div>
-                    <div className="space-y-1.5"><span className="block text-sm">ألوان الصفحة</span><Choice label="ألوان الصفحة" value={s.launch.look || "auto"} onChange={v => launch({ look: v === "auto" ? "" : v })} options={[{ value: "auto", label: "حسب المنتج" }, ...(Object.keys(LOOKS) as Look[]).map(k => ({ value: k, label: LOOKS[k] }))]} /></div>
                 </div>
+                <div className="space-y-2"><h3 className="text-sm">تصميم الصفحة</h3><Choice label="اختيار التصميم" value={s.launch.theme ? "own" : "auto"} onChange={v => launch({ theme: v === "auto" ? "" : "tiles" })} options={[{ value: "auto", label: "حسب المنتج" }, { value: "own", label: "تصميم ثابت" }]} />{s.launch.theme && <Sample look={s.launch.look} theme={s.launch.theme} set={theme => launch({ theme })} />}</div>
+                <div className="space-y-2"><h3 className="text-sm">ألوان الصفحة</h3><Choice label="اختيار الألوان" value={s.launch.look ? "own" : "auto"} onChange={v => launch({ look: v === "auto" ? "" : "cream" })} options={[{ value: "auto", label: "حسب المنتج" }, { value: "own", label: "لون ثابت" }]} />{s.launch.look && <ColourPicker look={s.launch.look} set={look => launch({ look })} />}</div>
+                <div className="space-y-2"><h3 className="text-sm">مين يشوف الإعلان</h3><AimPicker v={aimed} set={aim} ask={ask} /></div>
+                <DoorPicker v={aimed} set={aim} ask={ask} />
                 <label className="block space-y-1.5"><span className="block text-sm">أسلوب الكتابة في الصفحات والإعلانات</span><Textarea value={s.launch.tone} maxLength={1200} onChange={e => launch({ tone: e.target.value })} className="field-sizing-content min-h-20 leading-7" placeholder="مثلاً: جمل قصيرة، من غير إيموجي كتير، وابدأ دايمًا بموقف من البيت." /></label>
                 <details className="group"><summary className="flex min-h-10 w-fit cursor-pointer list-none items-center gap-1.5 rounded-lg text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">أرقام ميتا والموقع<ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" /></summary>
                     <p className="pt-2 text-sm leading-6 text-muted-foreground">سيبها فاضية وهياخدها من إعلاناتك الشغالة.</p>

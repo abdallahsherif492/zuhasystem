@@ -152,6 +152,9 @@ export async function cancelAtKangaroo(login: Login, waybill: string): Promise<{
 export interface KangarooShipment {
     AWB: string; StatusID: number; StatusNameE: string | null; ReasonNameE: string | null; ReasonNameA: string | null;
     TotalAttempts: number | null; RunnerName: string | null; COD: number; CollectedValue: number | null;
+    /** Days, «2026-12-29» with or without a time; "" when there is none. */
+    AuditDate?: string | null; PickupDate?: string | null; ReceivingDate?: string | null; DeliveryDate?: string | null;
+    Attempt1?: string | null; Attempt2?: string | null; Attempt3?: string | null; Attempt4?: string | null; Attempt5?: string | null;
 }
 
 /** Where these waybills are now (courier-pull.ts makes sense of it). Ones Kangaroo does not know are left out. */

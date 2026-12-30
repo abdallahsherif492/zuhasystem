@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { useBusiness } from "@/contexts/BusinessContext";
 import { ShippingChatStatus, chatStateOf, useChatStates } from "@/components/whatsapp/order-chat-status";
@@ -12,30 +12,38 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
     Loader2, LifeBuoy, Phone, Search, RefreshCw, MessageCircle,
-    ChevronDown, Clock, Download, PhoneCall, PhoneMissed, PhoneOff, ClipboardCheck,
+    BarChart3, ChevronDown, ClipboardCopy, Clock, Download, PhoneCall, PhoneMissed, PhoneOff, ClipboardCheck,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import { ago } from "@/components/orders/confirmation-attempts";
+import { isOwnerRole } from "@/lib/whatsapp/roles";
+import { placeName } from "@/lib/shipping/board";
+import { CourierBoard } from "@/components/logistics/courier-board";
 import {
     FOLLOW_TONE, FollowupRecorder, OrderBrief, loadOrderBriefs, type OrderBriefData, dayLabel, followChip, followDueAt, followStateOf, isFailed, outcomeLabel,
     phoneNumbers, quickFollowup, todayStr, waLink, type Followup, type FollowState, type Issue,
 } from "@/components/logistics/shipping-followup";
 
 /**
- * Three lists, in the order they matter. «لم يتم التسليم» is the one a call
+ * Four lists, in the order they matter. «لم يتم التسليم» is the one a call
  * still saves: the courier tried today and nothing has gone back yet.
- * «مؤجل للتسليم» waits on a new day. The rest (going back, gone quiet) is
- * below them, out of the way.
+ * «مؤجل للتسليم» waits on a new day. «قيد التوصيل ومتأخر» is a call to the
+ * courier, not the customer: it says «out for delivery» for days. What is going
+ * back is last. Beside them, for the owners, each courier's problems in numbers
+ * (courier-board.tsx).
  */
-type Tab = "not_delivered" | "hold" | "other";
+type Tab = "not_delivered" | "hold" | "late" | "returning";
 const TABS: { key: Tab; label: string; hint: string }[] = [
     { key: "not_delivered", label: "لم يتم التسليم", hint: "المندوب حاول ومعرفش يسلّم — لسه ماترجعش، كلّم العميل دلوقتي" },
     { key: "hold", label: "مؤجل للتسليم", hint: "مستني ميعاد تسليم جديد — اتأكد إن العميل موجود وعايزه" },
-    { key: "other", label: "راجع ومتأخر", hint: "راجع لينا أو الشحن واقف من أيام" },
+    { key: "late", label: "قيد التوصيل ومتأخر", hint: "مع المندوب من أيام ومحدش سلّمها — كلّم شركة الشحن" },
+    { key: "returning", label: "راجع لينا", hint: "في طريقها للمخزن" },
 ];
-const tabOf = (r: Issue): Tab => r.bucket === "not_delivered" ? "not_delivered" : r.bucket === "hold" ? "hold" : "other";
+const tabOf = (r: Issue): Tab => r.bucket === "stale" ? "late" : r.bucket;
+/** Handed back to us, says the courier, and nobody has recorded it. */
+const unlisted = (r: Issue) => r.courier_state === "RTRN";
 
 /** The courier reported something after our last call: it is news, and due now. */
 const isFresh = (r: Issue) => !!r.courier_state_at && (!r.last_followup || Date.parse(r.courier_state_at) > Date.parse(r.last_followup));
@@ -55,6 +63,9 @@ function since(iso: string | null | undefined, now: number) {
     return d === 1 ? "من يوم" : d === 2 ? "من يومين" : `من ${d} أيام`;
 }
 
+/** Room for the list and the board side by side. */
+const WIDE = "(min-width: 1280px)", BOARD_KEY = "courier-board";
+
 /** Filter key for orders with no courier attached. */
 const NO_COURIER = "__none__";
 
@@ -71,7 +82,8 @@ const NO_COURIER = "__none__";
  * and one that has been Returning since Tuesday is not.
  */
 export default function ShippingIssuesPage() {
-    const { activeBusiness, currentUser } = useBusiness();
+    const { activeBusiness, currentUser, userRole } = useBusiness();
+    const owner = isOwnerRole(userRole);
     const { t } = useLanguage();
 
     const [rows, setRows] = useState<Issue[]>([]);
@@ -95,9 +107,22 @@ export default function ShippingIssuesPage() {
     const [courier, setCourier] = useState("all");
     const [exporting, setExporting] = useState(false);
     const [query, setQuery] = useState("");
-    const [staleDays, setStaleDays] = useState(5);
+    const [staleDays, setStaleDays] = useState(3);
     const [expanded, setExpanded] = useState<string | null>(null);
     const [history, setHistory] = useState<Record<string, Followup[]>>({});
+
+    // The owners' board: beside the list, over the whole page, or put away. On a narrow screen it opens over the page.
+    const [board, setBoard] = useState<"side" | "full" | "off">("off");
+    const [turn, setTurn] = useState(0);
+    useEffect(() => {
+        if (!owner || !window.matchMedia(WIDE).matches) return;
+        if (localStorage.getItem(BOARD_KEY) !== "off") setBoard("side");
+    }, [owner]);
+    const showBoard = (v: "side" | "full" | "off") => {
+        const to = v === "side" && !window.matchMedia(WIDE).matches ? "off" : v;
+        setBoard(to);
+        if (window.matchMedia(WIDE).matches) localStorage.setItem(BOARD_KEY, to === "off" ? "off" : "on");
+    };
 
     // The order the follow-up panel is open on.
     const [recording, setRecording] = useState<Issue | null>(null);
@@ -174,20 +199,20 @@ export default function ShippingIssuesPage() {
         setHistory(prev => ({ ...prev, [orderId]: (data as Followup[]) || [] }));
     }
 
-    // The courier and the search: the tabs count from this.
-    const searched = useMemo(() => {
+    // The search, then the courier: the tabs count from both, the couriers' buttons from the open tab.
+    const found = useMemo(() => {
         const q = normalizeSearchText(query);
         return rows.filter(r => {
-            if (courier !== "all" && (r.courier || NO_COURIER) !== courier) return false;
             if (!q) return true;
             const hay = normalizeSearchText(
                 `${r.reference} ${r.customer_name || ""} ${r.customer_phone || ""} ${r.governorate || ""} ${r.courier || ""} ${(briefs[r.order_id]?.items || []).map(i => i.name).join(" ")}`);
             return hay.includes(q);
         });
-    }, [rows, courier, query, briefs]);
+    }, [rows, query, briefs]);
+    const searched = useMemo(() => courier === "all" ? found : found.filter(r => (r.courier || NO_COURIER) === courier), [found, courier]);
 
     const counts = useMemo(() => {
-        const c: Record<Tab, number> = { not_delivered: 0, hold: 0, other: 0 };
+        const c: Record<Tab, number> = { not_delivered: 0, hold: 0, late: 0, returning: 0 };
         for (const r of searched) c[tabOf(r)]++;
         return c;
     }, [searched]);
@@ -197,7 +222,15 @@ export default function ShippingIssuesPage() {
     const base = useMemo(() => {
         const at = (r: Issue) => (r.courier_state_at ? Date.parse(r.courier_state_at) : 0);
         const due = (r: Issue) => followDueAt(r) ?? Infinity;
-        return searched.filter(r => tabOf(r) === tab).sort((a, b) =>
+        const mine = searched.filter(r => tabOf(r) === tab);
+        // One courier at a time, since it is one call to each; its latest first.
+        if (tab === "late") {
+            const n = new Map<string, number>();
+            for (const r of mine) n.set(r.courier || NO_COURIER, (n.get(r.courier || NO_COURIER) || 0) + 1);
+            return mine.sort((a, b) => n.get(b.courier || NO_COURIER)! - n.get(a.courier || NO_COURIER)! || (a.courier || "").localeCompare(b.courier || "") || Number(b.days_stuck) - Number(a.days_stuck));
+        }
+        return mine.sort((a, b) =>
+            Number(unlisted(b)) - Number(unlisted(a)) ||
             STATE_RANK[stateOf(a, now)] - STATE_RANK[stateOf(b, now)]
             || at(b) - at(a)
             || due(a) - due(b)
@@ -206,12 +239,27 @@ export default function ShippingIssuesPage() {
     const filtered = base;
     const dueNow = useMemo(() => base.filter(r => stateOf(r, now) === "today"), [base, now]);
 
-    /** Couriers among the stuck orders, with how many each is holding. */
+    /** Every courier holding something, with how many of the open tab are its. */
     const couriers = useMemo(() => {
-        const m = new Map<string, number>();
-        rows.forEach(r => m.set(r.courier || NO_COURIER, (m.get(r.courier || NO_COURIER) || 0) + 1));
+        const m = new Map<string, number>(rows.map(r => [r.courier || NO_COURIER, 0]));
+        found.forEach(r => { if (tabOf(r) === tab) m.set(r.courier || NO_COURIER, (m.get(r.courier || NO_COURIER) || 0) + 1); });
         return [...m.entries()].sort((a, b) => b[1] - a[1]);
-    }, [rows]);
+    }, [rows, found, tab]);
+
+    /** The late ones of a courier, to send to it: its waybills and how long, and nothing of the customer. */
+    async function copyFor(name: string) {
+        const mine = base.filter(r => (r.courier || NO_COURIER) === name);
+        const lines = mine.map(r => [`#${r.reference.toUpperCase()}`, r.courier_code && r.courier_code.toLowerCase() !== r.reference.toLowerCase() ? r.courier_code : null, r.governorate && placeName(r.governorate), `${r.days_stuck} يوم`].filter(Boolean).join(" - "));
+        try { await navigator.clipboard.writeText(`شحنات قيد التوصيل ومتأخرة (${mine.length})\n\n${lines.join("\n")}`); toast.success(`اتنسخت ${mine.length} شحنة، ابعتها للشركة`); }
+        catch { toast.error("المتصفح منع النسخ. جرّب زرار الشيت."); }
+    }
+    /** From the board: one shipment, in its list. */
+    function findOne(id: string) {
+        const r = rows.find(x => x.reference.toLowerCase() === id.toLowerCase());
+        setCourier("all"); setQuery(id);
+        if (r) setTab(tabOf(r)); else toast.info("الشحنة دي مش في القوايم المفتوحة دلوقتي");
+        if (board === "full") showBoard("side");
+    }
 
     /**
      * The sheet is every stuck order under the filters — same bucket, same
@@ -241,7 +289,7 @@ export default function ShippingIssuesPage() {
                 (data || []).forEach(o => extra.set(o.id, o));
             }
 
-            const bucketLabel = (b: string) => ({ not_delivered: "لم يتم التسليم", hold: "مؤجل للتسليم", returning: "قيد الإرجاع", stale: "شحن متأخر" } as Record<string, string>)[b] || b;
+            const bucketLabel = (b: string) => ({ not_delivered: "لم يتم التسليم", hold: "مؤجل للتسليم", returning: "راجع لينا", stale: "قيد التوصيل ومتأخر" } as Record<string, string>)[b] || b;
             const sheetRows = base.map(r => {
                 const o = extra.get(r.order_id) || {};
                 const info = o.customer_info || {};
@@ -258,6 +306,8 @@ export default function ShippingIssuesPage() {
                     "المحاولات": r.courier_attempts ?? "",
                     "ميعاد التسليم الجاي": r.courier_redeliver_on || "",
                     "شركة الشحن": r.courier || "",
+                    "بوليصة الشركة": r.courier_code || "",
+                    "آخر حركة عند الشركة": r.courier_moved_at ? String(r.courier_moved_at).slice(0, 10) : "",
                     "العميل": r.customer_name || "",
                     "موبايل 1": info.phone || r.customer_phone || "",
                     "موبايل 2": info.phone2 || "",
@@ -360,8 +410,8 @@ export default function ShippingIssuesPage() {
 
     const selectedCourier = courier === "all" ? null : courier === NO_COURIER ? "بدون شركة شحن" : courier;
 
-    return (
-        <div className="space-y-4 pb-24 sm:pb-0" dir="rtl">
+    const list = (
+        <div className="min-w-0 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                     <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight sm:text-3xl">
@@ -379,6 +429,9 @@ export default function ShippingIssuesPage() {
                     )}
                 </div>
                 <div className="flex gap-2">
+                    {owner && board === "off" && (
+                        <Button variant="outline" onClick={() => showBoard(window.matchMedia(WIDE).matches ? "side" : "full")} className="h-11 gap-2"><BarChart3 className="h-4 w-4" />لوحة الشركات</Button>
+                    )}
                     <Button variant="outline" onClick={exportSheet} disabled={exporting || loading || base.length === 0}
                         className="h-11 gap-2 border-emerald-500/40 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400">
                         {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
@@ -386,14 +439,14 @@ export default function ShippingIssuesPage() {
                             left on by accident is noticed before sending it. */}
                         {selectedCourier ? `شيت ${selectedCourier}` : "Excel"} ({base.length})
                     </Button>
-                    <Button variant="outline" size="icon" onClick={() => load()} className="h-11 w-11" aria-label={t("تحديث")}>
+                    <Button variant="outline" size="icon" onClick={() => { void load(); setTurn(n => n + 1); }} className="h-11 w-11" aria-label={t("تحديث")}>
                         <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
                     </Button>
                 </div>
             </div>
 
-            {/* Three lists; the first two are the ones a call still saves. */}
-            <div className="grid grid-cols-3 gap-2">
+            {/* The first two are the ones a call still saves. */}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {TABS.map(f => {
                     const active = tab === f.key;
                     const n = counts[f.key];
@@ -403,7 +456,7 @@ export default function ShippingIssuesPage() {
                                 active ? "border-foreground bg-foreground text-background" : "bg-background hover:bg-muted",
                                 !active && f.key === "not_delivered" && n > 0 && "border-red-400 dark:border-red-800")}>
                             <span className="text-2xl font-black tabular-nums leading-none">{n}</span>
-                            <span className="text-sm font-semibold">{f.label}</span>
+                            <span className="text-sm font-semibold leading-tight">{f.label}</span>
                         </button>
                     );
                 })}
@@ -433,10 +486,10 @@ export default function ShippingIssuesPage() {
                         <Input placeholder="رقم الأوردر أو العميل أو التليفون" value={query}
                                onChange={e => setQuery(e.target.value)} className="h-10 bg-background ps-8" />
                     </div>
-                    {tab === "other" && <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" title="الشحن يعتبر متأخر بعد كام يوم">
+                    {tab === "late" && <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" title="الشحن يعتبر متأخر بعد كام يوم">
                         متأخر بعد
                         <Input type="number" min={1} max={60} value={staleDays}
-                               onChange={e => setStaleDays(Math.max(1, Number(e.target.value) || 5))}
+                               onChange={e => setStaleDays(Math.max(1, Number(e.target.value) || 3))}
                                className="h-10 w-14 bg-background" />
                         يوم
                     </label>}
@@ -462,14 +515,23 @@ export default function ShippingIssuesPage() {
                 </div>
             ) : (
                 <div className="space-y-3">
-                    {filtered.map(r => {
+                    {filtered.map((r, i) => {
                         const open = expanded === r.order_id;
+                        const heads = tab === "late" && (i === 0 || (filtered[i - 1].courier || NO_COURIER) !== (r.courier || NO_COURIER));
+                        const quiet = r.courier_moved_at ? Math.floor((now - Date.parse(r.courier_moved_at)) / 86_400_000) : null;
                         const fresh = isFresh(r);
                         const chip = fresh ? { state: "today" as FollowState, text: Number(r.followup_count) ? "جديد من شركة الشحن بعد آخر مكالمة" : "محدش كلّمه" } : followChip(r, now);
                         const phones = phoneNumbers(r.customer_phone);
                         const n = Number(r.followup_count) || 0;
                         return (
-                            <article key={r.order_id} className="overflow-hidden rounded-xl border-2 bg-card shadow-sm">
+                            <Fragment key={r.order_id}>
+                            {heads && (
+                                <div className={cn("flex items-center justify-between gap-3", i > 0 && "pt-4")}>
+                                    <h2 className="text-lg font-bold">{r.courier || "بدون شركة"} <span className="font-semibold tabular-nums text-muted-foreground">{filtered.filter(x => (x.courier || NO_COURIER) === (r.courier || NO_COURIER)).length}</span></h2>
+                                    <Button variant="outline" size="sm" className="h-10 gap-2" onClick={() => copyFor(r.courier || NO_COURIER)}><ClipboardCopy className="h-4 w-4" />انسخهم للشركة</Button>
+                                </div>
+                            )}
+                            <article className="overflow-hidden rounded-xl border-2 bg-card shadow-sm">
                                 <div className="space-y-3 p-4">
                                     <div className="flex items-start justify-between gap-3">
                                         <div className="min-w-0">
@@ -479,7 +541,7 @@ export default function ShippingIssuesPage() {
                                                 <span className="truncate text-base font-semibold">{r.customer_name || "—"}</span>
                                             </div>
                                             <p className="mt-0.5 text-sm text-muted-foreground">
-                                                {[r.courier, r.governorate].filter(Boolean).join(" · ") || "—"}
+                                                {[r.courier, r.governorate && placeName(r.governorate)].filter(Boolean).join(" · ") || "—"}
                                             </p>
                                         </div>
                                         <span className="shrink-0 text-lg font-bold tabular-nums" dir="ltr">{formatCurrency(Number(r.total_amount))}</span>
@@ -488,16 +550,19 @@ export default function ShippingIssuesPage() {
                                     {/* What the courier says, in its words: the reason is what the call is about. */}
                                     <div className={cn("rounded-lg border px-3 py-2",
                                         r.bucket === "not_delivered" ? "border-red-300 bg-red-50 dark:border-red-900 dark:bg-red-950/40"
-                                            : r.bucket === "hold" ? "border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/40"
+                                            : r.bucket === "hold" || r.bucket === "stale" || unlisted(r) ? "border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/40"
                                             : "bg-muted/40")}>
                                         <p className="text-base font-bold">
-                                            {r.courier_reason || r.courier_state_name || ({ not_delivered: "لم يتم التسليم", hold: "مؤجل للتسليم", returning: "قيد الإرجاع", stale: "الشحن واقف" } as Record<string, string>)[r.bucket]}
+                                            {r.bucket === "stale" ? `قيد التوصيل من ${since(new Date(now - r.days_stuck * 86_400_000).toISOString(), now)?.replace("من ", "")}`
+                                                : unlisted(r) ? "الشركة بتقول إنها رجّعتها: دوّر عليها في المخزن وسجّلها"
+                                                : r.courier_reason || r.courier_state_name || ({ not_delivered: "لم يتم التسليم", hold: "مؤجل للتسليم", returning: "راجع لينا", stale: "" } as Record<string, string>)[r.bucket]}
                                         </p>
                                         <p className="mt-0.5 text-xs text-muted-foreground">
                                             {[
-                                                r.courier_reason && r.courier_state_name,
+                                                r.bucket === "stale" || unlisted(r) ? r.courier_reason : r.courier_reason && r.courier_state_name,
                                                 r.courier_attempts ? `محاولة ${r.courier_attempts}` : null,
-                                                r.courier_state_at ? since(r.courier_state_at, now) : `${r.days_stuck} يوم`,
+                                                r.bucket === "stale" ? quiet === null ? null : quiet >= 1 ? `الشركة ماحركتهاش ${since(r.courier_moved_at, now)}` : "اتحركت النهارده"
+                                                    : r.courier_state_at ? since(r.courier_state_at, now) : `${r.days_stuck} يوم`,
                                                 r.courier_redeliver_on && r.bucket !== "returning" ? `التسليم الجاي ${dayLabel(r.courier_redeliver_on)}` : null,
                                                 r.courier_agent ? `المندوب ${r.courier_agent}` : null,
                                             ].filter(Boolean).join(" · ")}
@@ -596,11 +661,25 @@ export default function ShippingIssuesPage() {
                                     </div>
                                 )}
                             </article>
+                            </Fragment>
                         );
                     })}
                 </div>
             )}
 
+        </div>
+    );
+
+    return (
+        <div className="pb-24 sm:pb-0" dir="rtl">
+            <div className={cn(board === "side" && "grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,30rem)] 2xl:grid-cols-[minmax(0,1fr)_minmax(0,36rem)]")}>
+                {board !== "full" && list}
+                {owner && activeBusiness && board !== "off" && (
+                    <aside className={cn("min-w-0", board === "side" && "hidden xl:sticky xl:top-4 xl:block xl:max-h-[calc(100dvh-2rem)] xl:overflow-y-auto xl:rounded-2xl xl:[scrollbar-width:thin]")}>
+                        <CourierBoard businessId={activeBusiness.id} full={board === "full"} onFull={v => showBoard(v ? "full" : "side")} onClose={() => showBoard("off")} onFind={findOne} turn={turn} />
+                    </aside>
+                )}
+            </div>
             {activeBusiness && (
                 <FollowupRecorder
                     issue={recording}
