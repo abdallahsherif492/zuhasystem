@@ -1,6 +1,7 @@
 /**
  * The models the system may use: free ones only. The owner pays for none, so a paid one is refused where the call is made
- * (openrouter.ts), whatever is written in the settings. Free models are often busy or down for a while: every question has
+ * (openrouter.ts), whatever is written in the settings. The one exception is Claude on the owner's own key, which only they
+ * switch on (claude.ts). Free models are often busy or down for a while: every question has
  * a line of them, and the next answers when one does not.
  */
 export interface FreeModel { id: string; label: string; /** It reads pictures. */ sees?: boolean; /** It refuses to answer without thinking first. */ thinks?: boolean; /** Good for sorting, not for writing to people. */ mute?: boolean }
@@ -15,8 +16,18 @@ export const FREE_MODELS: FreeModel[] = [
     { id: "nvidia/nemotron-3.5-lightning:free", label: "Nemotron 3.5 Lightning", mute: true },
     { id: "google/gemma-4-31b-it:free", label: "Gemma 4", sees: true },
 ];
+/** Claude, by the owner's key. In dollars a million words' parts, 10 Dec 2026. */
+export interface ClaudeModel { id: string; label: string; note: string; in: number; out: number; /** What it has read before, a moment ago. */ cached: number }
+export const CLAUDE_MODELS: ClaudeModel[] = [
+    { id: "claude-opus-5-6", label: "Opus 5.6", note: "الأقوى", in: 4, out: 20, cached: 0.2 },
+    { id: "claude-sonnet-5-6", label: "Sonnet 5.6", note: "قوي، وبنص السعر", in: 2, out: 10, cached: 0.1 },
+    { id: "claude-haiku-5-5", label: "Haiku 5.5", note: "الأسرع والأرخص بكتير", in: 0.1, out: 0.5, cached: 0.01 },
+];
+/** About what it would cost, in dollars, by what this system sent in December 2026: a question to the assistant, and a month of «منتجات جديدة» with every post's picture looked at. */
+export const claudeCost = (m: ClaudeModel) => ({ question: (36_000 * m.in + 6_000 * m.out) / 1e6, month: 30 * (290_000 * m.in + 85_000 * m.out) / 1e6 });
+export const claudeModel = (id: unknown) => CLAUDE_MODELS.find(m => m.id === id);
 export const isFree = (id: string) => id.endsWith(":free");
-export const modelOf = (id: string) => FREE_MODELS.find(m => m.id === id);
+export const modelOf = (id: string): { label: string; thinks?: boolean } | undefined => FREE_MODELS.find(m => m.id === id) ?? (claudeModel(id) ? { label: `Claude ${claudeModel(id)!.label}` } : undefined);
 /** Those that may write to people, the chosen one first. */
 export const TALKERS = FREE_MODELS.filter(m => !m.mute);
 export const talkersOf = (first?: string | null) => lineOf(first).filter(id => TALKERS.some(m => m.id === id));

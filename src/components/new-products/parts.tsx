@@ -21,7 +21,7 @@ export function ago(iso: string, withTime = false): string {
     const said = days <= 0 ? "النهارده" : days === 1 ? "امبارح" : days === 2 ? "من يومين" : days <= 10 ? `من ${days} أيام` : day.format(t);
     return withTime && days <= 1 ? `${said} ${clock.format(t)}` : said;
 }
-export const SECTION_WORD: Record<Section, string> = { win: "وينر محتمل", think: "يستاهل تفكير", extra: "إضافة للأوردر", rest: "تقييمه قليل" };
+export const SECTION_WORD: Record<Section, string> = { win: "وينر محتمل", think: "يستاهل تفكير", extra: "إضافة للأوردر", rest: "تقييمه أقل" };
 
 export function Rating({ value, section, size = "md" }: { value: number; section?: Section; size?: "sm" | "md" | "lg" }) {
     return (

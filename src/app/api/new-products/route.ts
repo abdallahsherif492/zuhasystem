@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { admin, businessOf } from "@/lib/whatsapp/server";
 import type { OutPost, Status } from "@/lib/finder/board";
 import { allowed, no } from "@/lib/finder/gate";
+import { LOW_BANDS, PAGE } from "@/lib/finder/board";
+import { groupOf, picturesOf } from "@/lib/finder/group-post";
 import { writeKit } from "@/lib/finder/kit";
+import { withClaude } from "@/lib/ai/claude";
 import { boardOf, COLS, factsOf, lastRun, runOf, shown } from "@/lib/finder/page-data";
 import { moneyOf } from "@/lib/finder/rate";
 import { cleanMembers, finderSettingsOf } from "@/lib/finder/settings";
@@ -27,16 +30,29 @@ export async function GET(request: Request) {
         const { data } = await admin.from("finder_products").select(COLS).eq("business_id", b).eq("id", id).maybeSingle();
         return data ? NextResponse.json({ product: shown(data) }) : no("المنتج ده مش موجود.", 404);
     }
+    // Its message for the team's group, and the supplier's own pictures.
+    const at = Math.max(0, Math.min(5, Number(q.get("at")) || 0)), of = q.get("of");
+    if ((view === "group" || view === "pictures") && of) {
+        if (!/^[0-9a-f-]{36}$/i.test(of)) return no("بيانات ناقصة.");
+        const r = view === "group" ? await groupOf(b, of, at) : await picturesOf(b, of, at);
+        return "error" in r ? no(r.error, 404) : NextResponse.json(r);
+    }
     if (view === "out") {
         const run = (await lastRun(b)).data;
         const { data } = run ? await admin.from("finder_posts").select("key, vendor, url, out, posted_at, seen->>ar").eq("run_id", run.id).not("out", "is", null).order("posted_at", { ascending: false }).limit(300) : { data: [] };
         return NextResponse.json({ out: (data || []).map((p): OutPost => ({ key: p.key, vendor: p.vendor, url: p.url, name: (p as unknown as { ar: string | null }).ar || "", why: p.out!, at: p.posted_at })) });
     }
     const days = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
-    if (view === "later" || view === "no" || view === "rest") {
-        let list = admin.from("finder_products").select(COLS).eq("business_id", b).limit(100);
-        list = view === "rest" ? list.eq("status", "new").eq("section", "rest").gte("last_at", days(10)).order("rating", { ascending: false }) : list.eq("status", view).order("status_at", { ascending: false });
-        const { data, error } = await list;
+    if (view === "rest") {
+        // The low rated, the best first, a page at a time; which ratings, when it was asked for some.
+        const from = Math.max(0, Number(q.get("from")) || 0), band = q.get("band") ? LOW_BANDS[Number(q.get("band"))] : null, low = (cols: string, head = false) => admin.from("finder_products").select(cols, head ? { count: "exact", head } : undefined).eq("business_id", b).eq("status", "new").eq("section", "rest").neq("photos", "{}").gte("last_at", days(10));
+        let list = low(COLS).order("rating", { ascending: false }).order("id").range(from, from + PAGE - 1);
+        if (band) list = list.gte("rating", band[0]).lte("rating", band[1]);
+        const [{ data, error }, ...counts] = await Promise.all([list, ...(from || band ? [] : LOW_BANDS.map(([lo, hi]) => low("id", true).gte("rating", lo).lte("rating", hi)))]);
+        return error ? no(error.message, 500) : NextResponse.json({ products: (data || []).map(r => shown(r)), ...(counts.length ? { bands: counts.map(c => c.count || 0) } : {}) });
+    }
+    if (view === "later" || view === "no") {
+        const { data, error } = await admin.from("finder_products").select(COLS).eq("business_id", b).limit(100).eq("status", view).order("status_at", { ascending: false });
         return error ? no(error.message, 500) : NextResponse.json({ products: (data || []).map(r => shown(r)) });
     }
 
@@ -70,7 +86,7 @@ export async function POST(request: Request) {
     }
     if (x.action === "kit") {
         if (!x.id) return no("بيانات ناقصة.");
-        const kit = await writeKit(b, x.id);
+        const kit = await withClaude(b, "finder", () => writeKit(b, x.id!));
         return "error" in kit ? no(kit.error, 502) : NextResponse.json({ kit });
     }
     if (x.action === "steps") {
@@ -112,7 +128,7 @@ export async function POST(request: Request) {
     }
     if (x.action === "run") {
         const { data: last } = await lastRun(b);
-        if (last && !last.done_at && Date.now() - Date.parse(last.started_at) < 30 * 60_000) return NextResponse.json({ ok: true, run: runOf(last) });
+        if (last && !last.done_at && Date.now() - Date.parse(last.started_at) < 45 * 60_000) return NextResponse.json({ ok: true, run: runOf(last) });
         if (last && Date.now() - Date.parse(last.started_at) < 20 * 60_000) return no("لسه باحث من شوية. جرّب بعد 20 دقيقة: المورّدين بينزّلوا جديد على مهلهم.", 429);
         const { data, error } = await admin.from("finder_runs").insert({ business_id: b, slot: `hand ${now}` }).select("id, step, counts, errors, started_at, done_at").single();
         if (error) return no(error.message, 500);

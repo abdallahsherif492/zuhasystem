@@ -97,7 +97,7 @@ function Talk({ a, see, take, launch, begin, launching, ads }: { a: AssistantSta
         <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-8 px-4 pb-[14dvh] pt-6">
             {a.problem ? <div className="space-y-3 text-center"><p className="leading-7">{a.problem}</p><Button variant="outline" onClick={() => void a.again()}>جرّب تاني</Button></div> : <>
                 <h1 className="text-center text-3xl font-bold leading-tight sm:text-4xl">بتدوّر على إيه؟</h1>
-                <Composer key={box.n} start={box.start} send={a.send} busy={busy} settings={settings} save={a.save} autoFocus placeholder="اكتب منتج أو كوده، ابعت صورته، أو اسأل عن إعلاناتك" />
+                <Composer claude={a.claude} setClaude={a.setClaude} key={box.n} start={box.start} send={a.send} busy={busy} settings={settings} save={a.save} autoFocus placeholder="اكتب منتج أو كوده، ابعت صورته، أو اسأل عن إعلاناتك" />
                 {today && <AdsToday today={today} open={() => void a.send("حلل الإعلانات", null)} />}
                 {settings && settings.prompts.length > 0 && <ul className="divide-y border-y">{settings.prompts.map(p => <li key={p}><button type="button" onClick={() => { /* one that ends open waits for the rest of it */ if (/(?:\s|:)$/.test(p) || /(?:كوده|كود|اسمه|هو)$/.test(p.trim())) setBox({ n: box.n + 1, start: `${p.trimEnd()} ` }); else void a.send(p, null); }} className="flex min-h-12 w-full items-center justify-between gap-3 py-2.5 text-start leading-6 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">{p}<ArrowUpLeft className="h-4 w-4 shrink-0" /></button></li>)}</ul>}
             </>}
@@ -109,7 +109,7 @@ function Talk({ a, see, take, launch, begin, launching, ads }: { a: AssistantSta
                 {chat?.turns.map((t, i) => <TurnView key={t.at} t={t} last={i === chat.turns.length - 1 && !sending} busy={busy} acts={acts} />)}
                 {sending && <div className="mx-auto min-h-[40dvh] w-full max-w-3xl space-y-4" ref={el => el?.scrollIntoView({ block: "center", behavior: "smooth" })}><Ask text={sending.text || "هاتلي فيديوهات وصور للمنتج اللي في الصورة"} picture={sending.picture} /><p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin text-primary" />بيفكّر</p></div>}
             </div>
-            <div className="sticky bottom-0 z-10 bg-gradient-to-t from-background from-80% to-transparent px-4 pb-4 pt-6 sm:px-6"><div className="mx-auto max-w-3xl"><Composer send={a.send} busy={!!sending} working={chat?.working} stop={a.stop} settings={settings} save={a.save} placeholder={launching ? "قوله يعمل إيه، زي: السعر 450" : chat?.turns.at(-1)?.ads ? "قوله يعمل إيه، زي: نفّذ الكل، أو زوّد الكتالوج 20%" : "كمّل عليه، زي: الأرخص فيهم بس"} /></div></div>
+            <div className="sticky bottom-0 z-10 bg-gradient-to-t from-background from-80% to-transparent px-4 pb-4 pt-6 sm:px-6"><div className="mx-auto max-w-3xl"><Composer claude={a.claude} setClaude={a.setClaude} send={a.send} busy={!!sending} working={chat?.working} stop={a.stop} settings={settings} save={a.save} placeholder={launching ? "قوله يعمل إيه، زي: السعر 450" : chat?.turns.at(-1)?.ads ? "قوله يعمل إيه، زي: نفّذ الكل، أو زوّد الكتالوج 20%" : "كمّل عليه، زي: الأرخص فيهم بس"} /></div></div>
         </>
     );
 }

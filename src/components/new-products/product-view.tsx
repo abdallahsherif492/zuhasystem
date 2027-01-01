@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { ArrowUpLeft, ChevronDown, CircleCheck, Clock, FlaskConical, TriangleAlert, Undo2, X } from "lucide-react";
+import { ArrowUpLeft, ChevronDown, CircleCheck, Clock, FlaskConical, Send, TriangleAlert, Undo2, X } from "lucide-react";
 import { Num } from "@/components/ads/ads-parts";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { NO_REASONS, type Board, type BoardProduct } from "@/lib/finder/board";
 import { NICHES } from "@/lib/finder/niches";
 import { moneyOf, type Money } from "@/lib/finder/rate";
+import { GroupPost } from "./group";
 import { ago, Gallery, MoneySplit, PriceStep, Rating, SECTION_WORD, Tens } from "./parts";
 import type { BoardActs, Say } from "./use-board";
 
@@ -51,6 +52,7 @@ export function ProductView({ p, board, acts, after }: { p: BoardProduct; board:
                 )}
 
                 <Decision p={p} say={say} />
+                <ForGroup p={p} price={price || null} acts={acts} />
                 <div className="lg:hidden"><Offers p={p} /></div>
                 <More p={p} />
             </div>
@@ -63,6 +65,16 @@ function Points({ title, list, icon }: { title: string; list: string[]; icon: Re
     return <section><h3 className="text-sm font-semibold text-muted-foreground">{title}</h3><ul className="mt-2 space-y-2">{list.map(x => <li key={x} className="flex gap-2 text-sm leading-6">{icon}{x}</li>)}</ul></section>;
 }
 
+/** Made when it is opened: the supplier's post is read again for it. */
+export function ForGroup({ p, price, acts }: { p: BoardProduct; price: number | null; acts: BoardActs }) {
+    const [open, setOpen] = useState(false);
+    return (
+        <section aria-label="رسالة الجروب" className="rounded-2xl border">
+            <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} className="flex min-h-14 w-full items-center gap-3 rounded-2xl px-4 text-start font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring"><Send className="h-4 w-4 text-muted-foreground" /><span className="flex-1">رسالة الجروب والصور</span><ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", open && "rotate-180")} /></button>
+            {open && <div className="px-4 pb-4"><GroupPost p={p} price={price} ready={acts.ready} /></div>}
+        </section>
+    );
+}
 /** Yes, not now, or no with why: on a phone they stay under the thumb. */
 function Decision({ p, say }: { p: BoardProduct; say: (s: Say) => void }) {
     if (p.status === "try" || p.status === "made") return null;
@@ -114,9 +126,10 @@ function Offers({ p }: { p: BoardProduct }) {
 }
 
 const PARTS: { key: keyof BoardProduct["parts"]; name: string; of: number; line: string }[] = [
-    { key: "fit", name: "شبه اللي بيكسب عندك", of: 40, line: "مواصفاته وسعره قصاد اللي نجح واللي وقع من منتجاتك" },
-    { key: "money", name: "بيسيب كام", of: 30, line: "بعد المورد والشحن والمرتجع والإعلان" },
-    { key: "demand", name: "الطلب عليه", of: 20, line: "كام مورد بيبيعه، وبيرجع ينزل ولا لأ، وموسمه" },
+    { key: "fit", name: "شبه اللي بيكسب عندك", of: 32, line: "مواصفاته وسعره قصاد اللي نجح واللي وقع من منتجاتك" },
+    { key: "money", name: "بيسيب كام", of: 25, line: "بعد المورد والشحن والمرتجع والإعلان" },
+    { key: "demand", name: "الطلب عليه", of: 18, line: "كام مورد بيبيعه، وبيرجع ينزل ولا لأ، وموسمه" },
+    { key: "look", name: "شكله", of: 15, line: "ملفت ولا عادي، ومنتشر ولا جديد، وفيديوهه هيبان إزاي" },
     { key: "taste", name: "ذوقك", of: 10, line: "بيتعلّم من قراراتك: وافقت على إيه ورفضت إيه" },
 ];
 function More({ p }: { p: BoardProduct }) {
@@ -133,17 +146,16 @@ function More({ p }: { p: BoardProduct }) {
             </Fold>
             <Fold title={`التقييم ${p.rating} جه منين`}>
                 <ul className="space-y-3">
-                    {PARTS.map(x => (
+                    {PARTS.filter(x => p.parts[x.key] !== undefined).map(x => (
                         <li key={x.key}>
                             <p className="flex items-baseline justify-between gap-3 text-sm"><span className="font-medium">{x.name}</span><span className="tabular-nums"><b>{p.parts[x.key]}</b> <span className="text-muted-foreground">من {x.of}</span></span></p>
-                            <span aria-hidden className="mt-1 flex h-1.5 rounded-full bg-muted"><span className="rounded-full bg-foreground/70" style={{ width: `${p.parts[x.key] / x.of * 100}%` }} /></span>
+                            <span aria-hidden className="mt-1 flex h-1.5 rounded-full bg-muted"><span className="rounded-full bg-foreground/70" style={{ width: `${Math.min(100, (p.parts[x.key] ?? 0) / x.of * 100)}%` }} /></span>
                             <p className="mt-1 text-xs text-muted-foreground">{x.line}</p>
                         </li>
                     ))}
                 </ul>
                 {p.like && <p className="mt-4 text-sm leading-6">أقرب حاجة عندك: <b>{p.like.sku || p.like.name}</b>{p.like.price ? <> بـ <Num v={p.like.price} /> ج</> : null}{p.like.best > 0 ? <>، وأحسن شهر ليه كان <Num v={p.like.best} /> أوردر</> : null}.</p>}
             </Fold>
-            {p.text && <Fold title="كلام المورد"><p dir="auto" className="whitespace-pre-line text-sm leading-7 text-muted-foreground">{p.text}</p></Fold>}
         </div>
     );
 }

@@ -10,6 +10,7 @@ export type Niche = keyof typeof NICHES;
 
 export interface Seen {
     product: boolean; ar: string; en: string; niche: Niche; cost: number | null; /** The crossed-out price beside it. */ was?: number | null; pack: string;
-    breaks: 0 | 1 | 2; size: 1 | 2 | 3 | 4; problem: 0 | 1 | 2 | 3; demo: 0 | 1 | 2 | 3; wow: 0 | 1 | 2 | 3;
+    breaks: 0 | 1 | 2; size: 1 | 2 | 3 | 4; problem: 0 | 1 | 2 | 3; demo: 0 | 1 | 2 | 3; wow: 0 | 1 | 2 | 3; /** How it looks (since Jan 2027). */ look?: 0 | 1 | 2 | 3;
     electric: boolean; choice: boolean; ban: "none" | "food" | "cosmetics" | "medical" | "liquid" | "weapon" | "brand" | "character"; season: "none" | "ramadan" | "summer" | "winter" | "school" | "bride" | "gift";
+    /** Told from its words alone: nobody saw its picture yet. */ blind?: true;
 }

@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import type { ClaudeChange, ClaudeState } from "@/lib/ai/claude";
 import type { AskSettings, Places } from "@/lib/finder/ask-settings";
 import type { Chat, ChatLine } from "@/lib/finder/talk";
 
 /** The chats and the settings of «مساعد البحث», through /api/new-products/ask. A question is answered in steps: the page asks for the next until it is done. */
 
-type Reply = { chat?: Chat; chats?: ChatLine[]; settings?: AskSettings; places?: Places; today?: AdsToday | null; note?: string; ok?: boolean; error?: string };
+type Reply = { chat?: Chat; chats?: ChatLine[]; settings?: AskSettings; claude?: ClaudeState | null; places?: Places; today?: AdsToday | null; note?: string; ok?: boolean; error?: string };
 export interface AdsToday { day: string; old: boolean; lines: { of: string; say: string; tone: "good" | "warn" | "bad" }[]; more: number }
 const LOST = "النت قطع قبل ما الطلب يخلص. جرّب تاني.";
 const reach = (path: string, init?: RequestInit): Promise<Reply> => fetch(path, init).then(r => r.json()).catch(() => ({ error: LOST }));
@@ -15,7 +16,7 @@ const PATH = "/api/new-products/ask", wait = (ms: number) => new Promise(ok => s
 const address = (id: string | null) => { const u = new URL(window.location.href); if (id) u.searchParams.set("c", id); else u.searchParams.delete("c"); window.history.replaceState(null, "", u); };
 
 export function useAssistant(businessId: string) {
-    const [chat, setChat] = useState<Chat | null>(null), [lines, setLines] = useState<ChatLine[] | null>(null), [settings, setSettings] = useState<AskSettings | null>(null), [problem, setProblem] = useState<string | null>(null);
+    const [chat, setChat] = useState<Chat | null>(null), [lines, setLines] = useState<ChatLine[] | null>(null), [settings, setSettings] = useState<AskSettings | null>(null), [claude, setClaude] = useState<ClaudeState | null>(null), [problem, setProblem] = useState<string | null>(null);
     /** What was just sent, on the page before the server has it. */
     const [sending, setSending] = useState<{ text: string; picture: string | null } | null>(null), [opening, setOpening] = useState<string | null>(null);
     const open = useRef<string | null>(null);
@@ -29,7 +30,7 @@ export function useAssistant(businessId: string) {
     }, [businessId]);
     const list = useCallback(async () => {
         const r = await reach(`${PATH}?business_id=${businessId}`);
-        if (r.chats) { setLines(r.chats); if (r.settings) setSettings(r.settings); setProblem(null); } else setProblem(r.error || LOST);
+        if (r.chats) { setLines(r.chats); if (r.settings) setSettings(r.settings); setClaude(r.claude ?? null); setProblem(null); } else setProblem(r.error || LOST);
     }, [businessId]);
     useEffect(() => {
         const id = new URLSearchParams(window.location.search).get("c");
@@ -70,7 +71,7 @@ export function useAssistant(businessId: string) {
     const line = async (id: string, change: (l: ChatLine[]) => ChatLine[], body: Record<string, unknown>) => { setLines(l => l && change(l)); const r = await post({ id, ...body }); if (r.error) { toast.error(r.error); void list(); } };
     const fresh = () => { open.current = null; setChat(null); setOpening(null); address(null); };
     return {
-        chat, lines, settings, sending, opening, problem, show, fresh, again: list,
+        chat, lines, settings, claude, sending, opening, problem, show, fresh, again: list,
         send: (text: string, picture: string | null) => begin(text, picture, { action: "ask", text, ...(picture ? { picture } : {}), ...(chat ? { id: chat.id } : {}) }),
         /** The last question once more, as it was or written better. */
         retry: async (text?: string) => { if (!chat) return false; const t = chat.turns.at(-1)!; setChat({ ...chat, turns: chat.turns.slice(0, -1) }); const ok = await begin(text || t.ask, t.picture || null, { action: "again", id: chat.id, ...(text ? { text } : {}) }); if (!ok) setChat(chat); return ok; },
@@ -85,6 +86,8 @@ export function useAssistant(businessId: string) {
         pin: (id: string, up: boolean) => line(id, l => l.map(x => x.id === id ? { ...x, pinned: up } : x), { action: "pin", on: up }),
         remove: (id: string) => { if (open.current === id) fresh(); return line(id, l => l.filter(x => x.id !== id), { action: "remove" }); },
         save: async (next: AskSettings): Promise<boolean> => { const was = settings; setSettings(next); const r = await post({ action: "settings", settings: next }); if (!r.settings) { setSettings(was); toast.error(r.error || LOST); return false; } setSettings(r.settings); return true; },
+        /** Claude on the owner's key: what was changed is saved at once. */
+        setClaude: async (change: ClaudeChange): Promise<ClaudeState | null> => { const r = await post({ action: "claude", claude: change }); if (!r.claude) { toast.error(r.error || LOST); return null; } setClaude(r.claude); return r.claude; },
         places: async (): Promise<Places | null> => { const r = await reach(`${PATH}?business_id=${businessId}&places=1`); if (!r.places) toast.error(r.error || LOST); return r.places || null; },
         shop: async (site: string, remove = false): Promise<Places | null> => { const r = await post({ action: "shop", site, remove }); if (!r.places) toast.error(r.error || LOST); else if (r.note) toast.message(r.note); return r.places || null; },
         channel: async (body: { username: string; vendor?: string; enabled?: boolean; remove?: boolean }): Promise<boolean> => { const r = await reach("/api/new-products", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ business_id: businessId, action: "channel", ...body }) }); if (r.error) toast.error(r.error); return !r.error; },

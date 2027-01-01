@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { askSettingsOf, facebookPage, SOURCES, type AskSettings, type Places } from "@/lib/finder/ask-settings";
 import { chosen, type Aimed } from "@/lib/launch/plan";
+import { ClaudeBox } from "./claude";
 import { ModelPick } from "./composer";
 import { ColourPicker, Sample } from "./launch/designs";
 import { AimPicker, DoorPicker, type Asking } from "./launch/aim";
@@ -112,9 +113,12 @@ export function Settings({ a, first, ask }: { a: AssistantState; first: AskSetti
                 {s.prompts.length > 0 && <ul className={LIST}>{s.prompts.map((p, k) => <li key={k} className="flex items-center gap-2 py-1.5 pe-2 ps-2"><Input aria-label={`سؤال ${k + 1}`} maxLength={200} value={p} onChange={e => set({ prompts: s.prompts.map((x, i) => i === k ? e.target.value : x) })} className="h-10 border-0 bg-transparent shadow-none" /><Off say="شيل السؤال" onClick={() => set({ prompts: s.prompts.filter((_, i) => i !== k) })} /></li>)}</ul>}
                 {s.prompts.length < 8 && <Add label="سؤال جديد" placeholder="اكتب سؤال بتكرره كتير" add={v => { set({ prompts: [...s.prompts, v] }); return true; }} />}
             </Part>
-            <Part title="الموديل" note="كلها مجانية، ومفيش موديل بفلوس بيشتغل في السيستم. 1,000 طلب في اليوم بتتجدد لوحدها. الشركات اللي بتشغّلها ممكن تتدرّب على الكلام اللي بيتبعت، فماتكتبش بيانات عملاء.">
+            <Part title="الموديلات المجانية" note="دي اللي شغالة من غير أي فلوس. 1,000 طلب في اليوم بتتجدد لوحدها. الشركات اللي بتشغّلها ممكن تتدرّب على الكلام اللي بيتبعت، فماتكتبش بيانات عملاء.">
                 <div className="w-fit rounded-xl border p-1"><ModelPick settings={s} save={async next => { set({ model: next.model, effort: next.effort }); return true; }} /></div>
             </Part>
+            {a.claude && <Part title="كلود بمفتاحك" note="اختياري وبفلوس على حسابك إنت. بيرد الأول، ولو وقف المجاني بيكمّل.">
+                <ClaudeBox claude={a.claude} change={a.setClaude} />
+            </Part>}
             {changed && <div className="sticky bottom-4 z-10 mt-2 flex items-center justify-between gap-3 rounded-2xl border bg-card p-3 ps-5 shadow-lg dark:bg-muted"><p className="text-sm">فيه تعديلات لسه ماتحفظتش</p><span className="flex gap-2"><Button variant="ghost" onClick={() => a.settings && setS(a.settings)}>رجّعها</Button><Button onClick={() => void save()} disabled={saving}>{saving && <Loader2 className="h-4 w-4 animate-spin" />}احفظ</Button></span></div>}
         </div>
     );

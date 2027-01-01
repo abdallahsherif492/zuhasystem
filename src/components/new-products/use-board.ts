@@ -1,15 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { Board, BoardProduct, RunNote, Status } from "@/lib/finder/board";
+import type { GroupDraft } from "@/lib/finder/group";
 import type { Kit } from "@/lib/finder/look";
 import type { FinderSettings } from "@/lib/finder/settings";
 
 /** What «منتجات جديدة» shows and does, through /api/new-products (owners and admins; the server checks). */
 
 export interface Say { status: Status; note?: string; days?: number | null; price?: number }
+/** What a product's message for the group is made of (group.tsx). */
+export interface Ready { draft: (id: string, at: number) => Promise<GroupDraft | { error: string }>; pictures: (id: string, at: number) => Promise<{ pictures: { name: string; data: string }[] } | { error: string }> }
 export interface BoardActs {
+    ready: Ready;
     decide: (p: BoardProduct, say: Say) => Promise<void>;
     steps: (p: BoardProduct, steps: string[]) => void;
     kit: (id: string) => Promise<void>;
@@ -41,7 +45,7 @@ export function useBoard(businessId: string) {
     const load = useCallback(() => reach(`/api/new-products?business_id=${businessId}`).then(take), [businessId, take]);
     useEffect(() => { reach(`/api/new-products?business_id=${businessId}`).then(take); }, [businessId, take]);
 
-    // A search takes a minute or two: its steps are followed, and what it found is read when it ends.
+    // A search takes some minutes: its steps are followed, and what it found is read when it ends.
     const going = !!board?.run && !board.run.doneAt && board.run.id;
     useEffect(() => {
         if (!going) return;
@@ -87,8 +91,13 @@ export function useBoard(businessId: string) {
         else if (say.status === "no") toast("مش هيظهر تاني", { action: back });
         else toast("رجع مع المنتجات اللي مستنية قرارك");
     };
+    // Asked for once in a visit: the same product opened again has it at once.
+    const ready = useMemo<Ready>(() => {
+        const had = new Map<string, Promise<Reply>>(), ask = (view: string, id: string, at: number) => { const k = `${view}${id}${at}`; if (!had.has(k)) had.set(k, reach(`/api/new-products?business_id=${businessId}&view=${view}&of=${id}&at=${at}`).then(r => { if (r.error) had.delete(k); return r; })); return had.get(k)!; };
+        return { draft: (id, at) => ask("group", id, at) as unknown as ReturnType<Ready["draft"]>, pictures: (id, at) => ask("pictures", id, at) as unknown as ReturnType<Ready["pictures"]> };
+    }, [businessId]);
     const acts: BoardActs = {
-        decide, kit, reload: load,
+        ready, decide, kit, reload: load,
         steps: (p, steps) => { change(p.id, { steps }); void post({ action: "steps", id: p.id, steps }).then(r => { if (r.error) { toast.error(r.error); change(p.id, { steps: p.steps }); } }); },
         ignore: (ref, offer) => { setBoard(b => b && { ...b, cheaper: b.cheaper.filter(c => c.ref !== ref) }); void post({ action: "ignore", ref, offer }).then(r => { if (r.error) { toast.error(r.error); void load(); } }); },
         channel: async body => { const r = await post({ action: "channel", ...body }); if (r.error) { toast.error(r.error); return false; } await load(); return true; },
@@ -96,6 +105,6 @@ export function useBoard(businessId: string) {
         search: async () => { setStarting(true); const r = await post({ action: "run" }); setStarting(false); if (r.error) { toast.error(r.error); return; } setBoard(b => b && { ...b, run: r.run as RunNote }); },
     };
     /** One of the lists behind the page. */
-    const list = useCallback((view: "later" | "no" | "rest" | "out") => reach(`/api/new-products?business_id=${businessId}&view=${view}`), [businessId]);
+    const list = useCallback((view: "later" | "no" | "rest" | "out", more = "") => reach(`/api/new-products?business_id=${businessId}&view=${view}${more}`), [businessId]);
     return { board, problem, said, writing, starting, acts, list };
 }

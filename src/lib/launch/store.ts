@@ -136,9 +136,9 @@ export async function checkPlaced(key: string, l: Launch, p: PageText, at: Place
 /** Every code that is used, ours and the new ones', in small letters. */
 export async function codesOf(b: string): Promise<Set<string>> {
     const [{ data: v }, { data: k }, { data: l }] = await Promise.all([
-        admin.from("variants").select("sku").eq("business_id", b).not("sku", "is", null).limit(4000), admin.from("finder_products").select("code:kit->>code").eq("business_id", b).not("kit", "is", null).limit(1000), admin.from("launches").select("code:data->>code").eq("business_id", b).limit(500),
+        admin.from("variants").select("sku").eq("business_id", b).not("sku", "is", null).limit(4000), admin.from("finder_products").select("code:kit->>code, sent:detail->>code").eq("business_id", b).or("kit.not.is.null,detail->>code.not.is.null").limit(2000), admin.from("launches").select("code:data->>code").eq("business_id", b).limit(500),
     ]);
-    return new Set([...(v || []).map(x => String(x.sku)), ...((k || []) as { code: string | null }[]).map(x => x.code || ""), ...((l || []) as { code: string | null }[]).map(x => x.code || "")].map(s => s.trim().toLowerCase()).filter(Boolean));
+    return new Set([/* «GRC3-5» is a size of GRC3: both are used */ ...(v || []).flatMap(x => [String(x.sku), String(x.sku).split("-")[0]]), ...((k || []) as { code: string | null; sent: string | null }[]).flatMap(x => [x.code || "", x.sent || ""]), ...((l || []) as { code: string | null }[]).map(x => x.code || "")].map(s => s.trim().toLowerCase()).filter(Boolean));
 }
 const letters = (en: string) => { const w = en.replace(/[^A-Za-z ]/g, " ").trim().split(/\s+/).filter(x => !/^(?:for|with|the|of|and|a|to|in)$/i.test(x)); return w.length > 1 ? w[0][0] + w.at(-1)![0] : (w[0] || "Z").slice(0, 2); };
 export const freeCode = (en: string, taken: Set<string>) => codeOf(letters(en), taken);

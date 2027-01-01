@@ -6,8 +6,9 @@ import { ArrowUpLeft, Check, ChevronDown, Loader2, PackagePlus, Rocket, PenLine,
 import { Num } from "@/components/ads/ads-parts";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { aboutText, sheetText, STEPS, testPlan, verdictOf, type Board, type BoardProduct } from "@/lib/finder/board";
+import { aboutText, STEPS, testPlan, verdictOf, type Board, type BoardProduct } from "@/lib/finder/board";
 import { moneyOf } from "@/lib/finder/rate";
+import { ForGroup } from "./product-view";
 import { ago, CopyButton, Empty, Picture, VerdictWord } from "./parts";
 import type { BoardActs } from "./use-board";
 
@@ -59,7 +60,7 @@ function Trial({ p, board, acts, open, toggle, busy }: { p: BoardProduct; board:
                         </Block>
                         {money && <Test p={p} v={v} plan={testPlan(money)} />}
                     </div>
-                    <Words p={p} busy={busy} write={() => void acts.kit(p.id)} />
+                    <div className="space-y-6"><ForGroup p={p} price={p.price} acts={acts} /><Words p={p} busy={busy} write={() => void acts.kit(p.id)} /></div>
                 </div>
             )}
         </li>
@@ -102,7 +103,7 @@ function Words({ p, busy, write }: { p: BoardProduct; busy: boolean; write: () =
         <Block title="الكلام الجاهز">
             <div className="rounded-xl bg-muted/50 p-4">
                 <p className="whitespace-pre-line text-sm leading-7">{aboutText(k)}</p>
-                <div className="mt-3 flex flex-wrap gap-1 border-t pt-2"><CopyButton text={aboutText(k)}>انسخ الوصف</CopyButton><CopyButton text={sheetText(p, k)}>انسخه بالكود والسعر</CopyButton></div>
+                <div className="mt-3 flex flex-wrap gap-1 border-t pt-2"><CopyButton text={aboutText(k)}>انسخ الوصف</CopyButton></div>
             </div>
             <h4 className="mt-5 text-sm font-semibold text-muted-foreground">بدايات للإعلان</h4>
             <ul className="mt-1 divide-y">{k.hooks.map(h => <li key={h} className="flex items-center justify-between gap-3 py-2 text-sm leading-6"><span>«{h}»</span><CopyButton text={h}>انسخ</CopyButton></li>)}</ul>

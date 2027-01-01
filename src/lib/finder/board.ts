@@ -10,7 +10,7 @@ export type Status = "new" | "try" | "later" | "no" | "made";
 export interface Trial { incoming: number; waiting: number; confirmed: number; delivered: number; returned: number; cancelled: number; spend: number | null; ad_orders: number | null }
 export interface BoardProduct {
     id: string; name: string; en: string; niche: Niche; seen: Seen; photos: string[]; offers: Offer[]; cost: number | null; price: number | null; rating: number; section: Section;
-    parts: Parts; adds: number | null; /** Of products like it, the share that sold well here, and the same for all (0–1). */ chance: number; base: number; reasons: string[]; doubts: string[]; like: Like | null; text: string;
+    parts: Parts; adds: number | null; /** Of products like it, the share that sold well here, and the same for all (0–1). */ chance: number; base: number; reasons: string[]; doubts: string[]; like: Like | null;
     times: number; firstAt: string; lastAt: string;
     status: Status; statusAt: string | null; note: string | null; laterUntil: string | null; steps: string[]; kit: Kit | null; madeProductId: string | null; trial: Trial | null;
 }
@@ -27,7 +27,11 @@ export interface Board {
 export interface OutPost { key: string; vendor: string; url: string; name: string; why: string; at: string }
 
 /** Decisions a day: the best few, not a wall of products. */
-export const DAILY = 5;
+export const DAILY = 10;
+/** The low rated, a page of them at a time. */
+export const PAGE = 24;
+/** The rating filters of the low rated: from, up to. */
+export const LOW_BANDS: [number, number][] = [[40, 99], [30, 39], [0, 29]];
 export const SECTIONS: { key: Exclude<Section, "rest">; title: string; hint: string }[] = [
     { key: "win", title: "وينر محتمل", hint: "بيشيل إعلانه، وشبه اللي بيكسب عندك" },
     { key: "think", title: "يستاهل تفكير", hint: "فيه حاجة قوية وحاجة ناقصة" },
@@ -75,5 +79,3 @@ export const formOf = (p: BoardProduct) => ({
     name: p.kit ? `${p.kit.en} ${p.kit.code}` : p.name, description: [p.name, p.kit ? aboutText(p.kit) : ""].filter(Boolean).join("\n\n"),
     vendor: p.offers[0]?.vendor || "", sku: p.kit?.code || "", price: p.price ? String(p.price) : "", cost: p.cost ? String(p.cost) : "",
 });
-/** The whole of it as the team writes a new product: name and code, price, cost, supplier, then the words. */
-export const sheetText = (p: BoardProduct, k: Kit) => [[`${k.en} ${k.code}`, p.price ? `Price -> ${p.price} EGP` : "", p.cost ? `Cost -> ${p.cost}` : "", `Vendor -> ${p.offers[0]?.vendor || ""}`, k.line].filter(Boolean).join("\n"), `${k.about} ✨`, k.points.map(x => `🔸 ${x}`).join("\n"), k.uses].filter(Boolean).join("\n\n");

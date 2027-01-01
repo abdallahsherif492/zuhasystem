@@ -1,3 +1,4 @@
+import { withClaude } from "@/lib/ai/claude";
 import { NextResponse } from "next/server";
 import { launchIt } from "@/lib/finder/ask-run";
 import { allowed, no } from "@/lib/finder/gate";
@@ -70,7 +71,7 @@ export async function POST(request: Request) {
     if (x.action === "door") { const d = await door(b, id, String(x.type || ""), Number(x.size) || 0); return "error" in d ? no(d.error, 409) : NextResponse.json({ door: d }); }
     if (x.action === "lines" || x.action === "reword") { const p = x.action === "lines" ? await pageLines(b, id) : await rewordPage(b, id, Array.isArray(x.edits) ? x.edits : []); return "error" in p ? no(p.error, 409) : NextResponse.json({ launch: p.launch, page: p.lines }); }
     const DO: Do[] = ["look", "page", "ads", "store", "camp"], what = DO.find(d => d === x.what);
-    const r: LaunchView | { error: string } = x.action === "patch" ? await patch(b, id, x.patch || {}) : x.action === "do" && what ? await begin(b, id, what, x.wish) : x.action === "go" ? await go(b, id) : x.action === "halt" ? await halt(b, id) : x.action === "power" ? await power(b, id, x.on === true)
+    const r: LaunchView | { error: string } = x.action === "patch" ? await patch(b, id, x.patch || {}) : x.action === "do" && what ? await begin(b, id, what, x.wish) : x.action === "go" ? await withClaude(b, "chat", () => go(b, id)) : x.action === "halt" ? await halt(b, id) : x.action === "power" ? await power(b, id, x.on === true)
         : x.action === "numbers" ? await numbers(b, id) : x.action === "put" ? await put1(b, id, String(x.path || ""), String(x.name || ""), x.instead) : x.action === "close" ? await close(b, id, x.on !== false) : x.action === "old" ? await oldPage(b, id) : x.action === "fetch" ? await bring(b, id, String(x.shot || "")) : x.action === "frames" ? await frames(b, id, String(x.shot || ""), String(x.image || "")) : { error: "طلب مش معروف." };
     return "error" in r ? no(r.error, 409) : NextResponse.json({ launch: r });
 }

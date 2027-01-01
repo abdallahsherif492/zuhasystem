@@ -1,31 +1,33 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowUpLeft, Loader2 } from "lucide-react";
 import { Num } from "@/components/ads/ads-parts";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import { SECTIONS, type Board, type BoardProduct, type OutPost } from "@/lib/finder/board";
+import { PAGE, SECTIONS, type Board, type BoardProduct, type OutPost, type Status } from "@/lib/finder/board";
 import { moneyOf } from "@/lib/finder/rate";
 import { ago, Empty, MoneyBar, Picture, Rating } from "./parts";
 import { ProductView } from "./product-view";
 import type { BoardActs } from "./use-board";
 
-/** «كل المنتجات»: three sections, the best first, each with its own rating filter; then, out of the way, what was put off, turned down or never got in. */
+/** «كل المنتجات»: four sections, the best first, each with its own rating filter, the low rated last and a page at a time; then, out of the way, what was put off, turned down or never got in. */
 
-type View = "later" | "no" | "rest" | "out";
+type View = "later" | "no" | "out";
+type List = (v: View | "rest", more?: string) => Promise<Record<string, unknown> & { error?: string }>;
 const FIRST = 6, BANDS = [80, 70, 60, 50, 0];
 const bandOf = (r: number) => BANDS.find(b => r >= b)!;
 const bandName = (b: number) => b === 80 ? "80 فأكتر" : b === 0 ? "أقل من 50" : `${b} لـ ${b + 9}`;
 
-export function All({ board, acts, list }: { board: Board; acts: BoardActs; list: (v: View) => Promise<Record<string, unknown> & { error?: string }> }) {
+export function All({ board, acts, said, list }: { board: Board; acts: BoardActs; said: Record<string, Status>; list: List }) {
     const [open, setOpen] = useState<BoardProduct | null>(null);
     const shown = SECTIONS.map(s => ({ ...s, items: board.products.filter(p => p.section === s.key) })).filter(s => s.items.length);
     return (
         <div className="space-y-12">
-            {!shown.length && <Empty title="مفيش منتجات مستنية"><p>كل اللي عدّى اتقرر فيه. الجديد بيظهر هنا بعد كل بحث.</p></Empty>}
+            {!shown.length && !board.counts.rest && <Empty title="مفيش منتجات مستنية"><p>كل اللي عدّى اتقرر فيه. الجديد بيظهر هنا بعد كل بحث.</p></Empty>}
             {shown.map(s => <SectionList key={s.key} title={s.title} hint={s.hint} items={s.items} board={board} onOpen={setOpen} />)}
+            {board.counts.rest > 0 && <Rest board={board} said={said} list={list} onOpen={setOpen} />}
             <Behind board={board} list={list} onOpen={setOpen} />
             <Sheet open={!!open} onOpenChange={o => { if (!o) setOpen(null); }}>
                 <SheetContent side="left" dir="rtl" className="w-full gap-0 overflow-y-auto sm:max-w-3xl [&>button]:left-4 [&>button]:right-auto">
@@ -36,6 +38,35 @@ export function All({ board, acts, list }: { board: Board; acts: BoardActs; list
         </div>
     );
 }
+
+/** The low rated: nothing that came in is hidden, it only comes last. */
+const LOW_NAMES = ["40 فأكتر", "30 لـ 39", "أقل من 30"];
+function Rest({ board, said, list, onOpen }: { board: Board; said: Record<string, Status>; list: List; onOpen: (p: BoardProduct) => void }) {
+    const [band, setBand] = useState<number | null>(null), [rows, setRows] = useState<BoardProduct[] | null>(null), [bands, setBands] = useState<number[]>([]), [end, setEnd] = useState(false), [busy, setBusy] = useState(true), [error, setError] = useState<string | null>(null);
+    const read = async (b: number | null, had: BoardProduct[]) => {
+        setBusy(true); setError(null);
+        const r = await list("rest", `&from=${had.length}${b === null ? "" : `&band=${b}`}`), got = (r.products || []) as BoardProduct[];
+        setBusy(false);
+        if (r.error) { setError(r.error); return; }
+        if (r.bands) setBands(r.bands as number[]);
+        setRows([...had, ...got.filter(p => !had.some(h => h.id === p.id))]); setEnd(got.length < PAGE);
+    };
+    useEffect(() => { void read(null, []); /* once, when the tab opens */ // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const pick = (b: number | null) => { setBand(b); setRows(null); setEnd(false); void read(b, []); }, live = rows?.filter(p => !said[p.id]), some = bands.map((n, i) => ({ n, i })).filter(x => x.n);
+    return (
+        <section aria-label="الباقي حسب التقييم">
+            <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+                <div><h2 className="text-xl font-bold">الباقي حسب التقييم <span className="font-normal text-muted-foreground tabular-nums">{board.counts.rest}</span></h2><p className="mt-0.5 text-sm text-muted-foreground">أرقامها أضعف، بس يمكن عينك تشوف فيها حاجة</p></div>
+                {some.length > 1 && <div role="group" aria-label="فلتر الباقي بالتقييم" className="flex flex-wrap items-center gap-1"><span className="me-1 text-sm text-muted-foreground">التقييم</span><Chip on={band === null} onClick={() => pick(null)}>الكل</Chip>{some.map(x => <Chip key={x.i} on={band === x.i} onClick={() => pick(x.i)}>{LOW_NAMES[x.i]} <span className="tabular-nums opacity-60">{x.n}</span></Chip>)}</div>}
+            </div>
+            {live && <ul className={GRID}>{live.map(p => <Card key={p.id} p={p} board={board} onOpen={() => onOpen(p)} />)}</ul>}
+            {error && <p className="mt-5 text-sm text-muted-foreground">{error}</p>}
+            {busy ? <div className="mt-6"><Wait /></div> : !end && rows && <Button variant="outline" className="mt-6" onClick={() => void read(band, rows)}>اعرض كمان</Button>}
+        </section>
+    );
+}
+const GRID = "mt-5 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 xl:grid-cols-6";
 
 function SectionList({ title, hint, items, board, onOpen }: { title: string; hint: string; items: BoardProduct[]; board: Board; onOpen: (p: BoardProduct) => void }) {
     const [band, setBand] = useState<number | null>(null), [all, setAll] = useState(false);
@@ -52,7 +83,7 @@ function SectionList({ title, hint, items, board, onOpen }: { title: string; hin
                     </div>
                 )}
             </div>
-            <ul className="mt-5 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 xl:grid-cols-6">{shown.map(p => <Card key={p.id} p={p} board={board} onOpen={() => onOpen(p)} />)}</ul>
+            <ul className={GRID}>{shown.map(p => <Card key={p.id} p={p} board={board} onOpen={() => onOpen(p)} />)}</ul>
             {list.length > shown.length && <Button variant="outline" className="mt-6" onClick={() => setAll(true)}>اعرض الباقي ({list.length - shown.length})</Button>}
         </section>
     );
@@ -84,10 +115,10 @@ function Card({ p, board, onOpen }: { p: BoardProduct; board: Board; onOpen: () 
 
 // ------------------------------------------------------------------ behind the page
 
-function Behind({ board, list, onOpen }: { board: Board; list: (v: View) => Promise<Record<string, unknown> & { error?: string }>; onOpen: (p: BoardProduct) => void }) {
+function Behind({ board, list, onOpen }: { board: Board; list: List; onOpen: (p: BoardProduct) => void }) {
     const [view, setView] = useState<View | null>(null), [rows, setRows] = useState<BoardProduct[] | null>(null), [out, setOut] = useState<OutPost[] | null>(null), [why, setWhy] = useState<string | null>(null), [error, setError] = useState<string | null>(null);
     const c = board.run?.counts || {}, stopped = Object.entries(c).filter(([k]) => k.startsWith("out:")).reduce((s, [, n]) => s + n, 0);
-    const tabs = ([["later", "أجّلته", board.counts.later], ["no", "رفضته", board.counts.no], ["rest", "تقييمه قليل", board.counts.rest], ["out", "ما عدّاش آخر بحث", stopped + (c.weak || 0)]] as [View, string, number][]).filter(([, , n]) => n > 0);
+    const tabs = ([["later", "أجّلته", board.counts.later], ["no", "رفضته", board.counts.no], ["out", "ما عدّاش آخر بحث", stopped + (c.weak || 0)]] as [View, string, number][]).filter(([, , n]) => n > 0);
     if (!tabs.length) return null;
     const show = async (v: View) => {
         if (view === v) { setView(null); return; }

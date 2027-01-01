@@ -57,22 +57,17 @@ const BAN: Record<Exclude<Seen["ban"], "none">, [string, string | null]> = {
     weapon: ["سلاح أبيض", null], brand: ["ماركة مقلّدة", "اتأكد إن مفيش عليه ماركة مشهورة"], character: ["شخصيات عليها حقوق", "اتأكد إن مفيش عليه شخصية كرتون مشهورة"],
 };
 export const NOT_ONE = "مش منتج واحد واضح";
+/** A name the supplier's words say and a look at the picture missed. */
+export const named = (s: Seen, words: string): Seen => s.ban === "none" && BRAND.test(words.normalize("NFKC")) ? { ...s, ban: "brand" } : s;
 /** What the owner never sells, whoever offers it. Null: it goes on. */
 export function outBy(s: Seen, words: string): Out | null {
     const said = words.normalize("NFKC"); // «𝐒𝐭𝐚𝐫𝐛𝐮𝐜𝐤𝐬» is Starbucks
-    if (!s.product || !s.ar.trim()) return { why: NOT_ONE, sure: true, doubt: "البوست فيه أكتر من حاجة: اسأل السعر ده بتاع أنهي فيهم" };
-    if (BRAND.test(said)) return { why: "ماركة مقلّدة", sure: true, doubt: null };
-    if (s.breaks === 2) return { why: "بيتكسر", sure: GLASS.test(said), doubt: "ممكن يكون فيه إزاز: اسأل المورد" };
+    if (!s.product || !s.ar.trim()) return { why: NOT_ONE, /* its words alone may only be too few */ sure: !s.blind, doubt: "البوست فيه أكتر من حاجة: اسأل السعر ده بتاع أنهي فيهم" };
+    // «بخاخ زيت زجاج»: what its very name says it is made of is the whole of it, whatever was seen; «حلة بغطاء زجاج» is not.
+    const glass = GLASS.test(s.ar) && !/غطا|باب|رف/.test(s.ar);
+    if (s.breaks === 2 || (s.breaks === 1 && glass)) return { why: "بيتكسر", sure: glass || GLASS.test(said), doubt: "ممكن يكون فيه إزاز: اسأل المورد" };
     if (s.size === 4) return { why: "كبير على الشحن", sure: false, doubt: "ممكن يطلع كبير على الشحن: اسأل على مقاسه" };
-    if (s.ban !== "none") return { why: BAN[s.ban][0], sure: false, doubt: BAN[s.ban][1] };
+    // A known name on it is not a reason to hide it (the owner sells SMEG's knives): the card says what to mind (rate.ts).
+    if (s.ban !== "none" && s.ban !== "brand" && s.ban !== "character") return { why: BAN[s.ban][0], sure: false, doubt: BAN[s.ban][1] };
     return null;
-}
-/**
- * Two looks at the same product: it goes out only when both saw something, or the supplier's words settle it. What one of
- * them alone saw is something to check, not a reason to lose the product.
- */
-export function settle(first: Out | null, second: Out | null): { out: string | null; doubt: string | null } {
-    if (first && second) return { out: second.why, doubt: null };
-    if (second && second.sure && second.why !== NOT_ONE) return { out: second.why, doubt: null };
-    return { out: null, doubt: (second ?? first)?.doubt ?? null };
 }

@@ -327,7 +327,7 @@ async function judge(x: Bench, know: Know, line: Post[], o: { max: number | null
     await withThumbs(x.business, others);
     const no = never(x), cards: Card[] = groups.filter(g => g[0].row).map(g => fromRow(g[0].row!));
     cards.push(...(await many(fresh.map((g, i) => ({ g, them: others[i] })), 12, async ({ g, them }) => {
-        const { seen, p, picture, mine, prints } = g[0], gone = outBy(seen, p.text), why = gone && (gone.sure || seen.breaks === 2 || seen.ban !== "none") ? gone.why : null;
+        const { seen, p, picture, mine, prints } = g[0], gone = outBy(seen, p.text), why = gone && (gone.sure || !seen.blind) ? gone.why : null;
         if (why && !o.all) { out++; return null; }
         const { same, kind } = mine ? { same: mine, kind: null } : picture && them.length && !why && Date.now() < x.until ? await sideBySide(x.spend, { name: `${seen.ar} (${seen.en})`, picture }, them) : { same: null, kind: null };
         const card = cardOf(know, rivals, g, { same, kind, guess: same || kind || picture ? null : near({ seen, prints, text: "" }, { most: 1, least: 0.55 })[0]?.it ?? null }, why);
@@ -361,7 +361,7 @@ async function revive(cards: Card[], most = 24) {
 /** The same words from the same supplier are the same product posted again: the newest speaks for them. */
 function newestOf(posts: Post[]): Post[] {
     const once = new Map<string, Post>();
-    for (const p of [...posts].sort((m, q) => q.at.localeCompare(m.at))) { const k = `${p.channel}:${plain(p.text).replace(/\d+/g, "").slice(0, 60)}`; if (!once.has(k)) once.set(k, p); }
+    for (const p of [...posts].sort((m, q) => q.at.localeCompare(m.at))) { const words = plain(p.text).replace(/\d+/g, "").trim(), /* a picture with no words is a product of its own */ k = words ? `${p.channel}:${words.slice(0, 60)}` : p.key; if (!once.has(k)) once.set(k, p); }
     return [...once.values()];
 }
 /** One from each supplier in turn, so that one busy channel does not take all the places. */
@@ -427,7 +427,7 @@ async function newFromSuppliers(x: Bench, a: Args): Promise<string> {
         // Seen, and never put on the page because its first rating was low: the best of them are worth a look by the owner.
         const near = nearestOf(know.own.filter(w => w.active)), low = new Map<string, Light[]>();
         for (const p of mine) {
-            if (p.product_id || p.own_ref || p.out && !p.out.startsWith(LOW) || p.seen.product === false || p.seen.breaks === 2 || p.seen.ban !== "none" || had.has(p.url) || niche && p.seen.niche !== niche) continue;
+            if (p.product_id || p.own_ref || p.out && !p.out.startsWith(LOW) || p.seen.product === false || p.seen.breaks === 2 || !["none", "brand", "character"].includes(p.seen.ban) || had.has(p.url) || niche && p.seen.niche !== niche) continue;
             const k = `${plain(p.seen.en)}|${p.seen.cost ?? ""}`;
             low.set(k, [...(low.get(k) || []), p]);
         }
@@ -814,7 +814,7 @@ export async function keepNote(b: string, note: string, by: string, forget = fal
     const fit = fits([line]), was = set.notes.filter(q => plain(q) === plain(line) || fit(q) >= 0.7);
     set.notes = forget ? set.notes.filter(q => !was.includes(q)) : was.length ? set.notes : [...set.notes, line].slice(-40);
     if (word) set.avoid = forget ? set.avoid.filter(q => plain(q) !== word) : [...new Set([...set.avoid, word])].slice(0, 60);
-    const { error } = await admin.from("assistant_settings").upsert({ business_id: b, settings: set, updated_by: by, updated_at: new Date().toISOString() });
+    const { error } = await admin.from("assistant_settings").upsert({ business_id: b, settings: { ...(data?.settings as object | null), ...set }, updated_by: by, updated_at: new Date().toISOString() });
     return error ? null : set;
 }
 

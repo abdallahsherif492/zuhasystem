@@ -25,6 +25,12 @@ export async function openPicture(url: string): Promise<Buffer | null> {
     return null;
 }
 
+/** As it came when it is a JPG already, else made one. */
+export async function asJpeg(picture: Buffer): Promise<Buffer | null> {
+    if (picture[0] === 0xff && picture[1] === 0xd8) return picture;
+    try { return await (await sharp())(picture).rotate().flatten({ background: white }).jpeg({ quality: 92 }).toBuffer(); } catch { return null; }
+}
+
 /** Up to four pictures as one (2 × 2), as a data URL: every angle for the price of one picture. */
 export async function sheetOf(pictures: Buffer[], side = 336): Promise<string | null> {
     if (!pictures.length) return null;
@@ -35,6 +41,16 @@ export async function sheetOf(pictures: Buffer[], side = 336): Promise<string | 
         const cols = tiles.length === 1 ? 1 : 2, rows = Math.ceil(tiles.length / cols);
         const out = tiles.length === 1 ? tiles[0] : await s({ create: { width: cols * T + 4, height: rows * T + (rows - 1) * 4, channels: 3, background: "#999999" } })
             .composite(tiles.map((input, i) => ({ input, left: (i % cols) * (T + 4), top: Math.floor(i / cols) * (T + 4) }))).jpeg({ quality: 78 }).toBuffer();
+        return `data:image/jpeg;base64,${out.toString("base64")}`;
+    } catch { return null; }
+}
+
+/** One thing beside others, in a row: the first in a red frame. Many such rows fit in one question, where pictures on their own would take one each. */
+export async function rowOf(first: Buffer, others: Buffer[], side = 280): Promise<string | null> {
+    try {
+        const s = await sharp(), gap = 8, edge = 6, tile = (b: Buffer, n: number) => s(b).rotate().flatten({ background: white }).resize(n, n, { fit: "contain", background: white }).jpeg({ quality: 84 }).toBuffer();
+        const head = await s(await tile(first, side - edge * 2)).extend({ top: edge, bottom: edge, left: edge, right: edge, background: "#e00000" }).jpeg({ quality: 84 }).toBuffer(), rest = await Promise.all(others.map(b => tile(b, side)));
+        const out = await s({ create: { width: (rest.length + 1) * side + rest.length * gap, height: side, channels: 3, background: "#444444" } }).composite([head, ...rest].map((input, i) => ({ input, left: i * (side + gap), top: 0 }))).jpeg({ quality: 80 }).toBuffer();
         return `data:image/jpeg;base64,${out.toString("base64")}`;
     } catch { return null; }
 }

@@ -33,13 +33,13 @@ function General({ value, acts }: { value: FinderSettings; acts: BoardActs }) {
         <>
             <Part title="البحث">
                 <div className="space-y-6">
-                    <Row name="ابحث لوحدك مرتين في اليوم" note="الساعة 10 الصبح و6 بالليل. كل مرة بتاخد دقيقة أو اتنين."><Switch checked={v.enabled} onCheckedChange={enabled => setV(s => ({ ...s, enabled }))} /></Row>
+                    <Row name="ابحث لوحدك مرتين في اليوم" note="الساعة 10 الصبح و6 بالليل. بيبص على صورة كل منتج، فبياخد من ربع لنص ساعة."><Switch checked={v.enabled} onCheckedChange={enabled => setV(s => ({ ...s, enabled }))} /></Row>
                 </div>
             </Part>
             <Part title="رسالة الواتساب">
                 <div className="space-y-6">
-                    <Row name="ابعت لما تلاقي حاجة تستاهل" note="رسالة واحدة فيها أحسن 3، ومفيش رسالة لو مفيش حاجة تستاهل."><Switch checked={v.tell} onCheckedChange={tell => setV(s => ({ ...s, tell }))} /></Row>
-                    <Row name="أقل تقييم يستاهل رسالة"><Input type="number" inputMode="numeric" min={40} max={95} value={v.tell_from} disabled={!v.tell} onChange={e => setV(s => ({ ...s, tell_from: Number(e.target.value) }))} className="h-10 w-20" /></Row>
+                    <Row name="ابعت لما تلاقي حاجة تستاهل" note="رسالة واحدة فيها أحسن 8، ومفيش رسالة لو مفيش حاجة تستاهل."><Switch checked={v.tell} onCheckedChange={tell => setV(s => ({ ...s, tell }))} /></Row>
+                    <Row name="أقل تقييم يستاهل رسالة"><Input type="number" inputMode="numeric" min={30} max={95} value={v.tell_from} disabled={!v.tell} onChange={e => setV(s => ({ ...s, tell_from: Number(e.target.value) }))} className="h-10 w-20" /></Row>
                     <div>
                         <p className="font-medium">بتوصل لمين</p>
                         <p className="mt-0.5 text-sm leading-6 text-muted-foreground">دي أرقام الأونرز، ونفسها اللي بتوصلها تنبيهات الشحن.</p>

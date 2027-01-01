@@ -1,4 +1,5 @@
 import { admin } from "@/lib/whatsapp/server";
+import { askClaude, claudeNow, restClaude } from "./claude";
 import { isFree, modelOf } from "./models";
 
 /**
@@ -82,11 +83,14 @@ export async function chat(opts: {
 export const DAY_DONE = /free-models-per-day|\b402\b|insufficient|afford/i;
 /** Which models did not answer a moment ago, and until when they are left alone: one that is gone (404) for longer than one that is busy. With pictures apart: one can be blind for a day and still talk. */
 const resting = new Map<string, number>();
+/** How many times in a row a model was too busy to look at pictures. The one free model that mostly can turns many away for a few seconds and answers the next: each refusal doubles its rest, from eight seconds. */
+const refused = new Map<string, number>();
 /** All free models together get 20 questions a minute, and one that failed counts too. What talks with the owner goes first, then what reads words, then what looks at pictures. */
 const A_MINUTE = { talk: 19, read: 15, see: 9, /** The two searches a day, with nobody waiting. */ calm: 14 };
 let sent: number[] = [], hold = 0, seeing = 0;
 /** How long until one of these models can be asked about pictures again: 0 when now. */
 export const blindFor = (models: string[]) => {
+    if (claudeNow()) return 0;
     const now = Date.now(), lately = sent.filter(t => t > now - 60_000);
     return Math.max(0, hold - now, Math.min(...models.map(m => resting.get(`${m}+`) || 0)) - now, lately.length < A_MINUTE.calm ? 0 : lately[lately.length - A_MINUTE.calm] + 60_000 - now);
 };
@@ -102,16 +106,26 @@ async function turn(share: number, end: number): Promise<boolean> {
     }
 }
 /**
- * Asks the first of these models that answers. `good` says whether an answer will do; the next one is asked when it does
+ * Asks Claude where its owner switched it on (claude.ts), then the first of these models that answers. `good` says whether an answer will do; the next one is asked when it does
  * not. Not beyond `within` milliseconds in all, so that a step on the server ends in time.
  */
 export async function chatFree(models: string[], opts: Omit<Parameters<typeof chat>[0], "model">, o: { within: number; good?: (r: ChatResult) => boolean; /** Nobody is waiting for it. */ calm?: boolean }): Promise<ChatResult | { error: string }> {
     const end = Date.now() + o.within, eyes = !!opts.images?.length, key = (m: string) => eyes ? `${m}+` : m, rests = (m: string) => (resting.get(key(m)) || 0) > Date.now(), share = o.calm ? A_MINUTE.calm : eyes ? A_MINUTE.see : opts.tools?.length ? A_MINUTE.talk : A_MINUTE.read;
     let last = "الموديلات المجانية كلها زحمة", poor: ChatResult | null = null, cut = 0;
-    // Pictures by twos: when nothing sees now, the first ones find out and the rest do not ask.
-    while (eyes && seeing >= 2 && !models.every(rests)) { if (Date.now() > end - 3000) return { error: last }; await pause(150); }
+    const claude = claudeNow();
+    if (claude) {
+        const r = await askClaude(claude, { ...opts, timeoutMs: o.within - 4000 });
+        if ("error" in r) { last = r.error; restClaude(claude, r.error); } else if (!o.good || o.good(r)) return r; else if (r.message.content || r.message.tool_calls?.length) poor = r;
+        // No time left for anybody else.
+        if (Date.now() > end - 6000) return poor ?? { error: last };
+    }
+    // Pictures by twos, or one by one where nobody waits: when nothing sees now, the first ones find out and the rest do not ask.
+    while (eyes && seeing >= (o.calm ? 1 : 2) && (o.calm || !models.every(rests))) { if (Date.now() > end - 3000) return { error: last }; await pause(150); }
     if (eyes) seeing++;
     try {
+        // Where nobody waits, a short rest is sat out.
+        const wake = eyes && o.calm && models.every(rests) ? Math.min(...models.map(m => resting.get(key(m))!)) - Date.now() : 0;
+        if (wake > 0 && Date.now() + wake < end - 9000) await pause(wake + 50);
         // All of them resting: words are asked of the ones that rest the shortest; pictures are not asked.
         const line = !models.every(rests) ? models : eyes ? [] : [...models].sort((a, b) => resting.get(a)! - resting.get(b)!).slice(0, 2), again = line !== models;
         for (let i = 0; i < line.length; i++) {
@@ -119,7 +133,7 @@ export async function chatFree(models: string[], opts: Omit<Parameters<typeof ch
             if (!again && rests(model)) continue;
             if (!await turn(share, end)) break;
             const left = end - Date.now(), at = Date.now(), r = await chat({ ...opts, model, timeoutMs: Math.min(opts.timeoutMs ?? left, left) });
-            if (!("error" in r)) { resting.delete(key(model)); if (!o.good || o.good(r)) return r; poor ??= r; continue; }
+            if (!("error" in r)) { resting.delete(key(model)); refused.delete(model); if (!o.good || o.good(r)) return r; poor ??= r; continue; }
             last = r.error;
             // The line itself broke, before anybody was asked: the same one again.
             if (/fetch failed|ECONNRESET|socket/i.test(r.error) && ++cut < 5) { await pause(900); i--; continue; }
@@ -127,6 +141,13 @@ export async function chatFree(models: string[], opts: Omit<Parameters<typeof ch
             if (DAY_DONE.test(r.error)) break;
             // One that was only given a few seconds is not to blame.
             if (/abort|timeout/i.test(r.error) && Date.now() - at < 12_000) continue;
+            if (eyes && /^429/.test(r.error)) {
+                const n = refused.get(model) || 0, rest = Math.min(8000 * 2 ** n, 10 * 60_000);
+                refused.set(model, n + 1); resting.set(key(model), Date.now() + rest);
+                // Nobody waits: asked again after its rest, twice.
+                if (o.calm && n < 2 && Date.now() + rest < end - 9000) { await pause(rest + 50); i--; }
+                continue;
+            }
             resting.set(key(model), Date.now() + (/^40[0134]|screening/.test(r.error) ? 10 * 60_000 : /^(?:429|5\d\d)/.test(r.error) || eyes ? 45_000 : 12_000));
         }
     } finally { if (eyes) seeing--; }

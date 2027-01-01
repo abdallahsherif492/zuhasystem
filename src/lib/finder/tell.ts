@@ -4,9 +4,10 @@ import { localPhone, tellTeam } from "@/lib/whatsapp/tell-team";
 import { savingOf } from "./board";
 import { finderSettingsOf } from "./settings";
 
-/** After a run: the best new ones, three at the most, and the best cheaper supplier it met, in one message with a link. Nothing good enough: no message. */
+/** After a run: the best new ones, eight at the most, and the best cheaper supplier it met, in one message with a link. Nothing good enough: no message. */
+const MOST = 8;
 export const FINDER_PAGE = `${SITE_URL}/new-products`;
-interface Row { id: string; name: string; rating: number; cost: number | null; price: number | null; detail: { reasons?: string[]; money?: { left: number } | null } | null }
+interface Row { id: string; name: string; rating: number; section: string; look: number | null; cost: number | null; price: number | null; detail: { reasons?: string[]; money?: { left: number } | null } | null }
 const egp = (n: number | null) => n ? `${Math.round(n).toLocaleString("en-US")} ج` : "";
 
 export interface Saving { name: string; cost: number; offer: number; vendor: string; month: number }
@@ -44,11 +45,12 @@ export async function tellOwners(businessId: string, themeConfig: unknown, runId
     if (!f.tell || !readers.length) return 0;
     const since = await lastTold(businessId);
     const [{ data }, { count }, saving] = await Promise.all([
-        admin.from("finder_products").select("id, name, rating, cost, price, detail").eq("business_id", businessId).or(`run_id.eq.${runId},first_at.gt.${since}`).eq("status", "new").is("told_at", null).in("section", ["win", "think"]).gte("rating", f.tell_from).order("rating", { ascending: false }).limit(3),
-        admin.from("finder_products").select("id", { count: "exact", head: true }).eq("business_id", businessId).eq("status", "new").in("section", ["win", "think"]),
+        admin.from("finder_products").select("id, name, rating, section, look:seen->look, cost, price, detail").eq("business_id", businessId).or(`run_id.eq.${runId},first_at.gt.${since}`).eq("status", "new").is("told_at", null).neq("section", "rest").order("rating", { ascending: false }).limit(60),
+        admin.from("finder_products").select("id", { count: "exact", head: true }).eq("business_id", businessId).eq("status", "new").neq("section", "rest").gte("last_at", new Date(Date.now() - 10 * 86_400_000).toISOString()),
         bestSaving(businessId, runId, since),
     ]);
-    const rows = (data || []) as unknown as Row[];
+    // By the rating the owner asked for, and what looks good a little under it; what goes with an order comes after what carries its own ad.
+    const rows = ((data || []) as unknown as Row[]).filter(r => r.rating >= f.tell_from - ((r.look ?? 0) >= 2 ? 6 : 0)).sort((a, c) => Number(a.section === "extra") - Number(c.section === "extra") || c.rating - a.rating).slice(0, MOST);
     if (!rows.length && (saving?.month || 0) < 300) return 0;
     const line = rows.map(r => `${r.name} (تقييم ${r.rating}${r.cost ? `، بـ ${Math.round(r.cost)} ج` : ""})`).concat(saving ? [`💰 ${savingLine(saving)}`] : []).join(" — ").slice(0, 600);
     const sent = await tellTeam(businessId, readers, { text: finderText(rows, count || rows.length, saving), templates: ["team_new_products"], params: r => [r.name || "فندم", line], kind: "new_products", payload: { ids: rows.map(r => r.id) } });

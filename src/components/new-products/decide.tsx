@@ -10,11 +10,12 @@ import { ProductView } from "./product-view";
 import type { BoardActs } from "./use-board";
 
 /**
- * «قرارك»: the best few of the day, one at a time. It ends: after five the day is done, and the rest stays in «كل المنتجات»
+ * «قرارك»: the best few of the day, one at a time. It ends: after ten the day is done, and the rest stays in «كل المنتجات»
  * for whoever wants more.
  */
 export function Decide({ board, acts, said, goTo }: { board: Board; acts: BoardActs; said: Record<string, Status>; goTo: (tab: "trying" | "all") => void }) {
-    const waiting = board.products.filter(p => p.section !== "extra"), today = new Map<string, Status>([...board.today.map(x => [x.id, x.status] as const), ...Object.entries(said)]);
+    // What carries its own ad first, then what goes with an order.
+    const waiting = [...board.products.filter(p => p.section !== "extra"), ...board.products.filter(p => p.section === "extra")], today = new Map<string, Status>([...board.today.map(x => [x.id, x.status] as const), ...Object.entries(said)]);
     const [deck, setDeck] = useState<BoardProduct[]>(() => waiting.slice(0, Math.max(0, DAILY - today.size)));
     const [at, setAt] = useState<string | null>(() => deck[0]?.id ?? null);
     const open = deck.filter(p => !said[p.id]), current = open.find(p => p.id === at) ?? open[0], rest = waiting.filter(p => !deck.some(d => d.id === p.id));
@@ -23,7 +24,7 @@ export function Decide({ board, acts, said, goTo }: { board: Board; acts: BoardA
 
     if (!deck.length && !today.size) return (
         <Empty title="مفيش منتج مستني قرارك دلوقتي">
-            {board.run ? <p>آخر بحث ما طلّعش حاجة تستاهل وقتك، وده عادي: الصفحة مش بتعرض غير اللي يستاهل. البحث الجاي {board.settings.enabled ? "لوحده الساعة 10 الصبح و6 بالليل" : "لما تشغّله"}.</p> : <p>لسه مفيش بحث اتعمل. دوس «ابحث دلوقتي» فوق، وبعد دقيقتين هتلاقي أحسن المنتجات هنا.</p>}
+            {board.run ? <p>كل اللي عدّى اتقرر فيه. اللي تقييمه أقل موجود في «كل المنتجات». البحث الجاي {board.settings.enabled ? "لوحده الساعة 10 الصبح و6 بالليل" : "لما تشغّله"}.</p> : <p>لسه مفيش بحث اتعمل. دوس «ابحث دلوقتي» فوق، وبعد كام دقيقة هتلاقي أحسن المنتجات هنا.</p>}
         </Empty>
     );
     if (!current) {

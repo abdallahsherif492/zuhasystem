@@ -39,7 +39,7 @@ export function Screen({ board, said, writing, starting, acts, list, first = "de
     const setTab = (t: Tab) => { pick(t); const u = new URL(window.location.href); if (t === "decide") u.searchParams.delete("tab"); else u.searchParams.set("tab", t); window.history.replaceState(null, "", u); };
     const run = board.run, going = !!run && !run.doneAt;
     // What is left of the day's few, not of everything.
-    const waiting = Math.min(board.products.filter(p => p.section !== "extra").length, Math.max(0, DAILY - new Set([...board.today.map(x => x.id), ...Object.keys(said)]).size));
+    const waiting = Math.min(board.products.length, Math.max(0, DAILY - new Set([...board.today.map(x => x.id), ...Object.keys(said)]).size));
     const tabs: { key: Tab; name: string; n: number }[] = [
         { key: "decide", name: "قرارك", n: waiting }, { key: "trying", name: "بنجرّبها", n: board.trying.length }, { key: "savings", name: "وفّر", n: board.cheaper.length }, { key: "all", name: "كل المنتجات", n: 0 },
     ];
@@ -70,17 +70,17 @@ export function Screen({ board, said, writing, starting, acts, list, first = "de
                 {tab === "decide" && <Decide key={run?.doneAt || "first"} board={board} acts={acts} said={said} goTo={setTab} />}
                 {tab === "trying" && <Trying board={board} acts={acts} writing={writing} />}
                 {tab === "savings" && <Savings board={board} acts={acts} />}
-                {tab === "all" && <All board={board} acts={acts} list={list} />}
+                {tab === "all" && <All board={board} acts={acts} said={said} list={list} />}
             </div>
             <SettingsSheet board={board} acts={acts} open={settings} setOpen={setSettings} />
         </div>
     );
 }
 
-/** «آخر بحث النهارده 10:02 ص: قرينا 261 بوست من 10 موردين، و23 منتج بس عدّوا.» */
+/** «آخر بحث النهارده 10:02 ص: قرا 87 بوست من 10 موردين، وطلع منهم 25 منتج يستاهلوا تبص عليهم، و17 تقييمهم أقل.» */
 function said1(run: RunNote, board: Board): string {
-    const posts = run.counts.posts || 0, kept = run.counts.kept || 0, from = board.channels.filter(c => c.enabled).length;
-    return `آخر بحث ${ago(run.startedAt, true)}: ${posts ? `قرا ${counted(posts, "بوست", "بوستين", "بوستات")} من ${counted(from, "مورد", "موردين", "موردين")}، و${kept ? `عدّى منهم ${counted(kept, "منتج", "منتجين", "منتجات")} بس` : "محدش منهم عدّى"}` : "الموردين مانزّلوش جديد"}.${board.settings.enabled ? "" : " البحث التلقائي مقفول."}`;
+    const posts = run.counts.posts || 0, kept = run.counts.kept || 0, low = run.counts.low || 0, from = board.channels.filter(c => c.enabled).length;
+    return `آخر بحث ${ago(run.startedAt, true)}: ${posts ? `قرا ${counted(posts, "بوست", "بوستين", "بوستات")} من ${counted(from, "مورد", "موردين", "موردين")}، و${kept || low ? `طلع ${kept ? `${counted(kept, "منتج", "منتجين", "منتجات")} ${kept > 2 ? "يستاهلوا" : "يستاهل"} تبص ${kept > 2 ? "عليهم" : "عليه"}` : ""}${kept && low ? "، و" : ""}${low ? `${counted(low, "منتج", "منتجين", "منتجات")} تقييمه أقل` : ""}` : "مفيش فيهم منتج جديد"}` : "الموردين مانزّلوش جديد"}.${board.settings.enabled ? "" : " البحث التلقائي مقفول."}`;
 }
 
 const WAY = ["read", "own", "look", "sort", "judge", "cheap", "tell"];

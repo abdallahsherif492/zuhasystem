@@ -2,11 +2,13 @@ import { NICHES, type Niche, type Seen } from "./niches";
 
 /**
  * The rating of a new product, out of 100, worked out (no model gives it):
- *  - «شبه اللي بيكسب عندك» (40): its visible traits and price against how the shop's own products with the same traits
+ *  - «شبه اللي بيكسب عندك» (32): its visible traits and price against how the shop's own products with the same traits
  *    really sold. Tried on 155 of Zuha's products (Dec 2026), each left out of what it was judged by: of the third rated
  *    highest 41% had sold well, of the lowest third 4%.
- *  - «بيسيب كام» (30): what an incoming order leaves after the shop's own confirmation, delivery, shipping and ad cost.
- *  - «الطلب عليه» (20): who else offers it, how often it comes back, a price cut, the season, what is like it here.
+ *  - «بيسيب كام» (25): what an incoming order leaves after the shop's own confirmation, delivery, shipping and ad cost.
+ *  - «الطلب عليه» (18): who else offers it, how often it comes back, a price cut, the season, what is like it here.
+ *  - «شكله» (15): how it looks, how new it is and what a video of it shows, as seen in its pictures. On 176 of our own (Jan
+ *    2027) this did not tell winners from the rest: it is small, and it is here because the owners choose by it.
  *  - «ذوقك» (10): what the owners took and turned down before.
  * Pure: run.ts reads and saves, the page only shows.
  */
@@ -22,13 +24,13 @@ export interface Money {
     /** The same on an order that was delivered, where the parts add up to its price: shipping, what came back and packing; its ads; what stays. */
     ship: number; adEach: number; keep: number;
 }
-export interface Parts { fit: number; money: number; demand: number; taste: number }
+export interface Parts { fit: number; money: number; demand: number; /** How it looks: not in what was rated before Jan 2027. */ look?: number; taste: number }
 export type Section = "win" | "think" | "extra" | "rest";
 export interface Like { ref: string; name: string; sku: string | null; image: string | null; price: number | null; best: number; net: number | null }
 export interface Decided { niche: Niche; vendor: string; price: number | null; yes: boolean }
 
 const EDGES = [0, 250, 400, 600, 800, 1000], PACKING = 6.6, STEP = 25;
-const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
+export const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 const line = (x: number, points: [number, number][]) => {
     if (x <= points[0][0]) return points[0][1];
     for (let i = 1; i < points.length; i++) if (x <= points[i][0]) { const [x0, y0] = points[i - 1], [x1, y1] = points[i]; return y0 + (y1 - y0) * (x - x0) / (x1 - x0); }
@@ -125,27 +127,36 @@ export function tasteOf(x: { niche: Niche; vendor: string; price: number | null 
 }
 
 // ---------------------------------------------------------------------------
+// How it looks
+
+/** Out of 15. What was only read, or read before looks were asked for, counts as ordinary. */
+export const looksOf = (s: Seen) => clamp([0, 3, 7, 10][s.look ?? 1] + [0, 1, 3, 4][s.wow] + [0, 0, 1, 3][s.demo], 0, 15);
+/** Worth the owners' eyes whatever the numbers say: striking, or pretty and not seen everywhere. */
+export const striking = (s: Seen) => !s.blind && ((s.look ?? 0) >= 3 || (s.look === 2 && s.wow >= 2));
+
+// ---------------------------------------------------------------------------
 // All of it
 
 export interface Rated { rating: number; section: Section; parts: Parts; money: Money | null; /** What it adds to an order that carries it anyway. */ adds: number | null; chance: number; /** The same for any product of the shop. */ base: number; reasons: string[]; doubts: string[] }
 
-export function rate(x: { seen: Seen; offers: Offer[]; times: number; coverOnly: boolean; like: Like | null; competitor?: string | null }, k: { own: Own[]; fit: Fit; facts: Facts; past: Decided[]; now: number }): Rated {
+export function rate(x: { seen: Seen; offers: Offer[]; times: number; coverOnly: boolean; like: Like | null; /** What one look could not settle (work.ts, outBy). */ doubt?: string | null }, k: { own: Own[]; fit: Fit; facts: Facts; past: Decided[]; now: number }): Rated {
     const { seen, offers } = x, costs = offers.filter(o => o.cost).map(o => o.cost!), cost = costs.length ? Math.min(...costs) : null;
-    const money = cost ? priceOf(cost, k.own, k.facts) : null, best: [number, string][] = [], doubts: string[] = [];
+    const money = cost ? priceOf(cost, k.own, k.facts) : null, best: [number, string][] = [], doubts: string[] = x.doubt ? [x.doubt] : [];
     // Too cheap to pay for its own ad, but the order it joins is paid for: an add-on, judged as one.
     const addon = !!money && money.left < -5 && money.margin >= 35 && money.price <= 350 && seen.size <= 2 && !seen.choice;
     const adds = money ? Math.round(moneyOf(450, 450 - money.margin, k.facts).incoming - moneyOf(450, 450, k.facts).incoming) : null;
 
     // Like what sells here.
-    const p = chance({ seen, price: money?.price ?? 400, cost: money?.cost ?? 250 }, k.fit, addon), fit = 40 * clamp(p / 0.45, 0, 1);
+    const p = chance({ seen, price: money?.price ?? 400, cost: money?.cost ?? 250 }, k.fit, addon), fit = 32 * clamp(p / 0.45, 0, 1);
     const niche = k.fit.niches[seen.niche];
     if (niche && niche.n >= 6 && niche.won / niche.n >= 0.25) best.push([18, `${niche.won} من ${niche.n} منتجات عندك في «${NICHES[seen.niche]}» كسبوا`]);
     if (seen.problem >= 2) best.push([12 + 6 * (seen.problem - 2) + 3 * seen.demo, seen.demo >= 3 ? "بيحل مشكلة يومية، وبيبان في فيديو قبل وبعد" : "بيحل مشكلة يومية"]);
     else if (seen.demo >= 3) best.push([12, "شكله وهو بيشتغل يوقّف في الإعلان"]);
     if (seen.wow >= 3) best.push([14, "معظم الناس ماشافتوش قبل كده"]);
+    if (striking(seen)) best.push([(seen.look ?? 0) >= 3 ? 20 : 13, (seen.look ?? 0) >= 3 ? "شكله ملفت جداً" : "شكله حلو ومش منتشر"]);
 
     // What it leaves.
-    const earns = addon ? line(adds!, [[10, 4], [40, 16], [90, 30]]) : money ? line(money.left, [[-40, 0], [0, 12], [30, 21], [80, 30]]) : 9;
+    const earns = 25 / 30 * (addon ? line(adds!, [[10, 4], [40, 16], [90, 30]]) : money ? line(money.left, [[-40, 0], [0, 12], [30, 21], [80, 30]]) : 12);
     if (money && !addon && money.left >= 25) best.push([10, "مكسبه يستحمل الإعلان براحة"]);
     if (!money) doubts.push("السعر مش مكتوب في البوست: اسأل المورد الأول");
     else if (addon) doubts.push(`لوحده مايشيلش إعلان: الأوردر المتسلّم بيفضل منه ${egp(money.margin - money.ship)} ج، وإعلانه بـ ${egp(money.adEach)}`);
@@ -167,22 +178,24 @@ export function rate(x: { seen: Seen; offers: Offer[]; times: number; coverOnly:
         if (money && !addon && x.like.price && x.like.price < money.price * 0.8) { demand -= 5; doubts.push(`عندك من نوعه (${tag}) بـ ${egp(x.like.price)} ج بس`); }
         else doubts.push(won ? `ممكن ياخد من مبيعات ${tag} عندك` : x.like.best >= 3 ? `عندك من نوعه (${tag}) وأحسن شهر ليه كان ${x.like.best} أوردر` : `عندك من نوعه بشكل تاني (${tag})`);
     }
-    if (x.competitor) { demand += 8; best.push([19, x.competitor]); }
-    demand = clamp(demand, 0, 20);
+    demand = clamp(demand, 0, 20) * 0.9;
 
     // Doubts that are seen in the product itself.
     if (seen.breaks === 1) doubts.push("فيه جزء بيتكسر");
     if (seen.electric) doubts.push("كهربا: اختبر عينة قبل ما تشتري كمية");
     if (seen.choice) doubts.push("محتاج العميل يختار مقاس أو لون");
     if (seen.size === 3) doubts.push("حجمه كبير شوية في الشحن");
+    if (seen.ban === "brand" || seen.ban === "character") doubts.unshift(seen.ban === "brand" ? "عليه اسم ماركة: لو مش أصلي، فيسبوك ممكن يقفل إعلانه" : "عليه شخصية معروفة: فيسبوك ممكن يقفل إعلانه");
+    if (seen.blind) doubts.unshift("لسه ماتشافتش صورته: تقييمه من الكلام بس، وهيتراجع في البحث الجاي");
     if (x.coverOnly) doubts.push("صورته من فيديو المورد: محتاج تصوير");
 
     const taste = 5 + tasteOf({ niche: seen.niche, vendor: offers[0]?.vendor || "", price: money?.price ?? null }, k.past);
     if (taste >= 8) best.push([14, "من النوع اللي بتوافق عليه"]);
-    const parts: Parts = { fit: Math.round(fit), money: Math.round(earns), demand: Math.round(demand), taste };
-    const rating = clamp(parts.fit + parts.money + parts.demand + parts.taste - (seen.breaks === 1 ? 4 : 0) - (seen.size === 3 ? 2 : 0) - (x.coverOnly ? 2 : 0), 0, 99);
-    const section: Section = addon ? rating >= 48 ? "extra" : "rest" : rating >= WIN && !!money && money.left >= 5 ? "win" : rating >= THINK ? "think" : "rest";
+    const parts: Parts = { fit: Math.round(fit), money: Math.round(earns), demand: Math.round(demand), look: looksOf(seen), taste };
+    const rating = clamp(parts.fit + parts.money + parts.demand + parts.look! + parts.taste - (seen.breaks === 1 ? 4 : 0) - (seen.size === 3 ? 3 : 0) - (x.coverOnly ? 1 : 0) - (seen.ban === "brand" || seen.ban === "character" ? 3 : 0), 0, 99);
+    // What looks good is shown a little sooner: a few words in a post say less than its picture.
+    const nice = (seen.look ?? 0) >= 2 && !seen.blind ? NICE : 0, section: Section = addon ? rating >= EXTRA - nice ? "extra" : "rest" : rating >= WIN && !!money && money.left >= 5 ? "win" : rating >= THINK - nice || (striking(seen) && rating >= THINK - 2 * NICE) ? "think" : "rest";
     return { rating, section, parts, money, adds: addon ? adds : null, chance: p, base: k.fit.base, reasons: best.sort((a, b) => b[0] - a[0]).map(b => b[1]).slice(0, 4), doubts: doubts.slice(0, 4) };
 }
-/** The marks of the page's sections. */
-export const WIN = 66, THINK = 55;
+/** The marks of the page's sections, set on 156 products of three days whose pictures were looked at (1 January 2027). */
+export const WIN = 60, THINK = 50, EXTRA = 46, NICE = 6;
