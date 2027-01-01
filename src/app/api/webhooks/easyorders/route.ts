@@ -1,5 +1,6 @@
 import { isSameLines, isSameOrder, storeOrderId } from '@/lib/store-order-id';
 import { dbDown } from '@/lib/db-down';
+import { dbFetch } from '@/lib/db-fetch';
 import { activeLast } from "@/lib/products";
 import { firstWorkingImage, productPhotoCandidates } from "@/lib/product-photos";
 import { processOutbox } from "@/lib/whatsapp/outbox";
@@ -83,7 +84,8 @@ export async function POST(request: Request) {
         const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRlbGtra251eWdqZWptcWN2eWV2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjY1MTU5NDAsImV4cCI6MjA4MjA5MTk0MH0.7q4Vyfz0CxAHCy49bKU6iy9xay0IxsqtMe4UATcg_cU";
         
         const supabase = createClient(supabaseUrl, supabaseKey, {
-            auth: { persistSession: false }
+            auth: { persistSession: false },
+            global: { fetch: dbFetch() }
         });
 
         // Try reading body early

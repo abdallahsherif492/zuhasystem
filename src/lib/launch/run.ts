@@ -13,12 +13,13 @@ import { checkCampaign, dropUnused, makeAd, makeCampaign, makeSet, madeOf, metaA
 import { destinationOf } from "./chats";
 import { arrived, doorFor, forget, joined, keep, linksTo, linkTo, shotId, supplierShots, webShots } from "./films";
 import { homeFor, keptAt, sendHome, shopOf } from "./home";
-import { adLink, factsOfOurs, oursOf, shelfOf } from "./ours";
+import { adLink, factsOfOurs, oursOf, shelfAt, shelfOf, type Ours } from "./ours";
+import { badIn, fitting, linesOf, redress, restore, rewordIt, type PageLine, type Reword } from "./redo";
 import { adFaults, factsFrom, markOf, pageFaults, type Fault } from "./rules";
-import { checkPlaced, codesOf, dressIt, freeCode, linkFinder, placeIt, storeKey, systemProduct, type Placed } from "./store";
+import { checkPlaced, codesOf, dressIt, freeCode, linkFinder, placeIt, readPlaced, storeKey, systemProduct, type Placed } from "./store";
 import { planned, type Choices } from "./plan";
 import { LOOKS, THEMES, adShots, before, filmsOf, isChat, picked, stageOf, type AdPlan, type AdText, type Audience, type Job, type Launch, type LaunchLine, type LaunchView, type Look, type PageText, type Shot, type Theme } from "./types";
-import { lined, knownOf, oddIn, onlyThat, onlyThere, placesIn, plainPage, put, readOver, toLookAt, wordsOf, writeAds, writePage, type Hand } from "./words";
+import { lined, knownOf, oddIn, onlyThat, onlyThere, placesIn, plainPage, put, readOver, rewriteLines, toLookAt, wordsOf, writeAds, writePage, type Hand } from "./words";
 
 /**
  * «إطلاق منتج», step by step. A job is a line of short steps: the page asks for the next one until it is done, and a job left half
@@ -48,7 +49,7 @@ async function change(b: string, id: string, fn: (l: Launch) => void | string): 
 /** As the page shows it: what is ours is given a link that dies within hours. */
 async function view(r: Row, sums = true): Promise<LaunchView> {
     const l = r.data, links = await linksTo(l.shots.flatMap(s => s.path && !s.hosted ? [s.path] : [])), facts = sums ? await factsOf(r.business_id).catch(() => null) : null;
-    return { ...l, shots: l.shots.map(s => s.hosted ? { ...s, src: s.hosted } : s.path && links[s.path] ? { ...s, src: links[s.path] } : s), id: r.id, rev: r.rev, chatId: r.chat_id, at: r.updated_at, closed: r.closed, sums: facts, working: !!l.job, odd: [...(l.page ? oddIn(wordsOf(l.page), l) : []), ...(l.ad?.texts.length ? oddIn(wordsOf(l.ad.texts), l) : [])].slice(0, 30), stale: { store: !l.ours && !!l.made?.store && l.made.store.of !== signOf(l), camp: !!l.camp && !l.camp.onAt && l.camp.of !== madeOf(l) } };
+    return { ...l, ...(l.redo ? { redo: { ...l.redo, kept: l.redo.kept && "1" } } : {}), shots: l.shots.map(s => s.hosted ? { ...s, src: s.hosted } : s.path && links[s.path] ? { ...s, src: links[s.path] } : s), id: r.id, rev: r.rev, chatId: r.chat_id, at: r.updated_at, closed: r.closed, sums: facts, working: !!l.job, odd: [...(l.page ? oddIn(wordsOf(l.page), l) : []), ...(l.ad?.texts.length ? oddIn(wordsOf(l.ad.texts), l) : [])].slice(0, 30), stale: { store: (!l.ours || !!l.redo?.up) && !!l.made?.store && l.made.store.of !== signOf(l), camp: !!l.camp && !l.camp.onAt && l.camp.of !== madeOf(l) } };
 }
 const shown = async (r: Row | Bad, sums = true) => "error" in r ? r : view(r, sums);
 /** What the store's page was made of. */
@@ -71,7 +72,7 @@ export async function launchIn(b: string, chat: string | null): Promise<Row | nu
 const LOOK: Record<string, Look> = { beauty_org: "blush", clean: "sage", bath: "sage", kids: "blush" };
 
 /** One of ours: by its code or its number; `into`: its new ads go in this campaign, `old`: in place of this ad. */
-export interface OursAt { code?: string; system?: string; into?: string; old?: string; goal?: "site" | "chat" }
+export interface OursAt { code?: string; system?: string; into?: string; old?: string; goal?: "site" | "chat"; /** Its page in the store is what is wanted, not its ads. */ page?: boolean; /** Its number in the store, for one that is not in our system. */ store?: string }
 /** The campaign that new ads go into: ours, there, and with a set that can take them. */
 async function intoOf(b: string, campaign: string, old?: string): Promise<NonNullable<Launch["into"]> | Bad> {
     const cols = "id, name, level, parent_id, objective, effective_status", at = () => admin.from("meta_ad_objects").select(cols).eq("business_id", b), [{ data: c }, { data: sets }, { data: ad }] = await Promise.all([at().eq("level", "campaign").eq("id", campaign).maybeSingle(), at().eq("level", "adset").eq("parent_id", campaign).not("effective_status", "in", '("DELETED","ARCHIVED")').limit(20), old ? at().eq("level", "ad").eq("id", old).maybeSingle() : { data: null }]);
@@ -83,11 +84,12 @@ async function intoOf(b: string, campaign: string, old?: string): Promise<NonNul
 }
 /** New ads for what we sell already: its page and its place in the store stay as they are. */
 export async function startOurs(b: string, email: string, q: OursAt, chatId: string | null = null): Promise<LaunchView | Bad> {
+    if (q.page) return startPage(b, email, q, chatId);
     const [p, into, set] = await Promise.all([oursOf(b, q), q.into ? intoOf(b, q.into, q.old) : null, settingsOf(b)]);
     if ("error" in p) return p;
     if (into && "error" in into) return into;
     // One that was begun and never turned on is gone on with.
-    const { data: had } = await table().select(COLS).eq("business_id", b).eq("closed", false).eq("data->made->>system", p.system).order("updated_at", { ascending: false }).limit(10), same = ((had || []) as Row[]).find(r => r.data.ours && !r.data.camp?.onAt && r.data.into?.set === into?.set && r.data.into?.old === into?.old);
+    const { data: had } = await table().select(COLS).eq("business_id", b).eq("closed", false).eq("data->made->>system", p.system).order("updated_at", { ascending: false }).limit(10), same = ((had || []) as Row[]).find(r => r.data.ours && !r.data.redo && !r.data.camp?.onAt && r.data.into?.set === into?.set && r.data.into?.old === into?.old);
     if (same) return view(chatId && same.chat_id !== chatId ? ((await table().update({ chat_id: chatId, updated_at: new Date().toISOString() }).eq("id", same.id).select(COLS).single()).data as Row) : same);
     const meta = await metaAccountOf(b), at = p.code ? await shelfOf(b, p.code, meta ? () => adLink(b, meta, p.code, into?.campaign) : undefined) : null, placed = at && !("error" in at) ? at : null, s = set.launch, name = (placed && placed.name.replace(new RegExp(`[\\s|–-]*${p.code}[\\s|–-]*`, "i"), " ").replace(/\s+/g, " ").trim()) || p.name, goal = into ? into.chat ? "chat" : "site" : q.goal || (placed && !placed.hidden ? s.aim.goal || "site" : "chat");
     const told = factsOfOurs(placed?.text || ""), from = placed && !placed.url && !s.site && meta ? await senderOf(meta, {}) : null, site = s.site || (from && "site" in from ? from.site : "");
@@ -99,6 +101,62 @@ export async function startOurs(b: string, email: string, q: OursAt, chatId: str
     l.ad = { ...planOf(l, s), goal };
     const { data, error } = await table().insert(sound({ business_id: b, chat_id: chatId, by_email: email, name: l.name, data: l })).select(COLS).single();
     return error ? { error: /launches|schema cache/i.test(error.message) ? MISSING : error.message } : view(data as Row);
+}
+
+/** «عايز أعدل لاندينج MA12»: the page it has in the store. One that was launched from here goes on in its own launch. */
+async function startPage(b: string, email: string, q: OursAt, chatId: string | null): Promise<LaunchView | Bad> {
+    const key = await storeKey(b), known = q.code || q.system ? await oursOf(b, q) : null;
+    if (!key) return { error: "ايزي أوردرز مش مربوط بالسيستم، فمش هعرف أفتح الصفحة. اربطه من صفحة الربط." };
+    if (known && "error" in known && !q.store) return known;
+    const p: Ours | null = known && !("error" in known) ? known : null, code = p?.code || q.code?.toUpperCase() || "";
+    const { data: had } = code ? await table().select(COLS).eq("business_id", b).eq("data->>code", code).order("updated_at", { ascending: false }).limit(12) : { data: [] }, mine = ((had || []) as Row[]).filter(r => r.data.made?.store && (r.data.ours ? !!r.data.redo : !!r.data.page)), same = mine.find(r => !r.data.ours) || mine.find(r => !r.closed);
+    if (same) return view((await table().update({ closed: false, ...(chatId ? { chat_id: chatId } : {}), updated_at: new Date().toISOString() }).eq("id", same.id).select(COLS).single()).data as Row);
+    const meta = await metaAccountOf(b), [set, at] = await Promise.all([settingsOf(b), q.store ? shelfAt(key, q.store, code) : shelfOf(b, code, meta ? () => adLink(b, meta, code) : undefined)]);
+    if (at && "error" in at) return at;
+    if (!at) return { error: `${p?.name || code} مالوش صفحة في الستور بالكود ده.` };
+    const s = set.launch, from = at.url || s.site || !meta ? null : await senderOf(meta, {}), site = s.site || (from && "site" in from ? from.site : ""), whole = (code ? at.name.replace(new RegExp(`[\\s|–-]*${code}[\\s|–-]*`, "i"), " ") : at.name).replace(/\s+/g, " ").trim() || p?.name || at.name;
+    // «Multi-Angle Table ترابيزة خشب»: people say the Arabic of it.
+    const arabic = whole.replace(/[A-Za-z][A-Za-z0-9&'’.-]*/g, " ").replace(/\s*[|()-]\s*(?=[|()-]|$)|^\s*[|()-]+/g, " ").replace(/\s+/g, " ").trim(), name = arabic.split(" ").filter(w => /[ء-ي]{2}/.test(w)).length >= 2 ? arabic : whole;
+    const latin = whole.replace(/[^A-Za-z0-9 ()&'-]/g, " ").replace(/\s+/g, " ").trim(), told = factsOfOurs(at.lines.filter(x => !x.bad).map(x => x.text).join("\n"));
+    const l: Launch = {
+        productId: null, ours: true, redo: { kind: at.kind, bad: [...new Set(at.lines.flatMap(x => x.bad || []))] }, link: p?.link || null, vendor: p?.vendor || "", picture: at.pictures[0] || p?.picture || null, name: name.slice(0, 90), en: p?.en || (latin.length > 5 ? latin.slice(0, 70) : ""), code, cost: p?.cost ?? null, price: at.price || p?.price || null, niche: p?.niche || "other",
+        facts: told.length >= 25 ? told : factsOfOurs(p?.text || ""), look: s.look || LOOK[p?.niche || ""] || "cream", voice: s.voice, ...(s.theme ? { theme: s.theme } : {}),
+        shots: at.pictures.map((src, i) => ({ id: `${shotId()}${i}`, kind: "photo" as const, src, thumb: null, from: "صفحة المنتج", on: i < 5, hosted: src })), looked: true, page: null, ad: null,
+        made: { ...(p ? { system: p.system } : {}), store: { id: at.id, slug: at.slug, url: at.url || (site ? `${site}/products/${at.slug}` : ""), hidden: at.hidden, of: "" } }, camp: null, job: null, fault: null,
+    };
+    l.ad = { ...planOf(l, s), goal: at.hidden ? "chat" : "site" };
+    const { data, error } = await table().insert(sound({ business_id: b, chat_id: chatId, by_email: email, name: l.name, data: l })).select(COLS).single();
+    return error ? { error: /launches|schema cache/i.test(error.message) ? MISSING : error.message } : view(data as Row);
+}
+type OnPage = { launch: LaunchView; lines: PageLine[] };
+const pageOf = async (b: string, id: string) => { const r = await read(b, id), key = await storeKey(b), at = r?.data.made?.store?.id; return !r ? { error: GONE } : !r.data.redo || !at ? { error: "الصفحة دي بتتعدل من جزء «صفحة البيع»." } : !key ? { error: "ايزي أوردرز مش مربوط بالسيستم." } : { r, key, at }; };
+/** Every line of the page as the store has it now. */
+export async function pageLines(b: string, id: string): Promise<OnPage | Bad> {
+    const p = await pageOf(b, id);
+    if ("error" in p) return p as Bad;
+    const now = await readPlaced(p.key, p.at);
+    return now.ok ? { launch: await view(p.r, false), lines: linesOf(now.data) } : { error: now.error };
+}
+/** The owner's own words on it, at once. */
+export async function rewordPage(b: string, id: string, edits: Reword[]): Promise<OnPage | Bad> {
+    const p = await pageOf(b, id), list = edits.filter(e => e && typeof e.at === "string" && typeof e.was === "string" && typeof e.text === "string" && e.text.trim() !== e.was.trim()).slice(0, 120).map(e => ({ at: e.at, was: e.was, text: e.text.slice(0, 2000) }));
+    if ("error" in p) return p as Bad;
+    if (!list.length) return { error: "ماغيّرتش حاجة لسه." };
+    if (p.r.data.job) return { error: "استنى يخلص اللي بيعمله دلوقتي، أو وقّفه." };
+    const done1 = await rewordIt(p.key, p.at, list);
+    if ("error" in done1) return done1;
+    const r = await change(b, id, l => { if (l.redo) l.redo = { ...l.redo, kept: l.redo.kept || done1.before, said: true, draft: undefined, bad: [...new Set(done1.lines.flatMap(x => x.bad || []))] }; l.fault = null; });
+    return "error" in r ? r : { launch: await view(r, false), lines: done1.lines };
+}
+/** The page as it was before anything was changed from here. */
+export async function oldPage(b: string, id: string): Promise<LaunchView | Bad> {
+    const p = await pageOf(b, id);
+    if ("error" in p) return p as Bad;
+    if (!p.r.data.redo!.kept) return { error: "الصفحة لسه زي ما هي، ماتغيرش فيها حاجة من هنا." };
+    if (p.r.data.job) return { error: "استنى يخلص اللي بيعمله دلوقتي، أو وقّفه." };
+    const back = await restore(p.key, p.at, p.r.data.redo!.kept);
+    if ("error" in back) return back;
+    return shown(await change(b, id, l => { if (l.redo) l.redo = { ...l.redo, up: false, said: false, kept: undefined, draft: undefined }; if (l.made?.store) l.made.store = { ...l.made.store, of: "", checks: undefined }; l.fault = null; }));
 }
 
 export interface Begin { productId?: string; item?: Found | null; name?: string; en?: string; cost?: number | null; price?: number | null; chatId?: string | null }
@@ -207,13 +265,15 @@ const SAY: Record<Do, string> = { look: "بيدوّر على فيديوهات و
 export async function begin(b: string, id: string, what: Do, wish?: string): Promise<LaunchView | Bad> {
     const set = (await settingsOf(b)).launch, r = await change(b, id, l => {
         if (l.job) return "استنى يخلص اللي بيعمله دلوقتي، أو وقّفه.";
-        if (l.ours && (what === "page" || what === "store")) return "المنتج ده في الستور بصفحته فعلاً. من هنا بيتعمله إعلانات بس.";
-        const lack = what === "look" || what === "ads" ? what === "ads" && !l.page && l.facts.trim().length < 25 ? ["اكتب مواصفات المنتج"] : [] : before(l, what).filter(x => what !== "camp" || !/نصوص الإعلان/.test(x));
+        if (l.ours && !l.redo && (what === "page" || what === "store")) return "المنتج ده في الستور بصفحته فعلاً. من هنا بيتعمله إعلانات بس.";
+        /** The page it has, changed where it stands; no page of ours is being written. */
+        const lines = !!l.redo && what === "page" && !!wish?.trim() && !l.page;
+        const lack = lines ? [] : what === "look" || what === "ads" ? what === "ads" && !l.page && l.facts.trim().length < 25 ? ["اكتب مواصفات المنتج"] : [] : before(l, what).filter(x => what !== "camp" || !/نصوص الإعلان/.test(x));
         if (lack.length) return lack.join("\n");
         if (what === "camp" && l.camp?.onAt) return "الكامبين اشتغل خلاص. عدّل عليه من صفحة الإعلانات.";
         if (what === "ads" || what === "camp") l.ad = planOf(l, set);
         const texts = l.ad?.texts.length === adShots(l).length && (l.ad.wrote || "site") === (isChat(l) ? "chat" : "site");
-        l.job = what === "camp" && !texts ? job("ads", SAY.ads, { then: "camp" }) : job(what, SAY[what], wish?.trim() ? { wish: sound(wish.trim().slice(0, 600)) } : {});
+        l.job = lines ? job(what, "بيعدّل كلام الصفحة", { wish: sound(wish!.trim().slice(0, 600)) }) : what === "store" && l.redo ? job(what, "بيجهّز الصور والفيديو", { step: 1 }) : what === "camp" && !texts ? job("ads", SAY.ads, { then: "camp" }) : job(what, SAY[what], wish?.trim() ? { wish: sound(wish.trim().slice(0, 600)) } : {});
         l.fault = null;
     });
     return shown(r);
@@ -299,6 +359,23 @@ function choose(x: Launch, seen: Seen, en: string | undefined, was: Launch) {
     }
 }
 
+/** The lines of the page it has, written again as the owner asked. They wait in the panel: the store changes by their press only. */
+async function linesStep(r: Row, j: Job, h: Hand): Promise<Step> {
+    const l = r.data, key = await storeKey(r.business_id), at = l.made?.store?.id;
+    if (!key || !at) return fail("ايزي أوردرز مش مربوط بالسيستم.");
+    const now = await readPlaced(key, at);
+    if (!now.ok) return fail(now.error);
+    const real = linesOf(now.data), was = new Map((l.redo!.draft || []).map(d => [d.at, d])), lines = real.map(x => { const d = was.get(x.at); return d && d.was === x.text ? { ...x, now: d.text } : { ...x, now: x.text }; }), live = lines.filter(x => x.now);
+    if (!live.length) return fail("الصفحة مافيهاش كلام يتعدل. اعمل صفحة جديدة بدالها.");
+    const w = await rewriteLines(l, h, live.map(x => x.now), { wish: j.wish!, wrong: (j.wrong || []) as Fault[], tries: j.tries });
+    if (!w.value) return waitMore(j, w.error!);
+    w.value = fitting(j.wish!, live.map(x => ({ at: x.at, text: x.now, ...(badIn(x.now) ? { bad: badIn(x.now) } : {}) })), w.value);
+    const wrong = [...w.faults.filter(f => w.value!.some(e => f.at === `line ${e.n + 1}`)), ...w.value.flatMap(e => badIn(e.text) ? [{ at: `line ${e.n + 1}`, say: `${badIn(e.text)}، والمحل مابيعملش كده` }] : [])];
+    if (wrong.length && j.tries + 1 < 3) return on("بيراجع اللي كتبه", 0, undefined, { wrong, tries: j.tries + 1, waits: 0 });
+    const good = w.value.filter(e => !wrong.some(f => f.at === `line ${e.n + 1}`)).map(e => ({ at: live[e.n].at, was: real.find(x => x.at === live[e.n].at)!.text, text: e.text }));
+    if (!good.length) return fail(w.value.length ? "معرفتش أكتبها من غير ما أقول حاجة مش مكتوبة عن المنتج. قولها بكلام تاني، أو عدّل السطر بنفسك من تحت." : "مالقيتش في الصفحة سطر ينفع يتعدل كده. قولي أنهي سطر، أو عدّله بنفسك من تحت.");
+    return done(x => { const all = new Map((x.redo!.draft || []).map(d => [d.at, d])); for (const g of good) all.set(g.at, g); x.redo = { ...x.redo!, draft: [...all.values()].filter(d => d.text !== d.was) }; });
+}
 const STEPS: Record<Do, (r: Row, j: Job) => Promise<Step>> = {
     async look(r, j) {
         const l = r.data;
@@ -321,6 +398,7 @@ const STEPS: Record<Do, (r: Row, j: Job) => Promise<Step>> = {
     },
     async page(r, j) {
         const l = r.data, h = await handOf(r, j);
+        if (l.redo && j.wish && !l.page) return linesStep(r, j, h);
         if (j.step === 0) { const [seen, ground] = await Promise.all([lookAt(l, picked(l, "photo").slice(0, 4)).catch((): Seen => ({})), groundsOf(l)]); return on(j.wish ? "بيعدّل الصفحة" : "بيكتب الصفحة", 1, x => { x.shots = grounded(withSeen(x.shots, seen), ground); }); }
         const draft = j.draft as PageText | undefined, wrong = (j.wrong || []) as Fault[], scene = picked(l, "photo").slice(1, 3);
         if (j.step === 1) {
@@ -405,6 +483,13 @@ const STEPS: Record<Do, (r: Row, j: Job) => Promise<Step>> = {
             if (left && j.tries >= 60) return fail(`${film ? "الفيديو" : "الصور"} لسه بيتجهّز. دوس تاني كمان شوية، وهيكمّل من مكانه.`);
             if (left) await new Promise(ok => setTimeout(ok, film ? 5000 : 2000));
             return on(left && film ? "الفيديو بيتجهّز" : say, 3, x => { x.shots = x.shots.map(s => { const k = ready.get(s.id); return k ? { ...s, hosted: k.url!, ...(k.full ? { full: k.full } : {}) } : s; }); }, { tries: j.tries + 1 });
+        }
+        if (l.redo) {
+            const put = await redress(key, l, p, at!.id);
+            if ("error" in put) return fail(put.error);
+            const old = l.shots.flatMap(s => s.hosted && s.path ? [s.path] : []), sign = signOf(l);
+            await forget(old);
+            return done(x => { x.redo = { ...x.redo!, up: true, kept: x.redo!.kept || put.before, bad: [] }; x.made = { ...x.made, store: { ...x.made!.store!, of: sign, checks: put.checks } }; x.shots = x.shots.map(s => s.path && old.includes(s.path) ? { ...s, path: undefined } : s); });
         }
         const m = files.map(s => s.hosted!), placed: Placed = { id: at!.id, slug: at!.slug, url: at!.url, shelf: at!.shelf ?? null, pictures: m }, hide = j.step === 4 && at!.hidden;
         const put1 = await dressIt(key, l, p, placed, hide);

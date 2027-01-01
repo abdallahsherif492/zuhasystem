@@ -7,11 +7,12 @@ import type { Buyers, Size } from "@/lib/launch/aim";
 import type { Line } from "@/lib/launch/chats";
 import type { Place } from "@/lib/launch/governs";
 import { planned } from "@/lib/launch/plan";
+import type { PageLine, Reword } from "@/lib/launch/redo";
 import type { LaunchLine, LaunchView, Like, Shot } from "@/lib/launch/types";
 
 /** One product being launched, through /api/launch: what is changed shows at once, and what takes time is asked for step by step until it is done. */
 
-export type Reply = { launch?: LaunchView; launches?: LaunchLine[]; door?: { path: string; url: string }; likes?: Like[]; size?: Size; places?: Place[]; buyers?: Buyers | null; lines?: Line[]; number?: string; error?: string };
+export type Reply = { launch?: LaunchView; launches?: LaunchLine[]; door?: { path: string; url: string }; likes?: Like[]; size?: Size; places?: Place[]; buyers?: Buyers | null; lines?: Line[]; /** Every line of a page in the store. */ page?: PageLine[]; number?: string; error?: string };
 const LOST = "النت قطع قبل ما الطلب يخلص. جرّب تاني.", PATH = "/api/launch";
 const reach = (path: string, init?: RequestInit): Promise<Reply> => fetch(path, init).then(r => r.json()).catch(() => ({ error: LOST })), wait = (ms: number) => new Promise(ok => setTimeout(ok, ms));
 const address = (id: string | null) => { const u = new URL(window.location.href); if (id) u.searchParams.set("l", id); else u.searchParams.delete("l"); u.searchParams.delete("p"); window.history.replaceState(null, "", u); };
@@ -60,7 +61,7 @@ export function useLaunch(businessId: string) {
         setOpening(false);
         if (r.launch) { take(r.launch); address(id); } else if (!again) { open.current = null; address(null); toast.error(r.error || LOST); }
     }, [businessId, take]);
-    const start = useCallback(async (body: { chat?: string; item?: string; product?: string; name?: string; code?: string; system?: string; into?: string; old?: string; goal?: "site" | "chat" }): Promise<boolean> => {
+    const start = useCallback(async (body: { chat?: string; item?: string; product?: string; name?: string; code?: string; system?: string; into?: string; old?: string; goal?: "site" | "chat"; page?: boolean; store?: string }): Promise<boolean> => {
         const r = await post({ action: "start", ...body });
         if (!r.launch) { toast.error(r.error || LOST); return false; }
         open.current = r.launch.id; setOpening(false); setL(r.launch); address(r.launch.id); void list();
@@ -136,7 +137,16 @@ export function useLaunch(businessId: string) {
         /** A video that could not be brought, once more. */ again: (shot: string) => { if (l) { setL(c => c && { ...c, shots: c.shots.map(s => s.id === shot ? { ...s, pull: undefined } : s) }); void bring(l.id, shot); } },
         /** What the choosing of people and numbers asks: likes, size, places, buyers, lines, number. */ ask: post as (body: Record<string, unknown>) => Promise<Reply>,
         shut: () => { open.current = null; setL(null); setOpening(false); address(null); void list(); },
-        run: (what: Do, wish?: string) => act(what, { action: "do", what, ...(wish ? { wish } : {}) }), halt: () => act("halt", { action: "halt" }), power: (on: boolean) => act("power", { action: "power", on }), numbers: () => act("numbers", { action: "numbers" }),
+        run: (what: Do, wish?: string) => act(what, { action: "do", what, ...(wish ? { wish } : {}) }), halt: () => act("halt", { action: "halt" }), old: () => act("old", { action: "old" }),
+        /** Every line of the page it has in the store; and other words in some of them, which go up at once. */ page: async (edits?: Reword[]): Promise<PageLine[] | null> => {
+            if (!l) return null;
+            if (edits) setBusy("reword");
+            const r = await post({ action: edits ? "reword" : "lines", id: l.id, ...(edits ? { edits } : {}) });
+            if (edits) setBusy(null);
+            if (r.launch && edits) take(r.launch);
+            if (!r.page) toast.error(r.error || LOST, { duration: 9000 });
+            return r.page || null;
+        }, power: (on: boolean) => act("power", { action: "power", on }), numbers: () => act("numbers", { action: "numbers" }),
         archive: async () => { if (await act("close", { action: "close", on: true })) { open.current = null; setL(null); address(null); void list(); } },
         /** Files from the device; `instead`: the file of a TikTok or Instagram video that was chosen. */
         upload: async (chosen: File[], instead?: Shot) => {

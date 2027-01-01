@@ -1,6 +1,7 @@
 import { graphGet, type MetaAccount } from "@/lib/ads/meta-api";
 import { admin } from "@/lib/whatsapp/server";
 import { factsFrom } from "./rules";
+import { kindOf, linesOf, type PageLine } from "./redo";
 import { picturesIn, readPlaced, searchPlaced, storeKey } from "./store";
 
 /** A product we sell already, as the launch needs it: what our system and the store say of it. Nothing here writes. */
@@ -36,7 +37,7 @@ export async function oursOf(b: string, q: { code?: string; system?: string }): 
     };
 }
 
-export interface Shelf { id: string; slug: string; name: string; /** What the customer pays there. */ price: number | null; hidden: boolean; pictures: string[]; text: string }
+export interface Shelf { id: string; slug: string; name: string; /** What the customer pays there. */ price: number | null; hidden: boolean; pictures: string[]; text: string; /** How its page is made, and every line on it. */ kind: string; lines: PageLine[] }
 /** Where its own ads send people already: a page is sometimes there under another code, or under none. */
 export async function adLink(b: string, acc: MetaAccount, code: string, campaign?: string): Promise<string | null> {
     const at = () => admin.from("meta_ad_objects").select("id, name, effective_status, parent_id").eq("business_id", b).order("created_time", { ascending: false });
@@ -59,11 +60,14 @@ export async function shelfOf(b: string, code: string, link?: () => Promise<stri
         if (to && there) { row = there; url = to; }
     }
     row ||= r.rows[0];
-    if (!row) return null;
-    const w = await readPlaced(key, String(row.id));
+    return row ? shelfAt(key, String(row.id), code, url) : null;
+}
+/** One product of the store, by its number there. */
+export async function shelfAt(key: string, id: string, code: string, url?: string): Promise<Shelf & { url?: string } | { error: string }> {
+    const w = await readPlaced(key, id);
     if (!w.ok) return { error: w.error };
     const d = w.data, text = String(d.description || "").replace(/<(?:br|\/p|\/li|\/h\d|\/div)[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
-    return { id: String(row.id), slug: String(d.slug || row.slug), name: String(d.name || ""), price: Number(d.sale_price) || Number(d.price) || null, hidden: d.hidden === true, ...(url ? { url } : {}), pictures: picturesIn(d).filter(u => /^https:.*\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u)).slice(0, 10), text };
+    return { id, slug: String(d.slug || ""), kind: kindOf(d, code), lines: linesOf(d), name: String(d.name || ""), price: Number(d.sale_price) || Number(d.price) || null, hidden: d.hidden === true, ...(url ? { url } : {}), pictures: picturesIn(d).filter(u => /^https:.*\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u)).slice(0, 10), text };
 }
 /** What we may say of it: neither its shipping, its price, nor a promise the shop does not keep any more. */
 const PROMISE = /مورد|تكلف|مخزن|مصنع|معاين|مجان|ضمان|استبدال|استرجاع|مرتجع|الاستلام|الشحن|شحن|التوصيل|نموذج الطلب|تسجيل الطلب|واتساب|مكالم|للطلب|اطلب|عروض|كمية محدودة|لفترة/;

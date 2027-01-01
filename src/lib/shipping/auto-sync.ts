@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { dbFetch } from '@/lib/db-fetch';
 import { previewShippingSyncAction, previewBostaShippingSyncAction, applyShippingUpdatesAction, previewGenericShippingSyncAction, previewTurboShippingSyncAction } from '@/app/(dashboard)/orders/sync-actions';
 import { processOrderForVrobo } from '@/lib/vrobo/api';
 import { logIntegrationActivity } from '@/lib/logs/integration-logger';
@@ -14,7 +15,7 @@ import { logIntegrationActivity } from '@/lib/logs/integration-logger';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co";
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-const supabase = createClient(supabaseUrl, supabaseKey);
+const supabase = createClient(supabaseUrl, supabaseKey, { global: { fetch: dbFetch() } });
 
 /**
  * Minutes between two syncs of one integration: what the business set, but

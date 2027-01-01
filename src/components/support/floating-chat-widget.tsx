@@ -45,6 +45,7 @@ export function FloatingChatWidget() {
     const conversationRef = useRef<string | null>(null);
     useEffect(() => { conversationRef.current = conversationId; }, [conversationId]);
     const businessId = activeBusiness?.id;
+    const fetchLatestRef = useRef<() => void>(() => {});
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -62,7 +63,7 @@ export function FloatingChatWidget() {
         if (!businessId) return;
         const busId = businessId;
 
-        let intervalId: NodeJS.Timeout;
+
 
         async function loadChatData() {
             setLoading(true);
@@ -110,13 +111,24 @@ export function FloatingChatWidget() {
         // path. It polled every 3 seconds from every open tab of every staff
         // member, hidden ones included: about 20 requests a minute per tab for
         // a chat that gets a message a month. Realtime (below) delivers new
-        // messages; this checks every 15 minutes, only on a visible tab (once a
+        // messages to an open chat; this checks every 15 minutes, only on a visible tab (once a
         // minute was 1,800 requests a day, and the Free plan counts each one).
-        intervalId = setInterval(() => {
+        const intervalId = setInterval(() => {
             if (document.visibilityState === "visible") fetchLatestMessages();
         }, 900_000);
 
-        // 4. Supabase Realtime Subscription
+        return () => clearInterval(intervalId);
+    }, [businessId]);
+
+    useEffect(() => { fetchLatestRef.current = () => void fetchLatestMessages(); });
+
+    // 4. Pushed as they come, only while the chat is open. Every tab of every
+    // member listened all day, and one listener keeps the small database
+    // reading its change log about once a second, day and night.
+    useEffect(() => {
+        if (!businessId || !isOpen) return;
+        const busId = businessId;
+        fetchLatestRef.current();
         const channel = supabase
             .channel(`tenant-support-${busId}`)
             .on(
@@ -150,11 +162,8 @@ export function FloatingChatWidget() {
             )
             .subscribe();
 
-        return () => {
-            clearInterval(intervalId);
-            supabase.removeChannel(channel);
-        };
-    }, [businessId]);
+        return () => { supabase.removeChannel(channel); };
+    }, [businessId, isOpen]);
 
     async function fetchLatestMessages() {
         if (!activeBusiness) return;

@@ -53,6 +53,10 @@ export function Settings({ a, first, ask }: { a: AssistantState; first: AskSetti
             <Part title="تعليماتك" note="بينفذها في كل رد، زي ما هي مكتوبة.">
                 <Textarea value={s.instructions} maxLength={6000} onChange={e => set({ instructions: e.target.value })} aria-label="تعليماتك" className="field-sizing-content min-h-40 leading-7" placeholder={"مثلاً:\nركّز على حاجات المطبخ والحمام.\nأي منتج هامشه أقل من 100 جنيه قولي عليه بصراحة.\nمع كل منتج اكتبلي فكرة فيديو في سطر."} />
             </Part>
+            <Part title="اللي فاكره عنك" note="بيحفظها من كلامك في الشات، زي «متجيبش قابل للكسر»، وبيمشي عليها في كل محادثة.">
+                {s.notes.length > 0 ? <ul className={LIST}>{s.notes.map(q => <li key={q} className={ITEM}><span className="min-w-0 flex-1 leading-6">{q}</span><Off say={`انسى «${q.slice(0, 40)}»`} onClick={() => set({ notes: s.notes.filter(x => x !== q) })} /></li>)}</ul> : <p className="text-sm text-muted-foreground">لسه مفيش. قوله في الشات «افتكر إن…» أو ضيف هنا.</p>}
+                {s.notes.length < 40 && <Add label="حاجة يفتكرها" placeholder="مثلاً: متجيبش حاجة قابلة للكسر" add={v => { if (!s.notes.includes(v)) set({ notes: [...s.notes, v.slice(0, 200)] }); return true; }} />}
+            </Part>
             <Part title="عن البيزنيس" note="بتبيع إيه ولمين. بيختار على أساسه.">
                 <Textarea value={s.about} maxLength={1500} onChange={e => set({ about: e.target.value })} aria-label="عن البيزنيس" className="field-sizing-content min-h-24 leading-7" placeholder="مثلاً: متجر أدوات منزلية ومنظمات، زباينا أغلبهم ستات في القاهرة والدلتا، ومتوسط الأوردر 400 جنيه." />
             </Part>

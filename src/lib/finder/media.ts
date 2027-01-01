@@ -35,7 +35,12 @@ export function videosOfPage(html: string): Video[] {
     }
     return [...out.values()];
 }
-const videoPage = (q: string) => read(`https://www.bing.com/videos/search?q=${encodeURIComponent(q)}`).then(h => ({ ok: !!h, list: videosOfPage(h) }));
+/**
+ * The shop's own market is named in the question. Without it the search answers by where the server stands, and to one that stands
+ * abroad it leaves TikTok out: from 28 to 31 Dec 2026 every question came back with YouTube alone, which reads here as nothing.
+ * `ok`: it answered, with something of the two sites or with an honest short page; a full page of other sites is no answer.
+ */
+const videoPage = (q: string) => read(`https://www.bing.com/videos/search?q=${encodeURIComponent(q)}&mkt=ar-EG&setlang=en`).then(h => { const list = videosOfPage(h); return { ok: !!h && (list.length > 0 || (h.match(/mmeta="/g) || []).length < 8), list }; });
 
 /** The two sites in turn, so that neither hides the other. */
 const mixed = (l: Video[], most: number) => { const of = (s: Video["site"]) => l.filter(v => v.site === s), a = of("tiktok"), b = of("instagram"), out: Video[] = []; for (let i = 0; out.length < most && (a[i] || b[i]); i++) out.push(...[a[i], b[i]].filter(Boolean)); return out.slice(0, most); };
@@ -70,10 +75,10 @@ export const SURE = 0.6;
  * is about something else is never shown in its place. The open search knows little of Instagram; `deep` asks Instagram itself
  * when it brought few (for videos somebody asked for). Null: nothing answered.
  */
-export async function videosOf(name: string, en?: string | null, o: { most?: number; deep?: string } = {}): Promise<Video[] | null> {
-    const most = o.most ?? 16, thing = en || name, brief = en && en.trim().split(/\s+/).length > 3 ? en.trim().split(/\s+/).slice(-3).join(" ") : null;
-    const asks = [`"${thing}" tiktok`, `${thing} tiktok`, brief && `"${brief}" tiktok`, en && `${name} تيك توك`, `${thing} instagram`, `"${thing}" on Instagram`].filter((q): q is string => !!q), got = await Promise.all(asks.map(videoPage));
-    const all = new Map(got.flatMap(g => g.list).map(v => [v.url, v])), byAr = sureOf(name), byEn = en ? sureOf(en) : byAr, near = (v: Video) => Math.max(byAr(v.title), byEn(v.title));
+export async function videosOf(name: string, en?: string | null, o: { most?: number; deep?: string; /** What else people call it, in English: the ones who film it do not use the shop's name for it. */ also?: string[] } = {}): Promise<Video[] | null> {
+    const most = o.most ?? 16, thing = en || name, also = (o.also || []).map(q => q.trim()).filter(q => q && q.toLowerCase() !== thing.toLowerCase()).slice(0, 3), brief = en && en.trim().split(/\s+/).length > 3 ? en.trim().split(/\s+/).slice(-3).join(" ") : null;
+    const asks = [`"${thing}" tiktok`, `${thing} tiktok`, brief && `"${brief}" tiktok`, en && `${name} تيك توك`, `${thing} instagram`, !also.length && `"${thing}" on Instagram`, ...also.map(q => `${q} tiktok`)].filter((q): q is string => !!q), got = await Promise.all(asks.map(videoPage));
+    const all = new Map(got.flatMap(g => g.list).map(v => [v.url, v])), byAr = sureOf(name), byEn = [en, ...also].filter((q): q is string => !!q).map(sureOf), near = (v: Video) => Math.max(byAr(v.title), ...byEn.map(f => f(v.title)));
     const good = [...all.values()].filter(v => near(v) >= SURE), few = good.filter(v => v.site === "instagram").length < 6;
     const reels = o.deep && few ? await reelsOf(thing, o.deep) : [], asked = new Set(reels.map(v => v.url.split("/")[4]));
     if (!all.size && !reels.length) return got.every(g => !g.ok) ? null : [];

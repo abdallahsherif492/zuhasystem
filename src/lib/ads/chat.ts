@@ -41,6 +41,11 @@ async function deskOf(b: string): Promise<Desk | { error: string }> {
     const { data: since } = brain ? await admin.from("ads_actions").select("campaign_id").eq("business_id", b).gte("at", brain.at).limit(200) : { data: [] }, touched = new Set((since || []).map(x => x.campaign_id));
     return { b, acc, list, brain, day: report?.day || null, keep: auto.keep, moves: (brain?.moves || []).filter(m => !touched.has(m.campaign) && !isKept(auto, m.campaign, now) && list.some(x => x.id === m.campaign && x.active)).sort((x, y) => y.gain - x.gain) };
 }
+/** The codes of ours that a running campaign is for: by the campaigns' names, or by what the day's report says they sell. */
+export async function codesOnAds(b: string): Promise<Set<string> | null> {
+    const d = await deskOf(b);
+    return "error" in d ? null : new Set(d.list.filter(c => c.active).flatMap(c => [c.code, ...[...c.name.matchAll(/\b([A-Z]{1,4}\d{1,4})\b/g)].map(m => m[1])]).filter((c): c is string => !!c));
+}
 /** «PW2 موقع»: short, and never the same for two that run. */
 function ofSay(c: Camp, list: Camp[]): string {
     const kind = c.chat ? "رسايل" : "موقع", short = c.code ? `${c.code} ${kind}` : /catalog|كتالوج/i.test(c.name) ? "الكتالوج" : c.name.slice(0, 40), same = list.filter(x => x.id !== c.id && x.code === c.code && x.chat === c.chat && (x.active || !c.active));

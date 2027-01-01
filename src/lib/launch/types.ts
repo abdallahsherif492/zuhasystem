@@ -46,6 +46,7 @@ export interface Job { kind: "look" | "page" | "ads" | "store" | "camp"; step: n
 
 export interface Launch {
     /** From «منتجات جديدة». */ productId: string | null; /** We sell it already: its page and its store stay as they are, and only its ads are made here. */ ours?: boolean; /** Its new ads go into this campaign of ours instead of a new one. */ into?: { campaign: string; set: string; name: string; chat: boolean; old?: string; oldName?: string }; /** The supplier's post. */ link: string | null; vendor: string; picture: string | null;
+    /** One of ours whose own page in the store is changed (redo.ts): how it was made, what is wrong on it, and the page as it was before the first change, packed. `up`: ours is there now. */ redo?: { kind: string; bad: string[]; kept?: string; up?: boolean; /** Its own lines were changed. */ said?: boolean; /** Lines written again on the owner's word, that wait for their press to go to the store. */ draft?: { at: string; was: string; text: string }[] };
     name: string; en: string; code: string; cost: number | null; price: number | null; niche: string;
     /** All that is known of it: the supplier's text and what the owner added. No page or ad says more than this. */ facts: string;
     look: Look; voice: Voice; theme?: Theme;
@@ -68,6 +69,7 @@ export const isChat = (l: Pick<Launch, "ad" | "into">) => l.into ? l.into.chat :
 /** The first thing that is not done yet. */
 export function stageOf(l: Launch): Stage {
     if (l.camp?.on) return "live";
+    if (l.redo) return l.redo.up ? "ads" : l.page ? "store" : "product";
     if (l.ours) return !l.price || !l.cost ? "product" : filmsOf(l).length || picked(l, "photo").length ? "ads" : "media";
     if (l.made?.store && !l.made.store.hidden && l.made.system) return "ads";
     if (l.page) return "store";
@@ -78,12 +80,13 @@ export function stageOf(l: Launch): Stage {
 export function before(l: Launch, step: "page" | "store" | "camp" | "on"): string[] {
     const out: string[] = [], photos = picked(l, "photo");
     if (step === "page" || step === "store") {
-        if (!l.cost) out.push("اكتب تكلفة المنتج");
-        if (!l.price) out.push("حط سعر البيع"); else if (l.cost && l.price <= l.cost) out.push("سعر البيع أقل من التكلفة أو قدها");
+        // Its price is the store's own, and is not touched.
+        if (!l.redo) { if (!l.cost) out.push("اكتب تكلفة المنتج"); if (!l.price) out.push("حط سعر البيع"); else if (l.cost && l.price <= l.cost) out.push("سعر البيع أقل من التكلفة أو قدها"); }
         if (!photos.length) out.push("اختار صورة واحدة على الأقل");
         if (l.facts.trim().length < 25) out.push("اكتب مواصفات المنتج: الصفحة مابتقولش حاجة مش مكتوبة هنا");
     }
-    if (step === "store") { if (!/^[A-Z]{1,4}\d{1,4}$/.test(l.code)) out.push("اكتب كود المنتج، زي CS37"); if (!l.en.trim()) out.push("اكتب اسم المنتج بالإنجليزي"); if (!l.page) out.push("اكتب صفحة البيع الأول"); }
+    if (step === "store" && l.redo) { if (!l.page) out.push("اكتب صفحة البيع الأول"); }
+    else if (step === "store") { if (!/^[A-Z]{1,4}\d{1,4}$/.test(l.code)) out.push("اكتب كود المنتج، زي CS37"); if (!l.en.trim()) out.push("اكتب اسم المنتج بالإنجليزي"); if (!l.page) out.push("اكتب صفحة البيع الأول"); }
     if (step === "camp") {
         // A chat needs no page: the price is told in it.
         if (isChat(l)) { if (!l.price) out.push("حط سعر البيع: هو الرد على «بكام؟»"); if (!l.code) out.push("اكتب كود المنتج"); if (!l.into && l.ad?.via !== "meta" && !l.ad?.number) out.push("اختار رقم الواتساب اللي الرسايل هتيجي عليه، أو خليها ميتا بس"); }

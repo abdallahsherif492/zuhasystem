@@ -19,7 +19,7 @@ export interface AskSettings {
     /** The questions offered in an empty chat. */ prompts: string[];
     sources: Record<Source, boolean>;
     /** Competitors' Facebook pages, for the ad library. */ pages: Page[];
-    /** Never offered: words in a product's name. */ avoid: string[];
+    /** Never offered: words in a product's name. */ avoid: string[]; /** What the owner said once in a chat and meant for good; each can be taken off here. */ notes: string[];
     /** The highest supplier price, and the lowest rating shown. */ max_cost: number | null; min_rating: number | null;
     /** The free model asked first, and how long it thinks. */ model: string; effort: "low" | "medium" | "high";
     launch: LaunchSettings;
@@ -60,7 +60,7 @@ export function askSettingsOf(saved: unknown): AskSettings {
         about: text(s.about, 1500), instructions: text(s.instructions, 6000), prompts: Array.isArray(s.prompts) ? texts(s.prompts, 8, 200) : PROMPTS,
         sources: Object.fromEntries(SOURCES.map(x => [x.key, on[x.key] !== false])) as Record<Source, boolean>,
         pages: (Array.isArray(s.pages) ? s.pages : []).flatMap((p): Page[] => { const url = facebookPage((p as Page)?.url); return url ? [{ url, name: text((p as Page).name, 60) || url.split("/").pop() || "صفحة" }] : []; }).filter((p, i, all) => all.findIndex(q => q.url === p.url) === i).slice(0, 20),
-        avoid: texts(s.avoid, 40, 40), max_cost: within(s.max_cost, 1, 100_000), min_rating: within(s.min_rating, 1, 95),
+        avoid: texts(s.avoid, 40, 40), notes: texts(s.notes, 40, 200), max_cost: within(s.max_cost, 1, 100_000), min_rating: within(s.min_rating, 1, 95),
         model: TALKERS.some(m => m.id === s.model) && isFree(String(s.model)) ? String(s.model) : FREE_MODELS[0].id, effort: s.effort === "low" || s.effort === "medium" ? s.effort : "high",
         launch: launchOf(s.launch),
     };

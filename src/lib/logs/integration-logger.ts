@@ -1,10 +1,11 @@
 import { createClient } from "@supabase/supabase-js";
+import { dbFetch } from "@/lib/db-fetch";
 
 // We need an admin client for logging since this might be called from background crons
 // or webhooks without an active auth session.
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co";
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-const supabase = createClient(supabaseUrl, supabaseKey);
+const supabase = createClient(supabaseUrl, supabaseKey, { global: { fetch: dbFetch() } });
 
 /** Largest payload kept with a log line; anything bigger is summarised. */
 const MAX_DETAILS_BYTES = 4000;

@@ -72,6 +72,8 @@ function targetIn(raw: string, list: Camp[], codes: Set<string>): Target {
 }
 const STOP = new Set(["كامبين", "كمبين", "الكامبين", "اعلان", "اعلانات", "حمله", "ميزانيه", "ميزانيته", "كرييتف", "فيديو", "الفيديو", "جديد", "جديده", "رسايل", "موقع", "ويب", "web", "website", "sales", "messages", "video", "new", "test", "zuha", "عايز", "عايزك", "ممكن", "اعمل", "اعملي", "نفس", "بتاع", "بتاعت", "بتاعه", "منتج", "تاني", "تانيه", "كمان", "دلوقتي", "النهارده", "امبارح", "علي", "عامل", "عامله", "ايه", "ليه", "ضعيف", "وحش", "شوف", "حلل", "حللي", "تحليل", "زود", "قلل", "وقف", "شغل", "خلي", "غير", "سيب", "جنيه", "اليوم", "يوم", "بيخسر", "خسران", "بيكسب", "كسبان", "مصر", "كله", "كلها", "عشان", "لحد", "بكره", "اسبوع", "الاسبوع", "شهر"]);
 
+/** «رشحلي منتج أشغله إعلان», «عندنا إيه منتجات جديدة نشغل عليها إعلان»: products to choose, not ads to read. */
+const PICKS = /(?:^|\s)(?:ال)?(?:منتج|منتجات|حاجه|حاجات)(?:\s|$)(?:.*\s)?(?:جديد|جديده|جداد|اشغل|نشغل|يشتغل|تشتغل|اشتغل|نشتغل|اعمل|نعمل|نجرب|اجرب|ترشح|قوي|قويه|ينفع|يستاهل)\S*(?:\s|$)|(?:^|\s)(?:رشح|ترشح|ترشيح)\S*(?:\s|$)|(?:^|\s)(?:اشغل|نشغل|اعمل|نعمل)\S* (?:اعلان\S* )?(?:علي|لـ?) ?(?:ايه|انهي منتج|اي منتج|منتج ايه)|(?:الموردين|المورد|التليجرام|المنافسين)/;
 /** What a message asks of the ads, or null when it is about something else. `had`: the turn before was about them; `offered`: it left something to be confirmed. */
 export function spokenOf(said: string, list: Camp[], more: { codes?: string[]; had?: boolean; offered?: boolean } = {}): Ask | null {
     const t = flat(said).replace(/[«»"“”()،,]/g, " ").replace(/\s+/g, " ").trim(), codes = new Set([...list.flatMap(c => c.code ? [c.code.toUpperCase()] : []), ...(more.codes || []).map(c => c.toUpperCase())]);
@@ -79,6 +81,12 @@ export function spokenOf(said: string, list: Camp[], more: { codes?: string[]; h
     const bare = t.replace(/[؟?!.]/g, " ").replace(/\s+/g, " ").trim(), about = ADS.test(t), whole = targetIn(bare, list, codes), named = !!(whole.codes.length || whole.ids.length && (about || /كتالوج|catalog/.test(bare)));
     if (more.offered && /^(?:ايوه|ايوا|اه|تمام|ماشي|موافق|اوك|ok|yes|يلا|نفذ|نفذه|نفذها|نفذهم|اعملها|اعملهم|اعمله|كمل|اكد|تمام نفذ|ايوه نفذ|يلا نفذ|نفذ الكل|ايوه الكل|الكل)$/.test(bare)) return { do: "yes" };
     if ((about || more.had) && /(?:^|\s)(?:رجع|رجعه|رجعها|رجعهم|ارجع|تراجع|الغي) ?(?:\S+ )?(?:اللي عملته|اللي اتعمل|التعديل|التعديلات|زي ما كان|زي ما كانت|في كلامك|عن ده|اخر تعديل|الميزانيه زي)|^(?:رجعه|رجعها|رجعهم|تراجع|undo)$/.test(bare)) return { do: "undo" };
+    // Which product to advertise is a question about products, and an idea for an ad or its videos is work for whoever writes and searches: neither is about how our ads do.
+    if (!named && PICKS.test(bare) && (!more.had || /منتج|رشح/.test(bare))) return null;
+    if (/(?:^|\s)(?:اقترح|اكتب|اكتبلي|فكره|افكار|سكريبت|هوك|كابشن)\S*(?:\s|$)/.test(bare) && /(?:كرييتف|كريتف|كرياتيف|creative|فيديو|اعلان|بوست|سكريبت|هوك|كابشن|فكره|افكار)/.test(bare) && !/(?:ميزاني|كامبين|حمله|حملات|الاعلانات)/.test(bare)) return null;
+    // «عايز فيديوهات للغسالة نغير بيها الكرييتف» asks for videos first; «عايز نغير فيديوهات الإعلان» is about the ad.
+    const brought = bare.match(/(?:^|\s)(?:هات|هاتلي|عايز|محتاج|دور|دورلي|شوف|شوفلي)\S*\s(?:\S+\s){0,2}?(?:لينكات\s)?(?:فيديوهات|فيديو|صور)(?=\s|$)/);
+    if (brought && !/(?:غير|بدل|جدد|عدل)/.test(brought[0])) return null;
     const polite = /(?:ممكن|عايزك|عايز|محتاجك|ياريت|يا ريت) (?:ت|ا|ن)/.test(t), asks = /(?:^|\s)(?:ايه|ليه|ازاي|كام|هل|تفتكر|رايك|انهي|مين|فين|امتي|ينفع|ولا لا|ولا لأ)(?:\s|$)/.test(bare) || /[؟?]/.test(said) && !polite;
     // «لو خسر وقفه»: a rule for later is the autopilot's, not something to do now.
     if ((about || named || more.had) && /(?:^|\s)(?:لو|اول ما|كل ما|لما)\s/.test(bare) && VERBS.some(([, re]) => { re.lastIndex = 0; return re.test(bare); })) return { do: "rule" };
@@ -91,9 +99,9 @@ export function spokenOf(said: string, list: Camp[], more: { codes?: string[]; h
         const verbs = found.filter(v => !/(?:^|\s)(?:مش عايز(?:ك)?|بلاش|متخليش|ماتخليش)\s*$/.test(bare.slice(0, v.at)));
         if (!named && verbs.some(v => v.what === "off" || v.what === "cut") && losing) return { do: "all", kinds: verbs.some(v => v.what === "off") ? ["pause"] : ["cut", "pause"] };
         if (!named && verbs.some(v => v.what === "grow") && winning) return { do: "all", kinds: ["grow"] };
-        const fresh = (/(?:غير|بدل|جدد|نغير|نبدل|ابدل|تغير|تبدل)\S* ?(?:لي |لنا )?(?:ال)?(?:كرييتف|كريتف|كرياتيف|creative|فيديو|اعلان|صوره)\S*/.test(bare) || /(?:اعمل|جهز|هات|عايز|محتاج)\S* ?(?:لي |لنا )?(?:ال)?(?:كرييتف|كريتف|كرياتيف|creative|اعلان)\S*/.test(bare)) && (about || named || more.had), make = /(?:اعمل|اعملي|اعمللي|جهز|جهزلي|عايز|ابدا|نعمل|تعمل|ضيف|شغل|شغلي)\S* (?:\S+ )?(?:كامبين|كمبين|حمله|تيست|test)(?: (?:رسايل|رسائل|موقع|تيست|test|جديد|جديده|تاني|تانيه|مبيعات|ويب ?سايت))*(?: ل| علي| ب| من|$)/.test(bare) && /(?:جديد|تاني|تيست|test|رسايل|رسائل|اعمل|جهز|نعمل|تعمل|ابدا)/.test(bare);
+        const fresh = (/^(?:ال)?(?:كرييتف|كريتف|كرياتيف|creative|فيديو|اعلان) جديد/.test(bare) || /(?:غير|بدل|جدد|عدل|ظبط|نغير|نبدل|نعدل|نظبط|نجدد|ابدل|اعدل|تغير|تبدل|تعدل)\S* ?(?:لي |لنا )?(?:ال)?(?:كرييتف|كريتف|كرياتيف|creative|فيديو|اعلان|صوره)\S*/.test(bare) || /(?:اعمل|جهز|هات|عايز|محتاج)\S* ?(?:لي |لنا )?(?:ال)?(?:كرييتف|كريتف|كرياتيف|creative|اعلان)\S*/.test(bare)) && (about || named || more.had), make = /(?:اعمل|اعملي|اعمللي|جهز|جهزلي|عايز|ابدا|نعمل|تعمل|ضيف|شغل|شغلي)\S* (?:\S+ )?(?:كامبين|كمبين|حمله|تيست|test)(?: (?:رسايل|رسائل|موقع|تيست|test|جديد|جديده|تاني|تانيه|مبيعات|ويب ?سايت))*(?: ل| علي| ب| من|$)/.test(bare) && /(?:جديد|تاني|تيست|test|رسايل|رسائل|اعمل|جهز|نعمل|تعمل|ابدا)/.test(bare);
         if (named && make) return { do: "act", acts: [{ ...whole, what: "new" }] };
-        if (fresh && (named || more.had && whole.it) && !verbs.some(v => v.what === "off" || v.what === "on")) return { do: "act", acts: [{ ...whole, what: /(?:غير|بدل|جدد|تغير|تبدل|نغير|نبدل)/.test(bare) || /كر[يا]+تي?ف|creative/.test(bare) ? "fresh" : "new" }] };
+        if (fresh && (named || more.had && whole.it) && !verbs.some(v => v.what === "off" || v.what === "on")) return { do: "act", acts: [{ ...whole, what: /(?:غير|بدل|جدد|عدل|ظبط|تغير|تبدل|نغير|نبدل)/.test(bare) || /كر[يا]+تي?ف|creative/.test(bare) ? "fresh" : "new" }] };
         if (verbs.length && (about || named || more.had)) {
             const acts: Act[] = [];
             verbs.forEach((v, i) => {

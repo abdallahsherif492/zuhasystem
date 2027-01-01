@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { normalizeEgyptianPhone, scoreLead, type LeadSignals } from "@/lib/leads/bot-score";
 import { normalizeGovernorate } from "@/lib/governorates";
+import { dbFetch } from "@/lib/db-fetch";
+
+/** One for all the leads this server takes: a database that is not answering is left alone for a while. */
+const patient = dbFetch({ waitMs: 9_000, restMs: 20_000 });
 
 /**
  * Receives what a visitor typed into the store's order form, from
@@ -55,7 +59,7 @@ export async function POST(request: Request) {
     const supabase = createClient(
         envOr(process.env.NEXT_PUBLIC_SUPABASE_URL, FALLBACK_URL),
         envOr(process.env.SUPABASE_SERVICE_ROLE_KEY, envOr(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY, FALLBACK_KEY)),
-        { auth: { persistSession: false } },
+        { auth: { persistSession: false }, global: { fetch: patient } },
     );
     const governorate = clip(body.governorate, 80);
     const args = {

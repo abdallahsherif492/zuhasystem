@@ -17,6 +17,7 @@ import { LIMITS, manyIn, piecesOf } from "@/lib/launch/rules";
 import { adShots, before, isChat, picked, STAGES, stageOf, type Check as Checked, type Job, type LaunchView, type Stage, type PageText } from "@/lib/launch/types";
 import { cn } from "@/lib/utils";
 import { AimPicker, DoorPicker } from "./aim";
+import { NowPage } from "./redo-page";
 import { Shots } from "./shots";
 import type { LaunchState } from "./use-launch";
 
@@ -63,12 +64,14 @@ export function LaunchPanel({ x, close }: { x: LaunchState; close: () => void })
     return <Opened key={l.id} x={x} l={l} close={close} />;
 }
 function Opened({ x, l, close }: { x: LaunchState; l: LaunchView; close: () => void }) {
+    // Its own page is changed where it stands: that is the first part.
+    const place = (j: Job): Stage => l.redo && !l.page && j.kind === "page" && j.wish ? "product" : PLACE[j.kind];
     const now = stageOf(l), [open, setOpen] = useState<Stage | null>(now === "live" ? "ads" : now), [seen, setSeen] = useState(l.job?.at);
     // What begins to be done opens its own part.
-    if (l.job && l.job.at !== seen) { setSeen(l.job.at); setOpen(PLACE[l.job.kind]); }
+    if (l.job && l.job.at !== seen) { setSeen(l.job.at); setOpen(place(l.job)); }
     // What we sell already has its page and its place: only its ads are made here.
-    const stages = l.ours ? STAGES.filter(s => s.key !== "page" && s.key !== "store") : STAGES;
-    const part = (stage: Stage) => ({ stage, name: l.ours && stage === "ads" ? "الإعلانات" : l.ours && stage === "product" ? "المنتج" : stages.find(s => s.key === stage)!.name, n: stages.findIndex(s => s.key === stage) + 1, open: open === stage, flip: () => setOpen(open === stage ? null : stage) }), to = (s: Stage) => () => setOpen(s);
+    const stages = l.redo ? STAGES.map(s => ({ ...s, name: ({ product: "الصفحة دلوقتي", page: "صفحة جديدة بدالها", store: "تركيبها في الستور", ads: "الإعلانات" } as Partial<Record<Stage, string>>)[s.key] || s.name })) : l.ours ? STAGES.filter(s => s.key !== "page" && s.key !== "store") : STAGES;
+    const part = (stage: Stage) => ({ stage, name: l.ours && !l.redo && stage === "ads" ? "الإعلانات" : l.ours && !l.redo && stage === "product" ? "المنتج" : stages.find(s => s.key === stage)!.name, n: stages.findIndex(s => s.key === stage) + 1, open: open === stage, flip: () => setOpen(open === stage ? null : stage) }), to = (s: Stage) => () => setOpen(s);
     const photos = picked(l, "photo").length, films = picked(l, "video").length, up = !!l.made?.store && !l.made.store.hidden, c = l.camp;
     const next = (s: Stage, say: string, ready: boolean) => <Button className="h-11 w-full" variant={ready ? "default" : "outline"} onClick={to(s)}>{say}<ArrowLeft className="h-4 w-4" /></Button>;
     return (
@@ -82,10 +85,11 @@ function Opened({ x, l, close }: { x: LaunchState; l: LaunchView; close: () => v
             {l.job && <div role="status" className="mx-5 mb-3 flex items-center gap-3 rounded-xl bg-muted px-4 py-2.5"><Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" /><p className="min-w-0 flex-1 leading-6">{l.job.say}{!!l.job.waits && <span className="block text-sm text-muted-foreground">الموديلات المجانية زحمة، بيجرّب تاني لوحده.</span>}</p><Button variant="ghost" size="sm" onClick={() => void x.halt()}>وقّفه</Button></div>}
             {l.fault && !l.job && <p role="alert" className="mx-5 mb-3 flex items-start gap-2.5 whitespace-pre-line rounded-xl bg-amber-50 px-4 py-3 text-sm leading-7 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"><TriangleAlert className="mt-1.5 h-4 w-4 shrink-0" />{l.fault}</p>}
             <div className="min-h-0 flex-1 overflow-y-auto border-b pb-6">
-                <Part {...part("product")} done={!!l.price && !!l.cost && !!l.code && l.price > l.cost && l.facts.trim().length >= 25} line={l.price ? <>بيع <Num v={l.price} /> ج{l.cost ? <>، تكلفة <Num v={l.cost} /> ج</> : ""}</> : "حدد السعر"}>{l.ours ? <Sold x={x} l={l} /> : <Product x={x} l={l} />}{next("media", "التالي: الصور والفيديوهات", !!l.price && !!l.cost)}</Part>
-                <Part {...part("media")} done={l.ours ? photos + films > 0 : photos > 0} line={photos + films ? [films && counted(films, "فيديو", "فيديوهين", "فيديوهات"), photos && counted(photos, "صورة", "صورتين", "صور")].filter(Boolean).join(" و") : "اختار اللي يعجبك"}><Shots x={x} l={l} />{l.ours ? next("ads", "التالي: الإعلانات", photos + films > 0) : next("page", "التالي: صفحة البيع", photos > 0)}</Part>
-                {!l.ours && <><Part {...part("page")} done={!!l.page} line={l.page ? l.page.hook : "بتتكتب وتشوفها قبل ما تنزل"}><Page x={x} l={l} />{l.page && next("store", "التالي: السيستم والستور", true)}</Part>
-                <Part {...part("store")} done={up && !!l.made?.system} line={up ? l.stale.store ? "فيه تعديل لسه مانزلش الستور" : "نازل وظاهر للعملاء" : l.made?.store ? "نازل ومخفي" : "السيستم وإيزي أوردرز مع بعض"}><Store x={x} l={l} />{up && next("ads", "التالي: كامبين الاختبار", !l.stale.store)}</Part></>}
+                {l.redo ? <Part {...part("product")} done={!!l.redo.up || !!l.redo.said && !l.redo.draft?.length} line={l.redo.draft?.length ? `${counted(l.redo.draft.length, "سطر متعدل", "سطرين متعدلين", "سطور متعدلة")} مستني تحفظهم` : l.redo.up ? "الصفحة الجديدة راكبة" : l.redo.said ? "كلامها اتعدل واتحفظ" : l.redo.kind}><NowPage x={x} l={l} anew={to("media")} wish={<Wish say="عايز تغيّر إيه في الصفحة؟" hint="مثلاً: خلي العنوان عن الشغل من السرير" busy={!!l.job || !!x.busy} go={v => x.run("page", v)} />} /></Part>
+                : <Part {...part("product")} done={!!l.price && !!l.cost && !!l.code && l.price > l.cost && l.facts.trim().length >= 25} line={l.price ? <>بيع <Num v={l.price} /> ج{l.cost ? <>، تكلفة <Num v={l.cost} /> ج</> : ""}</> : "حدد السعر"}>{l.ours ? <Sold x={x} l={l} /> : <Product x={x} l={l} />}{next("media", "التالي: الصور والفيديوهات", !!l.price && !!l.cost)}</Part>}
+                <Part {...part("media")} done={l.ours && !l.redo ? photos + films > 0 : photos > 0} line={photos + films ? [films && counted(films, "فيديو", "فيديوهين", "فيديوهات"), photos && counted(photos, "صورة", "صورتين", "صور")].filter(Boolean).join(" و") : "اختار اللي يعجبك"}><Shots x={x} l={l} />{l.ours && !l.redo ? next("ads", "التالي: الإعلانات", photos + films > 0) : next("page", l.redo ? "التالي: الصفحة الجديدة" : "التالي: صفحة البيع", photos > 0)}</Part>
+                {(!l.ours || l.redo) && <><Part {...part("page")} done={!!l.page} line={l.page ? l.page.hook : "بتتكتب وتشوفها قبل ما تنزل"}><Page x={x} l={l} />{l.page && next("store", l.redo ? "التالي: تركيبها" : "التالي: السيستم والستور", true)}</Part>
+                <Part {...part("store")} done={l.redo ? !!l.redo.up && !l.stale.store : up && !!l.made?.system} line={l.redo ? l.redo.up ? l.stale.store ? "فيه تعديل لسه مانزلش الستور" : "راكبة والعملاء شايفينها" : "مكان القديمة، بنفس اللينك والسعر" : up ? l.stale.store ? "فيه تعديل لسه مانزلش الستور" : "نازل وظاهر للعملاء" : l.made?.store ? "نازل ومخفي" : "السيستم وإيزي أوردرز مع بعض"}><Store x={x} l={l} />{(l.redo ? l.redo.up : up) && next("ads", l.redo ? "التالي: الإعلانات" : "التالي: كامبين الاختبار", !l.stale.store)}</Part></>}
                 <Part {...part("ads")} done={!!c?.onAt} line={c?.on ? "شغال" : c?.onAt ? "واقف" : c?.ready && !l.stale.camp ? "جاهز، مستني تشغّله" : l.into ? `جوه كامبين ${l.into.name}` : `${l.ad?.daily || 150} ج في اليوم${isChat(l) ? "، رسايل" : ""}`}><Ads x={x} l={l} /></Part>
             </div>
         </div>
@@ -146,7 +150,8 @@ function Page({ x, l }: { x: LaunchState; l: LaunchView }) {
             <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
                 <div className="space-y-2"><p className="text-sm">بنكلّم مين</p><Choice label="بنكلّم مين" value={l.voice} onChange={v => void x.patch({ voice: v })} options={[{ value: "she", label: "بنت أو ست" }, { value: "he", label: "الكل" }]} /></div>
             </div>
-            {!ready && !early && <><Lack list={lack} /><Button className="h-11 w-full" disabled={busy || lack.length > 0} onClick={() => void x.run("page")}>اكتب صفحة البيع</Button></>}
+            {l.redo && !early && <Field label="مواصفات المنتج"><Saved area value={l.facts} most={2500} save={v => void x.patch({ facts: v })} className="min-h-32" placeholder={"المقاس، الخامة، بييجي معاه إيه، بيستخدم في إيه"} /><span className="block text-sm leading-6 text-muted-foreground">متاخدة من صفحته القديمة. راجعها: الصفحة الجديدة مابتقولش حاجة مش مكتوبة هنا.</span></Field>}
+            {!ready && !early && <><Lack list={lack} /><Button className="h-11 w-full" disabled={busy || lack.length > 0} onClick={() => void x.run("page")}>{l.redo ? "اكتب الصفحة الجديدة" : "اكتب صفحة البيع"}</Button></>}
             {early && <><p className="text-sm text-muted-foreground">دي لسه مسودة، بتتراجع دلوقتي.</p><iframe title="مسودة الصفحة" sandbox="" srcDoc={previewDoc(l, early)} className="mx-auto h-[640px] w-full max-w-[400px] rounded-[1.75rem] border-[6px] border-foreground/20 bg-white" /></>}
             {p && !early && <>
                 <Dress l={l} p={p} set={q => void x.patch(q)} />
@@ -166,6 +171,18 @@ function Page({ x, l }: { x: LaunchState; l: LaunchView }) {
 
 function Store({ x, l }: { x: LaunchState; l: LaunchView }) {
     const s = l.made?.store, up = !!s && !s.hidden, lack = before(l, "store"), busy = !!l.job || !!x.busy;
+    if (l.redo) return (
+        <>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 leading-7">
+                <dt className="text-muted-foreground">بيتغيّر</dt><dd>كلام الصفحة وصورها وتصميمها، والطلب بيبقى من نفس الصفحة</dd>
+                <dt className="text-muted-foreground">بيفضل</dt><dd>اللينك والاسم والسعر{l.price && <> (<Num v={l.price} /> ج)</>} والعروض والألوان والريفيوهات</dd>
+            </dl>
+            {s?.checks && !l.stale.store && l.redo.up && <Checks list={s.checks} />}
+            {!l.redo.up && <Lack list={lack} />}
+            {(!l.redo.up || l.stale.store) && <Button className="h-11 w-full" disabled={busy || lack.length > 0} onClick={() => void x.run("store")}>{l.redo.up ? "حدّث الصفحة في الستور" : "ركّبها مكان القديمة"}</Button>}
+            {!l.redo.up && <p className="text-sm leading-6 text-muted-foreground">القديمة بتتحفظ الأول. لو حاجة طلعت مش مظبوطة بترجع لوحدها، وتقدر ترجّعها في أي وقت من «الصفحة دلوقتي».</p>}
+        </>
+    );
     return (
         <>
             <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 leading-7">

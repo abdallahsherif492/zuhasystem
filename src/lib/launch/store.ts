@@ -85,6 +85,8 @@ export async function placeIt(key: string, l: Launch, p: PageText, links: string
     return r.data.id ? { id: String(r.data.id), slug: String(r.data.slug || slug), url: "", shelf, pictures: picturesIn(r.data) } : { error: "ايزي أوردرز مارجعش رقم المنتج." };
 }
 export const readPlaced = (key: string, id: string) => call(key, "GET", `products/${id}`);
+/** The product as it was read, with what was changed in it: what is left out of an update would be wiped. */
+export const sendBack = (key: string, id: string, d: Json) => { const { created_at: _c, updated_at: _u, ...rest } = d; return call(key, "PATCH", `products/${id}`, rest); };
 /** Other pictures on a product that is up. The rest of it is sent back as it is. */
 async function addPictures(key: string, id: string, links: string[]): Promise<Placed | { error: string }> {
     const now = await readPlaced(key, id);

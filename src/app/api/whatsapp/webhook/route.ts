@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { WHATSAPP_VERIFY_TOKEN } from "@/lib/whatsapp/config";
 import { handleReply } from "@/lib/whatsapp/auto-confirm";
+import { dbFetch } from "@/lib/db-fetch";
 
 /**
  * WhatsApp's webhook (app: Zuha System). GET answers Meta's check when the
@@ -13,7 +14,7 @@ import { handleReply } from "@/lib/whatsapp/auto-confirm";
  */
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://telkkknuygjejmqcvyev.supabase.co";
-const admin = createClient(supabaseUrl, process.env.SUPABASE_SERVICE_ROLE_KEY || "", { auth: { persistSession: false } });
+const admin = createClient(supabaseUrl, process.env.SUPABASE_SERVICE_ROLE_KEY || "", { auth: { persistSession: false }, global: { fetch: dbFetch({ restMs: 20_000 }) } });
 
 export async function GET(request: Request) {
     const q = new URL(request.url).searchParams;

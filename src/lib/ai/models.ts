@@ -20,6 +20,10 @@ export const modelOf = (id: string) => FREE_MODELS.find(m => m.id === id);
 /** Those that may write to people, the chosen one first. */
 export const TALKERS = FREE_MODELS.filter(m => !m.mute);
 export const talkersOf = (first?: string | null) => lineOf(first).filter(id => TALKERS.some(m => m.id === id));
+/** Of the free ones, the one whose Egyptian reads like a person's, and that does not make numbers up (31 Dec 2026, the owner's own questions side by side). */
+export const WRITER = "particle-ai/particle-1:free";
+/** Who answers: the first of the list looks for things and calls the tools; what people read is written by WRITER when it is free. One chosen by the owner writes as well. */
+export const writersOf = (first?: string | null) => !first || first === FREE_MODELS[0].id ? [WRITER, ...talkersOf(first).filter(id => id !== WRITER)] : talkersOf(first);
 /** The line for a question, the chosen one first. */
 export const lineOf = (first?: string | null, sees = false) => {
     const all = FREE_MODELS.filter(m => !sees || m.sees), head = all.find(m => m.id === first);

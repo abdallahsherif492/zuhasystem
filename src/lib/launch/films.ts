@@ -2,6 +2,8 @@ import { admin } from "@/lib/whatsapp/server";
 import { filmOf } from "@/lib/finder/allowance";
 import { picturesOf, videosOf } from "@/lib/finder/media";
 import { openPicture } from "@/lib/finder/photos";
+import { Spend } from "@/lib/finder/ask";
+import { callThem } from "@/lib/finder/names";
 import type { Launch, Shot } from "./types";
 
 /**
@@ -48,8 +50,11 @@ export async function supplierShots(link: string | null, vendor: string): Promis
     };
 }
 /** Videos to learn from and pictures from the factories' and shops' pages. */
-export async function webShots(l: Pick<Launch, "name" | "en">, business: string): Promise<Shot[]> {
-    const [v, p] = await Promise.all([videosOf(l.name, l.en, { most: 18, deep: business }).catch(() => null), picturesOf(l.name, l.en, 18).catch(() => [])]);
+export async function webShots(l: Pick<Launch, "name" | "en"> & { shots?: Shot[] }, business: string): Promise<Shot[]> {
+    // The shop's own name for it finds nothing: what the ones who film it call it is asked once.
+    const f: { name: string; en: string | null; looks?: string; also?: string[] } = { name: l.name, en: l.en || null, looks: l.shots?.find(s => s.on && s.says)?.says || l.shots?.find(s => s.says)?.says };
+    await Promise.race([callThem(new Spend(0.05), [f]).catch(() => undefined), new Promise(ok => setTimeout(ok, 14_000))]);
+    const en = l.en || f.also?.[0] || "", [v, p] = await Promise.all([videosOf(l.name, en, { most: 18, deep: business, also: f.also }).catch(() => null), picturesOf(l.name, en, 18).catch(() => [])]);
     return [...(v || []).map(x => shot({ kind: "link", src: x.url, thumb: x.thumb || null, from: x.site === "tiktok" ? "تيك توك" : "إنستجرام", page: x.url, title: x.title.slice(0, 120), secs: x.secs ?? null })), ...p.map(x => shot({ kind: "photo", src: x.url, from: x.site, page: x.page, title: x.title.slice(0, 120) }))];
 }
 /** New ones after the ones that are there; the same picture once. */

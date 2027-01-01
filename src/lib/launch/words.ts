@@ -1,7 +1,7 @@
 import { chatFree, DAY_DONE, logRun, parseJson } from "@/lib/ai/openrouter";
 import { FREE_MODELS } from "@/lib/ai/models";
 import { sound } from "@/lib/finder/talk";
-import { adFaults, flat, LIMITS, pageFaults, piecesOf, saidThere, type Fault, type Known } from "./rules";
+import { adFaults, flat, LIMITS, pageFaults, piecesOf, saidThere, type Fault, type Known, wrongIn } from "./rules";
 import { VOCAB } from "./vocab";
 import { isChat, type AdText, type Launch, type PageText, type Shot } from "./types";
 
@@ -193,6 +193,25 @@ export async function writeAds(l: Launch, h: Hand, o: { count: number; wish?: st
     const value = Array.isArray(r.value?.ads) ? r.value.ads.map(a => ({ angle: String(a?.angle || ""), text: String(a?.text || ""), title: String(a?.title || "").replace(/^\[?title:?\s*/i, "").replace(/\]$/, "") })).slice(0, o.count) : null;
     if (value && o.wish && l.ad?.texts.length) value.splice(0, value.length, ...onlyThat(l.ad.texts, value, o.wish));
     return value?.length ? { value, faults: [...adFaults(value, knownOf(l), o.count, isChat(l)), ...invented(value, l, r.model)], model: r.model } : { value: null, faults: [], error: r.error || BUSY_WORDS };
+}
+
+const LINES_SCHEMA = obj({ edits: { type: "array", maxItems: 40, items: obj({ n: { type: "integer" }, text: str }) } });
+/** The page a product already has, line by line: the ones the owner's wish is about, written again. What nobody told us of the product is refused. */
+export async function rewriteLines(l: Launch, h: Hand, lines: string[], o: { wish: string; wrong?: Fault[]; tries: number }): Promise<Made<{ n: number; text: string }[]>> {
+    const system = `${RULES(l, h.shop, h.tone)}
+
+You are given the lines of a sales page that is up now, numbered. The owner says what to change. Give back ONLY the lines that must change, each with its number and its whole new text; the rest stays as it is, so leave it out.
+- About the same length as the line it replaces, and the same job: a heading stays a heading, a button stays a button.
+- Speak to the customer as the page already does (feminine or masculine), and keep its emojis and its « • » between parts.
+- When a line says nothing any more once the wish is done, give it an empty text and it is taken off; a question that goes takes its answer with it.
+- Say nothing of the product that is neither on the page, in the facts, nor in the owner's words. Nothing is ever promised about opening or checking the parcel before paying, nor free shipping.
+- When nothing on the page has to do with the wish, edits is empty.`;
+    const r = await ask<{ edits: { n: number; text: string }[] }>(h.business, `lines ${l.code}`, [{ role: "system", content: system }, { role: "user", content: `${about(l)}\n\nTHE PAGE NOW:\n${lines.map((t, i) => `${i + 1}) ${t.replace(/\n/g, " / ")}`).join("\n").slice(0, 14_000)}\n\nTHE OWNER ASKS: «${o.wish.slice(0, 600)}»${o.wrong?.length ? `\n\nTHE CHECK FOUND THESE MISTAKES IN YOUR LAST TRY. Give the whole answer again without them:\n${faultsSaid(o.wrong)}` : ""}` }], LINES_SCHEMA, { line: writers(o.tries, h.any), within: h.within, maxTokens: 2600, temperature: o.wrong?.length ? 0.2 : 0.45 });
+    if (!Array.isArray(r.value?.edits)) return { value: null, faults: [], error: r.error || BUSY_WORDS };
+    const met = new Set<number>(), value = r.value.edits.flatMap(e => { const n = Math.round(Number(e?.n)) - 1, text = String(e?.text ?? "").replace(/\s+\/\s+/g, "\n").trim(); if (!lines[n] || met.has(n) || text === lines[n]) return []; met.add(n); return [{ n, text }]; });
+    // What the page says already, and what the owner says now, is known.
+    const known = { ...knownOf(l), facts: [l.facts, ...lines, o.wish].join("\n") }, old = new Set(lines.flatMap(t => wrongIn(t, known)));
+    return { value, faults: value.flatMap(e => e.text ? wrongIn(e.text, known).filter(f => !old.has(f)).map(say => ({ at: `line ${e.n + 1}`, say })) : []), model: r.model };
 }
 
 /**

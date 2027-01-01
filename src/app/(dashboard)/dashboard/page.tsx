@@ -13,7 +13,7 @@ import { formatCurrency, cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, CartesianGrid } from "recharts";
-import { Loader2, DollarSign, AlertTriangle, CheckCircle2, Plus, Globe, Bell, X } from "lucide-react";
+import { Loader2, DollarSign, AlertTriangle, CheckCircle2, Plus, Globe } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cairoDate } from "@/lib/cairo-day";
 import { DateRangePicker } from "@/components/date-range-picker";
@@ -74,7 +74,6 @@ function DashboardContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
 
-  const [pendingOrderAlert, setPendingOrderAlert] = useState<{ id: string; name: string; total: number } | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [overviewError, setOverviewError] = useState<"missing" | "failed" | null>(null);
   const [moneyData, setMoneyData] = useState<Money | null>(null);
@@ -102,22 +101,6 @@ function DashboardContent() {
       router.replace(`?from=${todayStr}&to=${todayStr}`, { scroll: false });
     }
   }, [fromDate, toDate, router, todayStr]);
-
-  // A banner when an order moves to Pending somewhere else.
-  useEffect(() => {
-    if (!activeBusiness) return;
-    const channel = supabase
-      .channel("dashboard-pending-orders-realtime")
-      .on("postgres_changes", { event: "*", schema: "public", table: "orders", filter: `business_id=eq.${activeBusiness.id}` },
-        (payload: { new?: { id?: string; status?: string; total_amount?: number; customer_info?: { name?: string } } }) => {
-          const o = payload.new;
-          if (o?.id && String(o.status || "").toLowerCase() === "pending") {
-            setPendingOrderAlert({ id: o.id, name: o.customer_info?.name || "Customer", total: o.total_amount || 0 });
-          }
-        })
-      .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [activeBusiness]);
 
   useEffect(() => {
     if (fromDate && activeBusiness) fetchDashboardData();
@@ -283,22 +266,6 @@ function DashboardContent() {
     <div className={cn(plex.className, "flex flex-col gap-10 pb-16")} dir={ar ? "rtl" : "ltr"}>
       <div className="flex flex-col gap-4">
         <GettingStarted compact />
-
-        {pendingOrderAlert && (
-          <div className="flex items-center justify-between gap-4 rounded-xl border border-emerald-600/30 bg-emerald-50 p-3 dark:bg-emerald-950/30">
-            <div className="flex items-center gap-3 text-sm">
-              <Bell className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
-              <span>
-                {c("أوردر اتنقل لـ Pending:", "An order moved to Pending:")} <span className="font-medium">{pendingOrderAlert.name}</span>{" "}
-                <span dir="ltr">{formatCurrency(pendingOrderAlert.total)}</span>
-              </span>
-            </div>
-            <div className="flex items-center gap-1">
-              <Button asChild size="sm" variant="outline" className="h-8"><Link href={`/orders/${pendingOrderAlert.id}`}>{c("افتح الأوردر", "Open order")}</Link></Button>
-              <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => setPendingOrderAlert(null)} aria-label={c("إخفاء", "Dismiss")}><X className="h-4 w-4" /></Button>
-            </div>
-          </div>
-        )}
 
         <AdvancedSearch />
 

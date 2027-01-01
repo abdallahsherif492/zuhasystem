@@ -11,7 +11,7 @@ import { before, LOOKS, picked, STAGES, stageOf, THEMES, type Launch, type Launc
  * Money begins to go out by one thing only: the owner's press on «شغّل», never by words.
  */
 
-export interface Order { patch?: Patch; what?: Do; wish?: string; /** «لو السعر 450»: only told. */ suppose?: number; stop?: boolean; on?: boolean; ask?: boolean; quit?: boolean; /** «المكسب كام؟» */ gain?: boolean }
+export interface Order { patch?: Patch; what?: Do; wish?: string; /** «لو السعر 450»: only told. */ suppose?: number; stop?: boolean; on?: boolean; ask?: boolean; quit?: boolean; /** «المكسب كام؟» */ gain?: boolean; /** The page it has in the store is to be changed, and they have not said what. */ page?: boolean }
 const NUM = "(\\d+(?:\\.\\d+)?)", at = (t: string, re: string) => { const m = t.match(new RegExp(re)); return m ? Number(m.slice(1).find(x => x && /^\d/.test(x))) : null; };
 const DO = "(?:اعمل|اعملي|اعمللي|جهز|حضر|ابدا|يلا|نعمل|عايزك تعمل|عايز)";
 const COLOURS: [RegExp, Look][] = [[/ملكي/, "forest"], [/كحلي/, "royal"], [/نبيتي|عنابي/, "wine"], [/كريمي|بيج/, "cream"], [/طوبي/, "brick"], [/مرجاني|كورال|خوخي/, "coral"], [/اصفر|ليموني/, "lemon"], [/زيتوني/, "olive"], [/نعناعي|منت/, "mint"], [/بحري|تركواز|بترولي/, "sea"], [/سماوي|ازرق|لبني/, "sky"], [/لافندر|موف|بنفسجي/, "lilac"], [/توتي|فوشيا|فوشي/, "berry"], [/ابيض واسود|ابيض في اسود/, "mono"], [/اخضر/, "sage"], [/وردي|بينك|بمبي|روز/, "blush"], [/غامق|اسود|دارك/, "night"], [/بني/, "cream"]];
@@ -51,9 +51,25 @@ export function orderIn(said: string, l: Launch): Order | null {
     else if (camp && /(?:شغل|شغله|نشغل|دور)/.test(t) && l.camp && !l.camp.on) o.on = true;
     else if (camp && new RegExp(`${DO}|شغل`).test(t)) o.what = "camp";
     else if (/(?:دور|دورلي|تدور|هات|هاتلي|جيب|جيبلي|شوف|شوفلي|زودلي|عايز).{0,25}(?:فيديو|فيديوهات|صور|صوره)/.test(t) && !page && !ad) o.what = "look";
-    else if (page && (colour || shape ? /(?:^|\s)(?:اكتب|اكتبي|اكتبلي)/.test(t) || !l.page && /(?:^|\s)(?:اعمل|اعملي|اعمللي|جهز)/.test(t) : edit || new RegExp(`${DO}|اكتب|اكتبي|اكتبلي`).test(t))) { o.what = "page"; if (edit && l.page) o.wish = raw; }
+    else if (page && (colour || shape ? /(?:^|\s)(?:اكتب|اكتبي|اكتبلي)/.test(t) || !l.page && /(?:^|\s)(?:اعمل|اعملي|اعمللي|جهز)/.test(t) : edit || new RegExp(`${DO}|اكتب|اكتبي|اكتبلي`).test(t))) {
+        // The page a product already has: written anew only when that is what they say.
+        const anew = /(?:جديد|من الاول|من اول|بدال|بدل)/.test(t) || /(?:^|\s)(?:اكتب|اكتبي|اكتبلي)(?:\s|$)/.test(t);
+        if (l.redo && !l.page && !anew) { if (edit && says(t)) { o.what = "page"; o.wish = raw; } else o.page = true; }
+        else { o.what = "page"; if (edit && l.page) o.wish = raw; }
+    }
     else if (ad && !aim && (edit || new RegExp(`${DO}|اكتب|اكتبي|اكتبلي`).test(t))) { o.what = "ads"; if (edit && l.ad?.texts.length) o.wish = raw; }
     return Object.keys(o).length ? o : null;
+}
+
+/** «عايز أعدل اللاندينج» says nothing to do; «شيل المعاينة من الصفحة» does. */
+const says = (t: string) => t.split(" ").filter(w => !/^(?:و|عايز|عايزه|عاوز|محتاج|ممكن|يلا|طيب|طب|انا|اقدر|تعرف|بتاعت?ه?|بتاعتي?|اللي|عندي|عندنا|دي|ده|دلوقتي|في|من|علي|بس|تاني|مثلا|يعني|كده|شويه|حاجه|حاجات|\S*(?:عدل|غير|ظبط|حسن|افتح|تعديل)\S*|(?:ال|لل|بال)?(?:لاندينج|لاندنج|بيدج|صفحه|صفحت\S*|البيع|بيع|landing|page|المنتج)|[a-z]{1,4}\d{1,4})$/.test(w)).length > 1;
+/** The page as it stands, told once it is opened. */
+export function pageNow(l: Launch): string {
+    const s = l.made?.store, name = `**${[l.name, l.code].filter(Boolean).join(" ")}**`;
+    if (!l.redo) return `صفحة ${name} معمولة من هنا، وفتحتهالك في اللوحة. قول عايز تغيّر إيه أو عدّل الكلام بنفسك، وبعدها دوس «حدّث الستور».`;
+    return [`فتحتلك صفحة ${name} في اللوحة. دلوقتي هي ${l.redo.up ? "صفحة معمولة من هنا" : l.redo.kind}${s?.hidden ? "، والمنتج مخفي في الستور" : ""}.${l.redo.bad.length ? ` خد بالك: الصفحة ${l.redo.bad.join("، و")}.` : ""}`,
+        `- تعديل في كلامها: قول هنا عايز تغيّر إيه، أو عدّل السطر بنفسك في اللوحة.\n- صفحة جديدة بدالها: قول «اكتب صفحة جديدة»، وبتشوفها قبل ما تتركّب.`,
+        "السعر والاسم والعروض مابيتلمسوش، ومفيش حاجة بتوصل للستور غير لما تدوس «احفظ» في اللوحة. والصفحة القديمة بترجع بدوسة."].join("\n\n");
 }
 
 const n = (x: number) => Math.round(x).toLocaleString("en-US");
@@ -78,6 +94,7 @@ const NEXT: Record<Do, string> = {
 };
 /** Where it stands, and what is next. */
 export function standing(l: Launch): string {
+    if (l.redo && !l.job && !l.camp) return l.redo.draft?.length ? "فيه سطور متعدلة مستنية تدوس «احفظ في الستور» في اللوحة." : l.page && !l.redo.up ? "الصفحة الجديدة جاهزة. راجعها ودوس «ركّبها مكان القديمة» في اللوحة." : pageNow(l);
     const s = stageOf(l), i = STAGES.findIndex(x => x.key === s);
     if (l.camp?.on) return `الكامبين شغال من ${new Date(l.camp.onAt || l.camp.startAt || Date.now()).toLocaleDateString("ar-EG", { day: "numeric", month: "long", timeZone: "Africa/Cairo" })}.`;
     if (l.job) return `دلوقتي: ${l.job.say}.`;
@@ -93,6 +110,7 @@ export async function obey(b: string, id: string, o: Order): Promise<string> {
     const now = async () => { const l = await patch(b, id, {}); return bad(l) ? null : l; };
     if (o.suppose) { const l = await now(); return l?.cost ? `لو بعته بـ ${n(o.suppose)} ج: ${await sumsOf(b, o.suppose, l.cost)}\nالسعر الحالي ${l.price ? `${n(l.price)} ج` : "لسه مااتحددش"}، وماغيّرتوش.` : "اكتب التكلفة الأول عشان أحسبها."; }
     if (o.gain) { const l = await now(); return l ? gainOf(b, l.price, l.cost) : "مش لاقي الإطلاق ده."; }
+    if (o.page) { const l = await now(); return l ? pageNow(l) : "مش لاقي الصفحة دي."; }
     if (o.quit) { const r = await halt(b, id); return bad(r) ? r.error : "وقفت. اللي اتعمل محفوظ."; }
     if (o.stop) { const r = await power(b, id, false); return bad(r) ? r.error : "وقّفت الكامبين. الصرف وقف."; }
     if (o.on) return "الكامبين جاهز في لوحة الإطلاق. راجع الفيديوهات والكلام والميزانية ودوس «شغّل» هناك: الصرف مابيبدأش غير بدوستك.";
@@ -111,6 +129,10 @@ export async function obey(b: string, id: string, o: Order): Promise<string> {
         if (r.stale.camp && !o.what) out.push("والكامبين المتجهّز لسه بالقديم: جهّزه تاني قبل ما تشغّله.");
     }
     if (o.what) {
+        // What customers see now changes by the owner's press only.
+        const at = o.what === "store" || o.what === "page" ? await now() : null;
+        if (o.what === "store" && at?.redo) { out.push(at.page ? "الصفحة الجديدة جاهزة. بص عليها في اللوحة ودوس «ركّبها مكان القديمة»: اللي العملاء شايفينه مابيتغيرش غير بدوستك." : "مفيش صفحة جديدة تتركّب لسه. قول «اكتب صفحة جديدة»، أو احفظ تعديلاتك من اللوحة."); return out.join("\n\n"); }
+        if (o.what === "page" && o.wish && at?.redo && !at.page) { const r = await begin(b, id, "page", o.wish); out.push(bad(r) ? r.error : "بعدّلها. هتلاقي السطور الجديدة في اللوحة جنب القديمة: راجعها ودوس «احفظ في الستور»."); return out.join("\n\n"); }
         // Without a page there is nothing to put in the store: it is written first, to be looked at.
         const l = await now(), first = o.what === "store" && l && !l.page && !before(l, "page").length, r = await begin(b, id, first ? "page" : o.what, o.wish);
         out.push(bad(r) ? r.error.includes("\n") || !/^(?:استنى|الكامبين اشتغل)/.test(r.error) ? `قبلها محتاج:\n${r.error.split("\n").map(x => `- ${x}`).join("\n")}` : r.error : first ? "الصفحة لسه مااتكتبتش، فبكتبها الأول. راجعها ودوس «ضيفه للسيستم والستور»." : o.wish ? "بعدّلها زي ما قلت، والباقي هيفضل زي ما هو." : NEXT[o.what]);
